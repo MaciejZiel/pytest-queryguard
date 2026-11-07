@@ -473,7 +473,7 @@ def _loader_path(
     return found
 
 
-def _current_origin(state: Any, *, oldest: bool = False) -> tuple[Any, ...] | None:
+def _current_origin(state: Any, oldest: bool = False) -> tuple[Any, ...] | None:
     """(call site, load path, generation) of an instance, if noted while the
     innermost measurement that wants loads was running (``oldest``: the
     outermost one).
@@ -508,16 +508,35 @@ def _for_target(
     return replace(load, parent=None)
 
 
+# (call site, load path, generation, relationship, result) of the latest
+# _parent_load: the lazy loads of a loop have parents from one query. The
+# result depends on these four alone, and it is reused only when all four are
+# the same objects (the generation the same number), so it cannot go stale.
+_last_parent: tuple[Any, Any, int, Any, ParentLoad | None] = (
+    None,
+    None,
+    -1,
+    None,
+    None,
+)
+
+
 def _parent_load(parent: Any, prop: Any) -> ParentLoad | None:
     """Where the parent of this lazy load came from; None when unknown."""
-    origin = _current_origin(parent, oldest=True)
+    global _last_parent
+    origin = _current_origin(parent, True)  # positional: see _record_statement
     if origin is None:
         return None
     site, path, noted = origin
+    last = _last_parent  # one read: another thread may replace it
+    if last[3] is prop and last[1] is path and last[0] is site and last[2] == noted:
+        return last[4]
     root, chain = _loader_path(path, prop)
-    if site is None and root is None:
-        return None
-    return ParentLoad(site, root, chain, noted)
+    found = (
+        None if site is None and root is None else ParentLoad(site, root, chain, noted)
+    )
+    _last_parent = (site, path, noted, prop, found)
+    return found
 
 
 def _reset_for_tests() -> None:
@@ -761,7 +780,7 @@ def _orm_load(
     parent = getattr(load_options, LAZY_LOADED_FROM, None)
     if parent is not None and _is_refresh_eager_load(orm.execution_options):
         # An eager loader's query: label the statement, count no lazy load.
-        return _Labels(str(prop), None, False, None)
+        return _new_tuple(_Labels, (str(prop), None, False, None))
     if parent is not None:
         session = parent.session
     else:
@@ -769,7 +788,10 @@ def _orm_load(
     load = _relationship_load(prop, parent, session, conn, ignores, sites, parents)
     for target in targets:
         target.add_relationship_load(_for_target(load, target))
-    return _Labels(load.relationship, None, parent is not None, load.callsite)
+    # tuple.__new__: see orm_select
+    return _new_tuple(
+        _Labels, (load.relationship, None, parent is not None, load.callsite)
+    )
 
 
 # The cartesian-load check (cartesian.py) while it is enabled: called with the
@@ -787,13 +809,17 @@ def _on_cursor_execute(
     parameters: Any,
     context: Any,
     executemany: bool,
-) -> None:
+) -> tuple[str, Any]:
+    """Record a statement; registered with ``retval=True`` (see ``install``).
+
+    Returns the statement and parameters unchanged, on every path.
+    """
     if _error is not None:
-        return
+        return statement, parameters
     try:
         targets = collector.targets()
         if not targets:
-            return
+            return statement, parameters
         write = _is_write(statement)
         ignores = blocks.current()
         # Loads only for the collectors that want them: with only the
@@ -818,6 +844,7 @@ def _on_cursor_execute(
             check(context.invoked_statement, stmt.callsite, ignores, full)
     except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
         _fail(exc, "before_cursor_execute listener (statements)")
+    return statement, parameters
 
 
 def _record_statement(
@@ -836,17 +863,19 @@ def _record_statement(
     if column_load is not None:
         column_load.sql = statement
     site = labels.site
+    # Positional: a call with keywords costs twice as much before 3.14.
     stmt = StatementEvent(
         statement,
         site if site is not None else find_callsite(),
         labels.relationship,
-        column_load=column_load is not None,
-        lazy_load=labels.lazy,
-        parameters=None if executemany else parameters,
-        executemany=bool(executemany),
-        flush=find_flush() if write else None,
-        scope=scope_of_connection(conn),
-        ignores=ignores,
+        None,  # duration
+        column_load is not None,
+        labels.lazy,
+        None if executemany else parameters,
+        bool(executemany),
+        find_flush() if write else None,  # flush
+        scope_of_connection(conn),
+        ignores,
     )
     for target in targets:
         target.add_statement(stmt)
@@ -1157,7 +1186,9 @@ def install() -> None:
     event.listen(Session, "after_flush", _on_after_flush)
     event.listen(Mapper, "load", _on_instance_load, raw=True)
     event.listen(Mapper, "refresh", _on_instance_refresh, raw=True)
-    event.listen(Engine, "before_cursor_execute", _on_cursor_execute)
+    # retval: SQLAlchemy calls it directly, without the wrapper that a
+    # listener returning nothing gets (one call fewer per statement).
+    event.listen(Engine, "before_cursor_execute", _on_cursor_execute, retval=True)
     event.listen(Engine, "after_cursor_execute", _on_timing_after)
     _installed = True
 
