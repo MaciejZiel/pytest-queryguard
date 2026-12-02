@@ -160,8 +160,7 @@ them was run, and none is in the matrix.
 What pytest-queryguard does differently: it needs no marker, fixture or
 expected list, names the relationship behind an N+1 and suggests
 `select_related()` or `prefetch_related()`, and has a baseline, SARIF and
-the missing-index check. It also has statement snapshots (unreleased, in
-the next version): [`log.snapshot()`](snapshots.md) gives the statements
+the missing-index check. It also has statement snapshots (since 1.2.0): [`log.snapshot()`](snapshots.md) gives the statements
 of a block as short texts without values, which a test compares with a list
 it keeps, by hand or with inline-snapshot, as inline-snapshot-django does;
 for SQLAlchemy as well as Django. Its texts are not inline-snapshot-django's

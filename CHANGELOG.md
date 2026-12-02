@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0rc1] - 2026-12-02
+
+Release candidate for 1.2.0. New: the in-application mode for Django projects (a middleware for the running app, experimental), statement snapshots (`log.snapshot()`) to compare with inline-snapshot or a plain list, `max_statement_time` for a time budget per statement, `ignore(label=...)` to leave out one relationship in a block, the experimental `queryset-len` check for Django, and a guide for migrating from django-zeal. Nothing changes for existing configurations. Install with `pip install --pre pytest-queryguard`.
+
 ### Added
 
 - The in-application mode runs in Django projects (experimental):
@@ -3522,7 +3526,8 @@ First release.
 - An internal error disables the plugin with a single warning instead of
   failing the test suite.
 
-[Unreleased]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.0rc1...HEAD
+[1.2.0rc1]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.1.0...v1.2.0rc1
 [1.1.0]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.1.0rc1...v1.1.0
 [1.1.0rc1]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.0.0...v1.1.0rc1
 [1.0.0]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.0.0rc1...v1.0.0
