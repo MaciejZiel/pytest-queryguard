@@ -42,6 +42,10 @@ process (and again for a new import of Django, as pytester sessions make):
   ``__getitem__``, ``contains`` and ``__getstate__``. They pass straight
   through unless that check tracks a test.
 
+The in-app mode (``pytest_queryguard.app.django``) uses the same patches:
+``watch_app()`` gives them the in-app unit of the current context, which
+they record into next to the plugin's collectors.
+
 What other tools got wrong, avoided here: no closure or other unpicklable
 object is put on a queryset or an instance (the marks and origins pickle as a
 plain ``object()``); no result cache is read or written (the queryset-len
@@ -199,12 +203,40 @@ class _Rows(threading.local):
 _rows = _Rows()
 
 
+# The in-app mode (``pytest_queryguard.app.django``) while it watches Django:
+# a function that returns the in-app unit running in this context (an object
+# with ``collector`` and ``tracker.sites``, see ``app._core.Active``) or None,
+# and the function that switches the in-app mode off after an error.
+_app_live: Callable[[], Any] | None = None
+_app_fail: Callable[[BaseException, str], None] | None = None
+
+
 def _failed() -> bool:
     return errors._error is not None
 
 
 def _fail(exc: Exception, source: str) -> None:
+    """Stop measuring after a plugin bug; the in-app mode stops too.
+
+    The patches are shared: after a bug their state is not trusted for
+    either, so both the plugin and the in-app mode report it.
+    """
     errors.record_error(exc, source)
+    fail = _app_fail
+    if fail is not None:
+        fail(exc, source)
+
+
+def _app() -> Any:
+    """The in-app unit running in this context, while the in-app mode watches."""
+    live = _app_live
+    return None if live is None else live()
+
+
+def _measuring() -> bool:
+    """Whether loads are recorded in this context: by a measurement of the
+    plugin (process-wide) or by an in-app unit (this context's)."""
+    return bool(_collectors) or _app() is not None
 
 
 # --- installing -----------------------------------------------------------
@@ -220,27 +252,61 @@ def ensure(*, index_check: bool = False) -> None:
     if index_check:
         _index_check = True
     try:
-        if not _ready():
+        if not _hook_in():
             return
-        query = sys.modules.get("django.db.models.query")
-        if query is None or query is not _installed_for:
-            _install()
-        if _testcases_for is not sys.modules.get("django.test.testcases"):
-            _patch_testcases()
-        _attach_all()
         # a streaming response never read to its end sends no request_finished
         _request.set(None)
     except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
         _fail(exc, "Django integration (install)")
 
 
-def _ready() -> bool:
+def _hook_in(*, models_ready: bool = False) -> bool:
+    """Install the patches and wrap this thread's connections; False while
+    Django is not ready. ``models_ready``: the models are enough (inside an
+    ``AppConfig.ready()``)."""
+    if not _ready(models_ready=models_ready):
+        return False
+    query = sys.modules.get("django.db.models.query")
+    if query is None or query is not _installed_for:
+        _install()
+    if _testcases_for is not sys.modules.get("django.test.testcases"):
+        _patch_testcases()
+    _attach_all()
+    return True
+
+
+def watch_app(
+    live: Callable[[], Any], fail: Callable[[BaseException, str], None]
+) -> bool:
+    """Record Django's statements and loads for the in-app mode too.
+
+    ``live`` returns the in-app unit of the current context (or None),
+    ``fail`` switches the in-app mode off. Unlike ``ensure()`` it leaves the
+    request scope of the current context alone: the middleware may be loaded
+    inside the first request. False while Django's models are not loaded.
+    """
+    global _app_live, _app_fail
+    if not _hook_in(models_ready=True):
+        return False
+    _app_live, _app_fail = live, fail
+    return True
+
+
+def unwatch_app() -> None:
+    """Stop recording for the in-app mode; the patches pass through again."""
+    global _app_live, _app_fail
+    _app_live = _app_fail = None
+
+
+def _ready(*, models_ready: bool = False) -> bool:
     conf = sys.modules.get("django.conf")
     apps = sys.modules.get("django.apps")
     if conf is None or apps is None:
         return False
     if not conf.settings.configured:
         return False
+    if models_ready:
+        return bool(apps.apps.models_ready)
     return bool(apps.apps.ready)
 
 
@@ -479,8 +545,8 @@ def detach() -> None:
     another thread keeps its wrapper (it was wrapped as it was created).
     Never raises.
     """
-    if not _usable():
-        return
+    if not _usable() or _app_live is not None:
+        return  # the in-app mode measures in this thread at any time
     try:
         for connection in _connections.all(initialized_only=True):
             wrappers = connection.execute_wrappers
@@ -523,10 +589,13 @@ def _execute(
     if _failed():
         return execute(sql, params, many, context)
     targets = collector.targets()
+    app = _app()
+    if app is not None:
+        targets = (*targets, app.collector)
     if not targets or _machinery.get():
         return execute(sql, params, many, context)
     try:
-        stmt = _record(sql, params, many, context, targets)
+        stmt = _record(sql, params, many, context, targets, app)
     except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
         _fail(exc, "Django execute wrapper (statements)")
         return execute(sql, params, many, context)
@@ -550,6 +619,7 @@ def _record(
     many: bool,
     context: Any,
     targets: tuple[collector.QueryCollector, ...],
+    app: Any = None,
 ) -> StatementEvent:
     sql = str(sql)
     write = sqltext.is_write(sql)
@@ -559,6 +629,8 @@ def _record(
             counted.sql = sql
     ignores = blocks.current()
     full = collector.full_active()
+    if app is not None:
+        full = (*full, app.collector)
     pending = None
     if not write:
         pending = _pending.get()
@@ -800,7 +872,7 @@ class _Vendor:
 def _model_iter(original: Callable[[Any], Iterator[Any]]) -> Callable[[Any], Any]:
     def __iter__(self: Any) -> Iterator[Any]:
         rows = original(self)
-        if not _collectors or _failed():
+        if _failed() or not _measuring():
             return rows
         return _noting(rows, self.queryset)
 
@@ -1076,7 +1148,15 @@ def _site_origin() -> tuple[Any, Origin]:
     In an asgiref thread (the async ORM) the stack holds no line of the
     application: the site is the awaiting line's, and the origin unknown, so
     the event counts as the application's and with the passes of a loop.
+
+    For an in-app unit alone (no measurement of the plugin): the site from
+    the unit's own call site cache and no call path, as the in-app
+    SQLAlchemy listeners record them.
     """
+    if not collector._active_full:
+        app = _app()
+        if app is not None:
+            return find_callsite(app.tracker.sites) or _async_site.get(), NO_ORIGIN
     site, origin = find_site_origin()
     if site is None:
         site = _async_site.get()
@@ -1264,7 +1344,7 @@ def _run_load(pending: _Pending | None, call: Callable[[], Any]) -> Any:
 
 def _forward_get_object(original: Callable[[Any, Any], Any]) -> Callable[..., Any]:
     def get_object(self: Any, instance: Any) -> Any:
-        if not _collectors or _failed():
+        if _failed() or not _measuring():
             return original(self, instance)
         field = self.field
         pending = _prepare(
@@ -1279,8 +1359,8 @@ def _reverse_one_get(original: Callable[..., Any]) -> Callable[..., Any]:
     def __get__(self: Any, instance: Any, cls: Any = None) -> Any:
         if (
             instance is None
-            or not _collectors
             or _failed()
+            or not _measuring()
             or self.related.is_cached(instance)
             or instance.pk is None
         ):
@@ -1302,7 +1382,7 @@ def _generic_get(
     """A generic foreign key: the object its content type and id point to."""
 
     def __get__(self: Any, instance: Any, cls: Any = None) -> Any:
-        if instance is None or not _collectors or _failed():
+        if instance is None or _failed() or not _measuring():
             return original(self, instance, cls)
         field = self if field_of is None else field_of(self)
         ct_id = getattr(instance, field.model._meta.get_field(field.ct_field).attname)
@@ -1354,8 +1434,8 @@ def _deferred_get(original: Callable[..., Any]) -> Callable[..., Any]:
                 return data[name]
         if (
             instance is None
-            or not _collectors
             or _failed()
+            or not _measuring()
             or (
                 getattr(self.field, "generated", False)
                 and not _deferred_by_query(instance)
@@ -1435,7 +1515,7 @@ def _constrained(original: Callable[[Any], Any]) -> Callable[[Any], Any]:
 def _mark_if_measuring(queryset: Any, manager: Any) -> Any:
     """``queryset`` of ``manager``, marked as a read of the relation while
     something measures and no write of the manager runs (``_mark``)."""
-    if queryset is not None and _collectors and not _writing.get() and not _failed():
+    if queryset is not None and not _writing.get() and not _failed() and _measuring():
         try:
             _mark(queryset, manager)
         except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
@@ -1448,7 +1528,7 @@ def _writing_method(original: Callable[..., Any]) -> Callable[..., Any]:
     # __dict__) visible to templates and managers
     @functools.wraps(original)
     def method(self: Any, *args: Any, **kwargs: Any) -> Any:
-        if not _collectors:
+        if not _measuring():
             return original(self, *args, **kwargs)
         token = _writing.set(True)
         try:
@@ -1518,7 +1598,7 @@ def _execute_sql(
     original: Callable[..., Any], writes: tuple[type, ...]
 ) -> Callable[..., Any]:
     def execute_sql(self: Any, *args: Any, **kwargs: Any) -> Any:
-        if not _collectors:
+        if not _measuring():
             return original(self, *args, **kwargs)
         mark = self.query.__dict__.get(_MARK)
         if (
@@ -1589,7 +1669,11 @@ def _sync_to_async_call(original: Callable[..., Any]) -> Callable[..., Any]:
 
     @functools.wraps(original)
     async def __call__(self: Any, *args: Any, **kwargs: Any) -> Any:
-        if not collector._active or _failed() or not _is_orm_call(self):
+        if (
+            (not collector._active and _app() is None)
+            or _failed()
+            or not _is_orm_call(self)
+        ):
             return await original(self, *args, **kwargs)
         try:
             site = find_callsite()
@@ -1611,7 +1695,7 @@ def _sync_to_async_call(original: Callable[..., Any]) -> Callable[..., Any]:
 def _in_unit(original: Callable[..., Any]) -> Callable[..., Any]:
     @functools.wraps(original)
     def method(self: Any, *args: Any, **kwargs: Any) -> Any:
-        if _unit.get() is not None or not collector._active:
+        if _unit.get() is not None or (not collector._active and _app() is None):
             return original(self, *args, **kwargs)
         token = _unit.set(-next(_units))
         try:
