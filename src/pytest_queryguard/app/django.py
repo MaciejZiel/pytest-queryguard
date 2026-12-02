@@ -23,6 +23,7 @@ Django code (a Celery task, a management command). See docs/in-app.md.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from typing import Any
 from urllib.parse import quote
@@ -105,6 +106,10 @@ def _options() -> dict[str, Any]:
     if not enabled:
         raise MiddlewareNotUsed(f"{SETTING}['enabled'] is not set")
     if not django_settings.DEBUG and not allow_without_debug:
+        if _testing():
+            # Django's test environment sets DEBUG to False; the plugin
+            # measures the tests themselves.
+            raise MiddlewareNotUsed("DEBUG is False in Django's test environment")
         _core.logger.error(
             "queryguard: %s['enabled'] is set but DEBUG is False; the in-app "
             "middleware stays off. It is a development aid: never enable it in "
@@ -115,6 +120,14 @@ def _options() -> dict[str, Any]:
         )
         raise MiddlewareNotUsed("DEBUG is False")
     return options
+
+
+def _testing() -> bool:
+    """Whether Django's test environment is set up (setup_test_environment()
+    keeps the settings it changed, DEBUG among them, in saved_data)."""
+    utils = sys.modules.get("django.test.utils")
+    state = getattr(utils, "_TestState", None)
+    return getattr(state, "saved_data", None) is not None
 
 
 class QueryGuardMiddleware:
@@ -238,7 +251,8 @@ class QueryGuardMiddleware:
     ) -> None:
         """Add the findings to an HTML response, as the other middleware do."""
         try:
-            assert isinstance(response, HttpResponse)
+            if not isinstance(response, HttpResponse):
+                return  # another kind of response: left as it is
             body = response.content
             headers = list(response.items())
             if not response.has_header("Content-Length"):
@@ -431,8 +445,10 @@ def _route(request: HttpRequest) -> str | None:
     """The URL pattern the request matched (``/books/<int:pk>/``), or None."""
     match = getattr(request, "resolver_match", None)
     route = getattr(match, "route", None)
-    if not isinstance(route, str) or not route:
+    if not isinstance(route, str):
         return None
+    if not route:
+        return "/" if match is not None else None  # path("", view)
     return route if route.startswith("^") else "/" + route
 
 

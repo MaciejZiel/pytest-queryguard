@@ -194,8 +194,11 @@ with queryguard.track("nightly-job") as report:  # any unit of work
   streamed body, which it wraps to make each part in the unit's context.
   The route is `resolver_match.route` with a leading slash, as for the
   plugin's route budgets. The error state is the one exception to the
-  separation above: a bug in the shared integration is recorded in both,
-  since the patches' state is then trusted by neither. While the in-app
+  separation above: a bug in the shared integration while an in-app unit
+  runs is recorded in both; one outside any unit only in the plugin's,
+  which a new session resets, so it cannot switch the in-app mode off for
+  the rest of the process. The middleware stays off without an ERROR in
+  Django's test environment, which sets `DEBUG` to False. While the in-app
   mode watches Django, `detach()` keeps the execute wrappers on, as a unit
   may start at any time.
 

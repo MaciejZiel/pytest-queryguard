@@ -412,7 +412,10 @@ def test_off_without_the_setting() -> None:
     assert not qg_django.is_watched()
 
 
-def test_off_while_debug_is_false(caplog: pytest.LogCaptureFixture) -> None:
+def test_off_while_debug_is_false(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(qg_django, "_testing", lambda: False)  # a server
     with (
         override_settings(DEBUG=False, QUERYGUARD_APP={"enabled": True}),
         caplog.at_level(logging.ERROR),
@@ -421,6 +424,67 @@ def test_off_while_debug_is_false(caplog: pytest.LogCaptureFixture) -> None:
         _middleware()
     assert "DEBUG is False" in caplog.text
     assert not qg_django.is_watched()
+
+
+def test_off_in_the_test_environment_without_an_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Django's test environment sets DEBUG to False: no ERROR per client."""
+    assert qg_django._testing()
+    with (
+        override_settings(DEBUG=False, QUERYGUARD_APP={"enabled": True}),
+        caplog.at_level(logging.ERROR),
+        pytest.raises(MiddlewareNotUsed),
+    ):
+        _middleware()
+    assert caplog.text == ""
+
+
+def test_the_root_url_pattern_is_slash(client: Any) -> None:
+    from django.urls import path
+
+    from .library import views
+    from .urls import urlpatterns
+
+    with (
+        override_settings(
+            ROOT_URLCONF=type(
+                "Urls", (), {"urlpatterns": [path("", views.three_books), *urlpatterns]}
+            )
+        ),
+        enabled(budgets={"GET /": 1}) as reports,
+    ):
+        client.get("/")
+    (report,) = reports
+    assert report.route == "/"
+
+
+def test_another_kind_of_response_is_left_alone(client: Any) -> None:
+    from django.http import HttpResponseBase
+
+    class Odd(HttpResponseBase):
+        """A response class of a third-party library: no ``content``."""
+
+        streaming = False
+
+        def __iter__(self) -> Iterator[bytes]:
+            return iter([b"<p>odd</p>"])
+
+    def view(request: Any) -> HttpResponseBase:
+        list(Book.objects.all())
+        return Odd(content_type="text/html")
+
+    from django.urls import path
+
+    with (
+        override_settings(
+            ROOT_URLCONF=type("Urls", (), {"urlpatterns": [path("odd/", view)]})
+        ),
+        enabled(page_report="footer", default_budget=0) as reports,
+    ):
+        client.get("/odd/")
+    assert _core.internal_error() is None
+    assert len(reports) == 1
 
 
 def test_allow_without_debug() -> None:

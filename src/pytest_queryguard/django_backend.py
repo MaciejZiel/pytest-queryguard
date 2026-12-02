@@ -216,14 +216,15 @@ def _failed() -> bool:
 
 
 def _fail(exc: Exception, source: str) -> None:
-    """Stop measuring after a plugin bug; the in-app mode stops too.
+    """Stop measuring after a plugin bug; also the in-app mode, when the bug
+    hit while one of its units ran here.
 
-    The patches are shared: after a bug their state is not trusted for
-    either, so both the plugin and the in-app mode report it.
+    The plugin resets its error state per session; the in-app mode keeps
+    its own for the process, so only a bug on its own path switches it off.
     """
     errors.record_error(exc, source)
     fail = _app_fail
-    if fail is not None:
+    if fail is not None and _app() is not None:
         fail(exc, source)
 
 

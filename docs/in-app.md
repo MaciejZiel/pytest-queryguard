@@ -216,7 +216,7 @@ middleware's own:
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | False | Without it the middleware does nothing: Django drops it from the chain when it starts (`MiddlewareNotUsed`), and nothing is patched |
-| `allow_without_debug` | False | While `DEBUG` is False the middleware stays off and logs an ERROR on `pytest_queryguard.app`, even with `enabled`. Set this for a staging server that runs with `DEBUG = False` |
+| `allow_without_debug` | False | While `DEBUG` is False the middleware stays off and logs an ERROR on `pytest_queryguard.app`, even with `enabled`. Set this for a staging server that runs with `DEBUG = False`. In Django's test environment (pytest-django, `manage.py test`), which sets `DEBUG` to False, it stays off without the ERROR: the plugin measures the tests |
 
 An unknown key or an invalid value raises `ImproperlyConfigured` when Django
 loads the middleware (only while it is enabled). First in `MIDDLEWARE`, so
@@ -247,8 +247,9 @@ foreign keys, one-to-one and reverse relations, many-to-many and generic
 relations, deferred fields (`column-load`), `get()` per item
 (`repeated-statement`), on every database alias. Budgets match the route of
 the URL pattern the request resolved to, with a leading slash
-(`/books/<int:pk>/`; a `re_path()` pattern as it is written), and the
-request path (`path_info`). A request is a unit from the middleware to the
+(`/books/<int:pk>/`, `/` for `path("", ...)`; a `re_path()` pattern as
+Django joins it with the patterns of its `include()`s), and the request
+path (`path_info`). A request is a unit from the middleware to the
 end of its response: a template rendered after the view (`TemplateResponse`)
 counts, and so does a streamed body (`StreamingHttpResponse`,
 `FileResponse`), until its last part or until the server closes it. A
@@ -757,7 +758,7 @@ record on `pytest_queryguard.app` and switches the in-app mode off for the
 rest of the process; `queryguard.internal_error()` returns it. It is separate
 from the pytest plugin's own error state, so neither switches the other off.
 The exception is Django, where both share the plugin's Django integration: an
-error there switches off both.
+error there while an in-app unit runs switches off both.
 
 Importing `pytest_queryguard.app` or creating the middleware registers
 nothing; only `watch()` adds listeners: to that engine, and, while any engine
