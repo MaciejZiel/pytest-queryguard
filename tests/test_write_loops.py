@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import weakref
+
 import pytest
 from sqlalchemy import Engine, create_engine, insert, select, text, update
 from sqlalchemy.orm import Session, sessionmaker
@@ -251,10 +253,13 @@ from sqlalchemy import create_engine, text
 {marker}
 def test_rows():
     engine = create_engine("sqlite://")
-    with engine.begin() as conn:
-        conn.execute(text("create table log (id integer primary key, msg text)"))
-        for i in range(6):
-            conn.execute(text("insert into log (msg) values (:m)"), {{"m": str(i)}})
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("create table log (id integer primary key, msg text)"))
+            for i in range(6):
+                conn.execute(text("insert into log (msg) values (:m)"), {{"m": str(i)}})
+    finally:
+        engine.dispose()
 """
 
 
@@ -361,7 +366,9 @@ def _unbatched_session() -> Session:
         use_insertmanyvalues=False,
     )
     Base.metadata.create_all(engine)
-    return sessionmaker(engine, expire_on_commit=False)()
+    session = sessionmaker(engine, expire_on_commit=False)()
+    weakref.finalize(session, engine.dispose)  # see tests/models.py
+    return session
 
 
 def test_add_all_and_one_flush_without_insertmanyvalues_is_not_a_loop() -> None:

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import weakref
+
 from sqlalchemy import ForeignKey, create_engine
 from sqlalchemy.orm import (
     DeclarativeBase,
@@ -41,6 +43,9 @@ def make_sync_session() -> Session:
     )
     Base.metadata.create_all(engine)
     session = sessionmaker(engine, expire_on_commit=False)()
+    # close the pooled sqlite3 connection with the session; left to the garbage
+    # collector it raises a ResourceWarning in whatever test runs then
+    weakref.finalize(session, engine.dispose)
     for c in range(1, 4):
         customer = Customer(id=c, name=f"customer {c}")
         customer.orders = [Order(id=c * 10 + o) for o in range(2)]
