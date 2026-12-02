@@ -109,7 +109,9 @@ def test_escalated_warning_hides_plugin_source_under_xdist(
     pytest.importorskip("xdist")
     project.makepyfile(test_a=NPLUSONE_TEST)
     project.makeini("[pytest]\nqueryguard_mode = warn\nfilterwarnings =\n    error\n")
-    result = project.runpytest("-n", "2", "--tb=long", "-p", "no:cacheprovider")
+    result = project.runpytest_subprocess(
+        "-n", "2", "--tb=long", "-p", "no:cacheprovider"
+    )
     result.assert_outcomes(failed=1)
     output = result.stdout.str()
     assert "N+1 detected" in output
@@ -134,7 +136,10 @@ def test_escalation_keeps_user_failure_traceback(
     project.makeini(
         f"[pytest]\nqueryguard_mode = {mode}\nfilterwarnings =\n    error\n"
     )
-    result = project.runpytest("--tb=long")
+    # in a subprocess: with every warning an error, an in-process session
+    # also fails on ResourceWarnings from objects the outer suite left for
+    # the garbage collector (unclosed sqlite3 connections on Python 3.13+)
+    result = project.runpytest_subprocess("--tb=long")
     result.assert_outcomes(failed=1)
     result.stdout.fnmatch_lines(
         ['*helper("deep")*', '*raise ValueError(f"user error {value}")*']
