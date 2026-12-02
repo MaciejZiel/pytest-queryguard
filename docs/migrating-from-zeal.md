@@ -28,9 +28,9 @@ pytest-queryguard covers one of them:
 | Where zeal runs | pytest-queryguard |
 |---|---|
 | Tests, through an autouse fixture with `zeal_context()` or a unittest mixin | Yes: every pytest-django test, with nothing to set up, or `manage.py test` with `QueryGuardRunner` ([Without pytest](django.md#without-pytest-managepy-test)) |
-| Web requests of the running app (`zeal.middleware.zeal_middleware`, with `DEBUG`) | No. The [in-application mode](in-app.md) is for SQLAlchemy only, and Django is [out of its scope](django.md#out-of-scope-for-django). Requests of the test client are checked |
-| Celery workers (`setup()` and `teardown()` on `task_prerun` and `task_postrun`) | No. A task the test runs eagerly, in the test's own thread, is measured as part of the test (not tested with Celery here) |
-| Any code, with `setup()`, `teardown()` or `zeal_context()` | No: outside tests, nothing is measured |
+| Web requests of the running app (`zeal.middleware.zeal_middleware`, with `DEBUG`) | Yes, experimental: `pytest_queryguard.app.django.QueryGuardMiddleware`, switched on with `QUERYGUARD_APP = {"enabled": DEBUG}` ([In-application mode](in-app.md#django)). It logs each request with a finding or over its budget instead of raising, sync and async views alike. Requests of the test client are checked in tests anyway |
+| Celery workers (`setup()` and `teardown()` on `task_prerun` and `task_postrun`) | Yes, experimental: `pytest_queryguard.app.django.watch()` once, then `track()` as a decorator or from the same signals ([Outside HTTP](in-app.md#celery)). Not tested with Celery here. In tests, a task run eagerly in the test's own thread is measured as part of the test |
+| Any code, with `setup()`, `teardown()` or `zeal_context()` | Outside tests: `with track("name"):` around the code, after `watch()`, reports the block as one unit |
 
 If you rely on zeal in the development server or in workers, keep it for
 that: pytest-queryguard does not replace it there. You can still drop zeal
@@ -76,7 +76,7 @@ What to change, line by line. The tables below explain each row.
 | Find | Replace with |
 |---|---|
 | `"zeal"` in `INSTALLED_APPS` | Delete it; nothing goes into `INSTALLED_APPS` |
-| `"zeal.middleware.zeal_middleware"` in `MIDDLEWARE` | Delete it if it was there for the tests: test-client requests are measured anyway |
+| `"zeal.middleware.zeal_middleware"` in `MIDDLEWARE` | Delete it if it was there for the tests: test-client requests are measured anyway. For the running app, `"pytest_queryguard.app.django.QueryGuardMiddleware"` first in `MIDDLEWARE` with `QUERYGUARD_APP = {"enabled": DEBUG}` |
 | The autouse fixture with `with zeal_context(): yield` | Delete it: every test body is measured |
 | A `ZealTestMixin` (`setUp()` calls `zeal.setup()`) | `TEST_RUNNER = "pytest_queryguard.django.QueryGuardRunner"`, or the `QueryGuardTestCase` mixin |
 | `ZEAL_RAISE = True` (the default) | Nothing: `queryguard_mode = "fail"` is the default |
@@ -154,7 +154,7 @@ What differs:
 | `setup()` and `teardown()` | No equivalent: the plugin starts and stops measuring around each test |
 | `zeal_ignore()` | `pytest_queryguard.ignore("*")`, a block or decorator ([the `ignore()` block](ignoring.md#the-ignore-block)) |
 | `zeal_ignore([{"model": ..., "field": ...}])` | `ignore()` takes finding kinds, not labels: `ignore("relationship-load")` leaves out every relation N+1 in the block. For one label, use the marker with a pattern on the test, or `queryguard_ignore` with `function=` |
-| `zeal.middleware.zeal_middleware` (sync and async) | No middleware. Requests made with the test client, `AsyncClient` or the live server are measured as part of the test, each request counted on its own |
+| `zeal.middleware.zeal_middleware` (sync and async) | In tests: nothing, requests made with the test client, `AsyncClient` or the live server are measured as part of the test, each request counted on its own. In the running app: `pytest_queryguard.app.django.QueryGuardMiddleware` ([In-application mode](in-app.md#django)), which logs instead of raising |
 | `zeal.signals.nplusone_detected` | No equivalent |
 | `ZealError`, `NPlusOneError` | `pytest_queryguard.NPlusOneDetected`, raised by `log.assert_no_nplusone()` and in strict mode. A normal failure is the test's own failure, not an exception in your code |
 | `UnusedIgnoreError` | No exception: the "stale ignores" section of the terminal summary |

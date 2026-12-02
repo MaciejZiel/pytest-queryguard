@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The in-application mode runs in Django projects (experimental):
+  `pytest_queryguard.app.django.QueryGuardMiddleware`, first in
+  `MIDDLEWARE` and switched on with `QUERYGUARD_APP = {"enabled": DEBUG,
+  ...}`, checks every request of a development or staging server with the
+  rules, labels and fixes of the plugin's Django support, and takes the
+  in-app settings, budgets (matched against the URL pattern,
+  `/books/<int:pk>/`), the panel and `page_report` as keys of that setting.
+  It is off without `enabled`, and off with an ERROR log while `DEBUG` is
+  False unless `allow_without_debug` is set. Sync and async views (ASGI)
+  and streamed responses are supported; concurrent requests and the threads
+  of `runserver` do not mix. `pytest_queryguard.app.django.watch()` lets
+  `track()` measure Django code outside requests, such as Celery tasks and
+  management commands. The panel's JSON gains `watched_django`
+  ([In-application mode](docs/in-app.md#django)).
 - `QueryLog.snapshot()` and `queryguard.snapshot()` give the recorded
   statements as a list of short texts without values, such as
   `"SELECT ... FROM book WHERE ... LIMIT ..."`, for snapshot tests with a

@@ -462,6 +462,7 @@ EXPECTED_PANEL_JSON = [
     "format",
     "version",
     "watched_engines",
+    "watched_django",
     "internal_error",
     "requests",
 ]

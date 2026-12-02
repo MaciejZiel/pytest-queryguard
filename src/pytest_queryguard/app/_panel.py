@@ -18,6 +18,7 @@ import html
 import ipaddress
 import json
 import re
+import sys
 import threading
 from collections import deque
 from typing import Any
@@ -187,11 +188,14 @@ def allowed(
 def json_body(history: History) -> bytes:
     from ._listeners import _watched
 
+    django = sys.modules.get("pytest_queryguard.django_backend")
+
     error = _core.internal_error()
     payload: dict[str, Any] = {
         "format": PANEL_FORMAT,
         "version": version,
         "watched_engines": len(_watched),
+        "watched_django": getattr(django, "_app_live", None) is not None,
         "internal_error": f"{type(error).__name__}: {error}" if error else None,
         "requests": [r.to_dict() for r in reversed(history.snapshot())],
     }
@@ -312,7 +316,8 @@ function render(data) {
     body.append(tr);
     if (expanded.has(r.id)) { const d = el("tr"); d.append(detail(r)); body.append(d); }
   }
-  const status = data.requests.length + " requests, " + data.watched_engines + " watched engines";
+  const status = data.requests.length + " requests, " + data.watched_engines + " watched engines" +
+    (data.watched_django ? ", Django watched" : "");
   document.getElementById("status").textContent =
     status + (data.internal_error ? "; switched off: " + data.internal_error : "");
 }

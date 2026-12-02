@@ -32,7 +32,9 @@ _CSP_HEADERS = frozenset(
 )
 _NO_BODY = frozenset((204, 205, 206))
 _WIDE_BOMS = (b"\xff\xfe", b"\xfe\xff", b"\x00\x00\xfe\xff")  # UTF-16, UTF-32
-_STALE = frozenset(("etag", "content-md5", "digest", "content-digest", "repr-digest"))
+STALE_HEADERS = frozenset(
+    ("etag", "content-md5", "digest", "content-digest", "repr-digest")
+)
 
 _ASIDE_STYLE = (
     "display:block;clear:both;margin:16px 0 0;padding:8px 12px;"
@@ -188,7 +190,7 @@ def with_length(
     fixed: list[tuple[str, str]] = []
     for name, value in headers:
         lower = name.lower()
-        if lower in _STALE:
+        if lower in STALE_HEADERS:
             continue
         fixed.append((name, str(length) if lower == "content-length" else value))
     return fixed

@@ -42,7 +42,8 @@ one test runs at a time, but it cannot run inside a development server:
 Non-goals: production monitoring, persistence, user accounts or
 roles for the panel, the missing-index check (it runs `EXPLAIN` on the request's
 connection; that belongs in tests), and framework-specific integrations
-beyond pure ASGI and WSGI.
+beyond pure ASGI and WSGI, except Django, whose ORM is not SQLAlchemy (see
+Decisions).
 
 ## 3. API
 
@@ -173,6 +174,33 @@ with queryguard.track("nightly-job") as report:  # any unit of work
   header or `<meta>` policy the middleware writes the footer instead,
   without `style` attributes. An internal error there calls `fail()` and
   sends the original response.
+
+- **Django** (`app/django.py`, experimental). The statements and lazy loads
+  come from the plugin's Django integration (`django_backend`), not from a
+  second set of patches: its execute wrapper and class-level patches take
+  a hook, `watch_app(live, fail)`, and while it is set they also write to
+  the collector of the in-app unit that `live()` (`_core.live()`) finds in
+  the current context, next to the plugin's collectors. A patch passes
+  through unless one of the two measures (`_measuring()`). With no
+  measurement of the plugin running (a development server), the call site
+  comes from the unit's own cache and no call path is computed, and no
+  parent origin is used, as the SQLAlchemy listeners do (`parents=False`).
+  The request scope that `request_started` sets per request stays, so the
+  repeat rules count per request as in tests. `QueryGuardMiddleware` reads
+  `QUERYGUARD_APP` when Django loads it: off (`MiddlewareNotUsed`) without
+  `enabled`, and off with an ERROR record while `DEBUG` is False unless
+  `allow_without_debug`. It is sync and async capable, starts a `Tracker`
+  per request and ends it after the response, or after the last part of a
+  streamed body, which it wraps to make each part in the unit's context.
+  The route is `resolver_match.route` with a leading slash, as for the
+  plugin's route budgets. The error state is the one exception to the
+  separation above: a bug in the shared integration while an in-app unit
+  runs is recorded in both; one outside any unit only in the plugin's,
+  which a new session resets, so it cannot switch the in-app mode off for
+  the rest of the process. The middleware stays off without an ERROR in
+  Django's test environment, which sets `DEBUG` to False. While the in-app
+  mode watches Django, `detach()` keeps the execute wrappers on, as a unit
+  may start at any time.
 
 - **Memory.** `max_events` (default 1000) caps the statements kept per
   request; past it they are only counted, as in the plugin.
