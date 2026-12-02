@@ -339,10 +339,10 @@ jobs:
       - run: uv run --no-sync python -c "import django; print('Django', django.get_version())"
       - run: uv run --no-sync coverage run -m pytest -rs tests/django_project
       # --rcfile=/dev/null: without the pyproject.toml report settings, whose
-      # omit leaves this module out of the other jobs' reports
+      # omit leaves these modules out of the other jobs' reports
       - run: >-
           uv run --no-sync coverage report --rcfile=/dev/null --fail-under=90
-          --include="*/pytest_queryguard/django_backend.py,*/pytest_queryguard/backends.py"
+          --include="*/pytest_queryguard/django_backend.py,*/pytest_queryguard/backends.py,*/pytest_queryguard/app/django.py"
 
   # The whole suite on MySQL and MariaDB: the LTS releases MySQL 8.4 and
   # MariaDB 11.8, with PyMySQL and aiomysql from the dev group (mysqlclient is

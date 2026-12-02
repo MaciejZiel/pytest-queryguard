@@ -80,6 +80,31 @@ def test_all_is_the_documented_list() -> None:
     assert sorted(qg_django.__all__) == EXPECTED_ALL
 
 
+# The in-app mode's Django module (experimental, docs/stability.md): its
+# names, signatures and the keys of QUERYGUARD_APP of its own.
+EXPECTED_APP_ALL = ["QueryGuardMiddleware", "is_watched", "unwatch", "watch"]
+EXPECTED_APP_SIGNATURES = {
+    "watch": "() -> 'None'",
+    "unwatch": "() -> 'None'",
+    "is_watched": "() -> 'bool'",
+    "QueryGuardMiddleware.__init__": (
+        "(self, get_response: 'Callable[[HttpRequest], Any]') -> 'None'"
+    ),
+}
+
+
+def test_app_django_names_and_signatures() -> None:
+    from pytest_queryguard.app import django as app_django
+
+    assert sorted(app_django.__all__) == EXPECTED_APP_ALL
+    for name, expected in EXPECTED_APP_SIGNATURES.items():
+        owner: object = app_django
+        for part in name.split("."):
+            owner = getattr(owner, part)
+        assert str(inspect.signature(owner)) == expected, name  # type: ignore[arg-type]
+    assert app_django.SETTING == "QUERYGUARD_APP"
+
+
 def test_the_runner_is_a_discover_runner_with_its_option() -> None:
     assert issubclass(qg_django.QueryGuardRunner, DiscoverRunner)
     init = inspect.signature(qg_django.QueryGuardRunner.__init__)

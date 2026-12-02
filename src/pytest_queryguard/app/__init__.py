@@ -9,7 +9,8 @@ need pytest to be running::
     queryguard.watch(engine)
     asgi_app = queryguard.QueryGuardASGI(asgi_app, budgets={"GET /orders": 3})
 
-See docs/in-app.md.
+Django projects use ``pytest_queryguard.app.django`` (a middleware), which
+this module does not import. See docs/in-app.md.
 """
 
 from __future__ import annotations

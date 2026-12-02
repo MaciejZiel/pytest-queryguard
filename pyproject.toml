@@ -187,10 +187,11 @@ extend-select = ["I", "UP", "B"]
 strict = true
 files = ["src"]
 
-# Django ships no type hints, and the lint job does not install it; only
-# pytest_queryguard.django imports it statically.
+# Django ships no type hints, and the lint job does not install it (nor
+# asgiref, which comes with it); only pytest_queryguard.django and
+# pytest_queryguard.app.django import them statically.
 [[tool.mypy.overrides]]
-module = ["django", "django.*"]
+module = ["django", "django.*", "asgiref", "asgiref.*"]
 ignore_missing_imports = true
 
 [tool.coverage.run]
@@ -203,5 +204,6 @@ fail_under = 90
 omit = [
   "*/pytest_queryguard/django_backend.py",
   "*/pytest_queryguard/django.py",
+  "*/pytest_queryguard/app/django.py",
 ]
 show_missing = true
