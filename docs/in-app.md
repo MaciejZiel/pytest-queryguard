@@ -2,8 +2,8 @@
 
 pytest-queryguard normally runs in your tests. The in-application mode runs the
 same N+1 rules and query budgets on every HTTP request of a running ASGI or
-WSGI application, so you see findings while you click through a development
-server or a staging environment.
+WSGI application, or of a Django project, so you see findings while you
+click through a development server or a staging environment.
 
 > **Development and staging only.** The mode adds work to every statement of
 > a watched engine, and the optional panel shows SQL text to anyone who can
@@ -17,7 +17,9 @@ the pytest plugin does; only [findings in the page](#findings-in-the-page)
 
 **In short:** call `queryguard.watch(engine)` at startup and add
 `QueryGuardASGI` (FastAPI, Starlette, any ASGI app) or `QueryGuardWSGI`
-(Flask, any WSGI app). Each request with a finding or over its budget logs a
+(Flask, any WSGI app); in a Django project, add
+[`QueryGuardMiddleware`](#django) to `MIDDLEWARE` instead. Each request with
+a finding or over its budget logs a
 WARNING on the `pytest_queryguard.app` logger. Optional: a
 [panel](#the-panel) at `/_queryguard/`, [findings in the page](#findings-in-the-page),
 [OpenTelemetry and Sentry](#reporting-to-opentelemetry-and-sentry), and
@@ -183,6 +185,99 @@ in the file's cleanup count too. File methods such as `fileno()`, `seek()` and
 `tell()` remain available. This does not enable a native transfer on servers
 that do not already support one.
 
+## Django
+
+Experimental (see [Stability](stability.md#experimental)). Put the
+middleware first in
+`MIDDLEWARE` and switch it on with the `QUERYGUARD_APP` setting; there is no
+engine to watch:
+
+```python
+# settings.py
+MIDDLEWARE = [
+    "pytest_queryguard.app.django.QueryGuardMiddleware",  # first
+    "django.middleware.security.SecurityMiddleware",
+    # ...
+]
+
+# Development only: never in production.
+QUERYGUARD_APP = {
+    "enabled": DEBUG,
+    "budgets": {"GET /books/<int:pk>/": 1},
+    "panel": True,
+}
+```
+
+The keys are the [settings](#settings) below (`budgets`, `report`,
+`page_report`, ...) and the panel options (`panel`, `panel_path`,
+`panel_history`, `panel_loopback_only`, `panel_token`), plus two of the
+middleware's own:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | False | Without it the middleware does nothing: Django drops it from the chain when it starts (`MiddlewareNotUsed`), and nothing is patched |
+| `allow_without_debug` | False | While `DEBUG` is False the middleware stays off and logs an ERROR on `pytest_queryguard.app`, even with `enabled`. Set this for a staging server that runs with `DEBUG = False` |
+
+An unknown key or an invalid value raises `ImproperlyConfigured` when Django
+loads the middleware (only while it is enabled). First in `MIDDLEWARE`, so
+that the statements of the other middleware (sessions, authentication) count
+for the request too.
+
+A request to a view with a lazy-load loop logs a WARNING (Django 6.1, the
+test project in `tests/django_project`, sent with Django's test client; the
+`called from` lines of the call path are left out here):
+
+```text
+WARNING pytest_queryguard.app: queryguard: GET /books/: 19 statements
+
+queryguard: N+1 detected
+
+  Book.author was lazy-loaded 18 times
+  first at tests/django_project/library/views.py:64 in book_titles
+  kind: relationship-load  label: Book.author
+  docs: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#relationship-load
+  sql: SELECT "library_author"."id", "library_author"."name", "library_author"."publisher_id" FROM "library_author" WHERE "library_author"."id" = %s LIMIT 21
+  fix: load it with the parent query, e.g.
+       Book.objects.select_related("author")
+       or, on Django 6.1+, .fetch_mode(models.FETCH_PEERS) on that query
+```
+
+The rules and labels are those of the plugin's [Django support](django.md):
+foreign keys, one-to-one and reverse relations, many-to-many and generic
+relations, deferred fields (`column-load`), `get()` per item
+(`repeated-statement`), on every database alias. Budgets match the route of
+the URL pattern the request resolved to, with a leading slash
+(`/books/<int:pk>/`; a `re_path()` pattern as it is written), and the
+request path (`path_info`). A request is a unit from the middleware to the
+end of its response: a template rendered after the view (`TemplateResponse`)
+counts, and so does a streamed body (`StreamingHttpResponse`,
+`FileResponse`), until its last part or until the server closes it. A
+`FileResponse` is then sent as any streamed body, not through the server's
+`wsgi.file_wrapper`. With the [panel](#the-panel), `/_queryguard/` is served
+by the middleware before the rest of the chain. `page_report` changes a
+complete `HttpResponse` (its length is known, with or without a
+`Content-Length` header), never a streamed one.
+
+**Async views.** The middleware is sync and async capable. Under ASGI
+(`daphne`, `uvicorn myproject.asgi:application`) an async view, the async
+ORM (`aget()`, `async for`) and the sync code Django runs for it in
+asgiref's threads are one unit: asgiref copies the request's context into
+those threads. Concurrent requests do not mix, nor do the threads of the
+development server (`runserver` serves each request in a thread of its
+own).
+
+`report="warn"` under an `error` filter turns into an exception of the
+middleware, which Django answers with a `500`; for a streamed body, whose
+response has started, it is logged at ERROR instead.
+
+**How it is measured.** The middleware hooks in the plugin's Django
+integration: the `execute_wrapper` it puts on every connection and the few
+class-level patches that see lazy loads (see
+[How it sees Django](django.md#how-it-sees-django)). Each of them passes
+straight through unless a unit of the in-app mode (or a test) is running in
+the current context. Nothing is patched while the middleware is not
+enabled.
+
 ## Outside HTTP
 
 `track()` measures any unit of work that is not a request: a job, a CLI
@@ -249,6 +344,31 @@ cannot wrap the work in one: `stop()` returns the `RequestReport`, and
 the task's own failure. One object runs one such unit at a time; starting it
 again, or stopping it twice, raises `RuntimeError`.
 
+In a Django project there is no engine to watch: call
+`pytest_queryguard.app.django.watch()` once Django is set up, then use
+`track()` as above. `AppConfig.ready()` of one of your apps runs in every
+process that loads the project (the server, a Celery worker, `manage.py`
+commands); keep it to development:
+
+```python
+from django.apps import AppConfig
+from django.conf import settings
+
+
+class LibraryConfig(AppConfig):
+    name = "library"
+
+    def ready(self) -> None:
+        if settings.DEBUG:
+            from pytest_queryguard.app import django as queryguard_django
+
+            queryguard_django.watch()
+```
+
+The middleware calls `watch()` itself. `unwatch()` stops measuring Django,
+and `is_watched()` tells whether it is measured. `watch()` raises
+`RuntimeError` before the models are loaded.
+
 ### RQ
 
 RQ runs a job function by its import path, so decorating the function is
@@ -258,7 +378,8 @@ enough: `@queryguard.track()` on the function the job names. Call
 ## Settings
 
 `QueryGuardASGI`, `QueryGuardWSGI` and `track()` take these as keyword
-arguments, or one `queryguard.Settings(...)` object as `settings=`.
+arguments, or one `queryguard.Settings(...)` object as `settings=`. Django's
+middleware takes them as keys of `QUERYGUARD_APP` ([Django](#django)).
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -281,7 +402,8 @@ The missing-index check does not run in the application.
 
 **Budgets.** A key's path is an `fnmatch` pattern matched against the route
 template (`/orders/{order_id}` in FastAPI and Starlette, the rule given to
-`set_route()` in Flask) and against the request path; the first matching key
+`set_route()` in Flask, `/orders/<int:order_id>/` in Django) and against the
+request path; the first matching key
 wins, so put specific keys first: `{"GET /orders/{order_id}": 2, "/admin/*": 50}`.
 The method is the key's first word when it is letters and hyphens only; the rest of the
 key, spaces included, is the path (`"GET /files/my docs/*"`).
@@ -634,6 +756,8 @@ An internal error never reaches the application. The first one logs an ERROR
 record on `pytest_queryguard.app` and switches the in-app mode off for the
 rest of the process; `queryguard.internal_error()` returns it. It is separate
 from the pytest plugin's own error state, so neither switches the other off.
+The exception is Django, where both share the plugin's Django integration: an
+error there switches off both.
 
 Importing `pytest_queryguard.app` or creating the middleware registers
 nothing; only `watch()` adds listeners: to that engine, and, while any engine

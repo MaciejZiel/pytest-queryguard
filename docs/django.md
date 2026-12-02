@@ -464,6 +464,16 @@ The other ways:
   (`await Book.objects.aget(...)`, `async for`), which Django runs in a
   thread of asgiref, has the line that awaited it as its call site.
 
+## In the running project
+
+The same rules can run on every request of a development server or a
+staging environment, outside tests: add
+`pytest_queryguard.app.django.QueryGuardMiddleware` first in `MIDDLEWARE`
+and switch it on with `QUERYGUARD_APP = {"enabled": DEBUG}`. Each request
+with a finding or over its budget then logs a WARNING; `track()` measures a
+Celery task or a management command. Experimental; see
+[In-application mode](in-app.md#django).
+
 ## Limitations
 
 - **Values Django reloads by itself**: on a database without `RETURNING`
@@ -489,7 +499,6 @@ SQLAlchemy in the same project they work for its code as usual.
 | `cartesian-load` (`queryguard_cartesian_load`) | The rows multiplied by eager-loading two collections in one `JOIN`. `select_related()` follows only foreign keys and one-to-one relations, and `prefetch_related()` runs a query per relation, so the Django ORM does not build such a query from loader options. |
 | Fix patches (`--queryguard-write-patch`, `--queryguard-show-patch`) | A patch adds a loader option at the line of the parents' query. In Django that query is often a class attribute (`queryset = Book.objects.all()` of a generic view), a manager method or a chain built over several lines, so a patch would be wrong as often as right. Each message names the code to add (`select_related("author")`). |
 | The static check (`python -m pytest_queryguard.lint`) | It reads SQLAlchemy relationships from the source. For Django it would have to resolve models, managers and querysets across files, which a test run sees directly. |
-| The in-application mode (`pytest_queryguard.app`) | It watches a SQLAlchemy engine in a running application. Django has django-debug-toolbar and django-silk for that; the plugin checks Django code in its tests. |
 
 `QueryGuardRunner` (`manage.py test`) has no baseline, JSON, SARIF, budget
 files, strict mode or index check yet: that is a gap of the runner, not of

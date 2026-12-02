@@ -94,7 +94,7 @@ release.
 | Budget file (`--queryguard-budgets`, see [Budgets](budgets.md#lock-todays-counts-the-budget-file)) | `"format": 1` | `budgets`: test node id to a number of queries | the order of the entries |
 | Query counts (`--queryguard-json`, see [CI](ci.md#query-counts-as-json)) | `"format": 1` | the keys documented there: `tool`, `complete`, and per test `statements`, `by_verb`, `db_time`, `truncated`, `max_queries_marker`, `findings` (`kind`, `label`, `count`, `file`, `function`, `line`, `stack`, `baselined`) | `tool.version`, the text of a finding's `message`, the order of tests and findings |
 | SARIF file (`--queryguard-sarif`, see [SARIF](sarif.md)) | SARIF 2.1.0 | the rule ids `queryguard/<kind>`, one per finding kind; the fingerprint key `queryguardIdentity/v1` in `partialFingerprints` and the identity it hashes, so code scanning alerts stay the same alerts after an upgrade; the result `properties` `count`, `label`, `tests` and `peakCount` | rule names, descriptions and help, message text, `primaryLocationLineHash`, `codeFlows`, `fixes` (experimental, see below) |
-| In-app panel's JSON (`<panel_path>/requests.json`, see [In-application mode](in-app.md#the-panel)) | `"format": 1` | `version`, `watched_engines` (the number of watched SQLAlchemy engines), `internal_error` and `requests`, each request with the keys of `RequestReport.to_dict()`: `id`, `name`, `method`, `path`, `route`, `status`, `started`, `duration`, `statement_count`, `truncated`, `db_time`, `budget`, `over_budget`, `error`, `statements` (`sql`, `duration`, `relationship`, `file`, `line`, `function`) and `findings` (`kind`, `label`, `file`, `line`, `function`, `count`, `message`) | the value of `version` (the package version), the `message` text; the panel's own page is served by the same release and does not check `format` |
+| In-app panel's JSON (`<panel_path>/requests.json`, see [In-application mode](in-app.md#the-panel)) | `"format": 1` | `version`, `watched_engines` (the number of watched SQLAlchemy engines), `watched_django` (whether Django is watched), `internal_error` and `requests`, each request with the keys of `RequestReport.to_dict()`: `id`, `name`, `method`, `path`, `route`, `status`, `started`, `duration`, `statement_count`, `truncated`, `db_time`, `budget`, `over_budget`, `error`, `statements` (`sql`, `duration`, `relationship`, `file`, `line`, `function`) and `findings` (`kind`, `label`, `file`, `line`, `function`, `count`, `message`) | the value of `version` (the package version), the `message` text; the panel's own page is served by the same release and does not check `format` |
 
 A new fingerprint key (`queryguardIdentity/v2`) would close every open alert
 and open it again, so it is treated as a removal: from 1.0 on, only in a major
@@ -401,6 +401,10 @@ command-line flags are marked `EXPERIMENTAL` in `pytest --help`.
   values and which responses get the findings. The setting itself stays in
   the `Settings` snapshot. See
   [Findings in the page](in-app.md#findings-in-the-page).
+- The in-application mode's Django support, `pytest_queryguard.app.django`:
+  `QueryGuardMiddleware`, the keys of the `QUERYGUARD_APP` setting
+  (`enabled`, `allow_without_debug` and the middleware options), `watch()`,
+  `unwatch()` and `is_watched()`. See [In-application mode](in-app.md#django).
 - The fix patch (since 0.8.0): `queryguard_show_patch`,
   `--queryguard-show-patch`, `--queryguard-write-patch`, which findings get a
   patch, the content of the diff, and the `fixes` entries of the SARIF file.
