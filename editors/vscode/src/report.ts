@@ -15,6 +15,7 @@ const KIND_DOCS: Record<string, string> = {
   "cartesian-load": "how-detection-works.html#cartesian-load",
   "unused-columns": "unused-columns.html",
   "queryset-len": "django.html#queryset-len-experimental",
+  "sync-in-async": "how-detection-works.html#sync-in-async",
 };
 
 /** The page and section of the documentation that explain a finding kind. */
