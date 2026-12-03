@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The `queryset-len` check also runs under `manage.py test`: `QUERYGUARD = {"queryset_len": "warn"}` (or `"fail"`) in the settings of `QueryGuardRunner` and `QueryGuardTestCase`, off by default as under pytest.
+
 ## [1.2.0rc1] - 2026-12-02
 
 Release candidate for 1.2.0. New: the in-application mode for Django projects (a middleware for the running app, experimental), statement snapshots (`log.snapshot()`) to compare with inline-snapshot or a plain list, `max_statement_time` for a time budget per statement, `ignore(label=...)` to leave out one relationship in a block, the experimental `queryset-len` check for Django, and a guide for migrating from django-zeal. Nothing changes for existing configurations. Install with `pip install --pre pytest-queryguard`.

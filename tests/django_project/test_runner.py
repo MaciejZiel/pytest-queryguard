@@ -235,6 +235,129 @@ def test_ignore_patterns_from_the_settings(tmp_path: Path) -> None:
     assert "queryguard" not in result.stderr
 
 
+COUNTING_SHOP = """
+from tests.django_project.library.models import Book
+
+
+def count_books():
+    books = Book.objects.filter(author_id=1)
+    return len(books)
+
+
+def count_books_fixed():
+    return Book.objects.filter(author_id=1).count()
+"""
+
+COUNTING_CASES = """
+from django.test import TestCase
+
+from counting import count_books, count_books_fixed
+from tests.django_project.library.seed import seed
+
+
+class Counting(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        seed()
+
+    def test_len(self):
+        self.assertEqual(count_books(), 3)
+
+    def test_count(self):
+        self.assertEqual(count_books_fixed(), 3)
+
+    def test_len_in_the_test(self):
+        from tests.django_project.library.models import Book
+
+        self.assertEqual(len(Book.objects.filter(author_id=1)), 3)
+"""
+
+
+@pytest.mark.parametrize("mode", ["off", "warn", "fail"])
+def test_queryset_len_from_the_settings(tmp_path: Path, mode: str) -> None:
+    project = _project(tmp_path, COUNTING_CASES, {"queryset_len": mode})
+    (project / "counting.py").write_text(COUNTING_SHOP)
+    result = _run(project)
+    output = result.stderr
+    assert _outcomes(output) == {
+        "test_count": "ok",
+        "test_len": "FAIL" if mode == "fail" else "ok",
+        # test code is left out, as under pytest
+        "test_len_in_the_test": "ok",
+    }, output
+    assert result.returncode == (1 if mode == "fail" else 0), output
+    if mode == "off":
+        assert "queryset-len" not in output
+        return
+    report = _failure(output, "test_len") if mode == "fail" else output
+    assert "kind: queryset-len" in report
+    assert "len(Book)" in report
+    assert "counting.py:7 in count_books" in report
+    assert "qs.count()" in report
+    assert output.count("kind: queryset-len") == 1, output
+    # the runner has no marker: the hint names its own ways to ignore
+    assert 'QUERYGUARD["ignore"] = ["queryset-len len(Book)"]' in report
+    assert "pytest.mark" not in report
+
+
+def test_a_later_run_without_queryset_len_does_not_check(tmp_path: Path) -> None:
+    project = _project(tmp_path, COUNTING_CASES, {"queryset_len": "fail"})
+    (project / "counting.py").write_text(COUNTING_SHOP)
+    # two runs in one process, the second with the check off
+    (tmp_path / "twice.py").write_text(
+        "import sys\n"
+        "import django\n"
+        "from django.core.management import call_command\n"
+        "from django.test.utils import override_settings\n"
+        "django.setup()\n"
+        "label = 'cases.test_books.Counting.test_len'\n"
+        "try:\n"
+        "    call_command('test', label, verbosity=2)\n"
+        "except SystemExit as exc:\n"
+        "    print('first', exc.code, file=sys.stderr)\n"
+        "with override_settings(QUERYGUARD={}):\n"
+        "    try:\n"
+        "        call_command('test', label, verbosity=2)\n"
+        "    except SystemExit as exc:\n"
+        "        print('second', exc.code, file=sys.stderr)\n"
+        "    else:\n"
+        "        print('second ok', file=sys.stderr)\n"
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("QUERYGUARD_")}
+    env["DJANGO_SETTINGS_MODULE"] = "qg_settings"
+    env["PYTHONPATH"] = os.pathsep.join([str(project), str(ROOT)])
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env.pop("PYTHONWARNINGS", None)
+    result = subprocess.run(
+        [sys.executable, "twice.py"],
+        cwd=project,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+    )
+    output = result.stderr
+    assert "first 1" in output, output
+    assert "second ok" in output, output
+    assert output.count("kind: queryset-len") == 1, output
+
+
+def test_queryset_len_only_fails_in_fail_mode_even_with_fail_on(
+    tmp_path: Path,
+) -> None:
+    project = _project(
+        tmp_path,
+        COUNTING_CASES,
+        {"queryset_len": "warn", "fail_on": ["queryset-len"]},
+    )
+    (project / "counting.py").write_text(COUNTING_SHOP)
+    result = _run(project, "cases.test_books.Counting.test_len")
+    assert result.returncode == 0, result.stderr
+    assert "QueryGuardWarning" in result.stderr
+    assert "kind: queryset-len" in result.stderr
+
+
 def test_test_code_and_fail_on(tmp_path: Path) -> None:
     label = "cases.test_books.Books.test_loop_in_the_test"
     project = _project(tmp_path, CASES, {"test_code": "fail"})
@@ -523,6 +646,7 @@ def test_read_config_defaults_match_the_plugin() -> None:
     assert config.relationship_threshold == 2
     assert config.repeat_threshold == 5
     assert config.test_code == "off"
+    assert config.queryset_len == "off"
     assert config.max_events == 10_000
     assert qg_django.DEFAULT_MAX_EVENTS == plugin.DEFAULT_MAX_EVENTS
 
@@ -567,6 +691,7 @@ def test_read_config_values_and_precedence() -> None:
         ({"fail_on": [1]}, "must be a list of strings"),
         ({"ignore": ["relationship-load"]}, "QUERYGUARD['ignore']"),
         ({"max_events": -1}, "must be an integer >= 0"),
+        ({"queryset_len": "on"}, "must be one of off, warn, fail"),
     ],
 )
 def test_read_config_rejects(raw: Any, message: str) -> None:

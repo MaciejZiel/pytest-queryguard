@@ -186,7 +186,7 @@ Under pytest the mixin does nothing: the plugin measures every test already.
 same defaults and values: `mode` (`fail`, `warn`, `off`),
 `relationship_threshold`, `repeat_threshold`, `small_repeat_threshold`,
 `column_load_threshold`, `write_loop_threshold`, `scope`, `test_code`,
-`fail_on`, `ignore` (a list of [ignore patterns](ignoring.md)),
+`queryset_len` (since 1.2.0), `fail_on`, `ignore` (a list of [ignore patterns](ignoring.md)),
 `max_events` and `stack_depth`. `python manage.py test --queryguard-mode=warn`
 overrides `mode`; the command line wins over `QUERYGUARD`, which wins over
 the defaults. `pytest.ini` and `pyproject.toml` are not read. An unknown name
@@ -303,7 +303,8 @@ line of the test on its stack, always counts as the application's.
 query. When nothing reads the rows, `qs.count()` (a `SELECT COUNT(*)`) or
 `qs.exists()` (a `SELECT` with `LIMIT 1`) gives the same answer without
 loading them. Off by default; `queryguard_queryset_len = warn` reports such a
-queryset as a warning, `fail` fails the test (in `fail` mode):
+queryset as a warning, `fail` fails the test (in `fail` mode). Under
+`manage.py test` the same values go in `QUERYGUARD = {"queryset_len": "warn"}`:
 
 ```python
 # library/notify.py

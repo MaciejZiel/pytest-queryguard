@@ -41,7 +41,7 @@ from django.test.runner import (
     RemoteTestRunner,
 )
 
-from . import blocks
+from . import blocks, queryset_len
 from .backends import install
 from .callsite import (
     DEFAULT_STACK_DEPTH,
@@ -58,7 +58,7 @@ from .detectors import (
     detect,
 )
 from .errors import internal_error, internal_failure, record_error, swap_error
-from .findings import Finding
+from .findings import KIND_QUERYSET_LEN, Finding
 from .ignores import IgnoreRule, apply_rules, check_kind, parse_rules
 from .messages import format_findings, format_truncation, make_findings, swap_root
 from .warnings import QueryGuardInternalWarning, QueryGuardWarning, warn_internal
@@ -72,6 +72,7 @@ __unittest = True
 
 MODES = ("fail", "warn", "off")
 _TEST_CODE_MODES = ("off", "warn", "fail")
+_QUERYSET_LEN_MODES = ("off", "warn", "fail")  # the plugin's _EAGER_MODES
 DEFAULT_MAX_EVENTS = 10_000  # the plugin's default (plugin.DEFAULT_MAX_EVENTS)
 # the attribute of a test case that holds its running measurement
 _ATTR = "_queryguard_measurement"
@@ -93,6 +94,7 @@ class Config:
     write_loop_threshold: int | None = None
     scope: str = SCOPE_TEST
     test_code: str = "off"
+    queryset_len: str = "off"
     fail_on: tuple[str, ...] = ()
     ignore: tuple[IgnoreRule, ...] = ()
     max_events: int | None = DEFAULT_MAX_EVENTS
@@ -103,6 +105,8 @@ class Config:
         if self.mode != "fail":
             return False
         if finding.test_code and self.test_code != "fail":
+            return False
+        if finding.kind == KIND_QUERYSET_LEN and self.queryset_len != "fail":
             return False
         return not self.fail_on or any(
             fnmatchcase(finding.kind, p) for p in self.fail_on
@@ -188,6 +192,10 @@ def read_config(
         kwargs["test_code"] = _choice(
             "test_code", values["test_code"], _TEST_CODE_MODES
         )
+    if "queryset_len" in values:
+        kwargs["queryset_len"] = _choice(
+            "queryset_len", values["queryset_len"], _QUERYSET_LEN_MODES
+        )
     if "fail_on" in values:
         kinds = _lines("fail_on", values["fail_on"])
         for kind in kinds:
@@ -238,12 +246,14 @@ class _State:
 
 
 _state: _State | None = None
+# whether _get_state() turned the queryset-len check on (see _reset_state())
+_queryset_len_on = False
 
 
 def _get_state() -> _State:
     """The state of this process, made on first use (each --parallel worker
     makes its own); raises ``ImproperlyConfigured`` for bad settings."""
-    global _state
+    global _state, _queryset_len_on
     if _state is None:
         from django.conf import settings
 
@@ -257,8 +267,21 @@ def _get_state() -> _State:
             swap_test_code(test_code)
             swap_stack_depth(config.stack_depth)
             set_track_calls(config.test_code != "fail")
+            if config.queryset_len != "off" and not _queryset_len_on:
+                queryset_len.enable()  # until _reset_state()
+                _queryset_len_on = True
         _state = _State(config, root, test_code)
     return _state
+
+
+def _reset_state() -> None:
+    """Forget the settings of an earlier run in this process, and turn off
+    the queryset-len check that run turned on."""
+    global _state, _queryset_len_on
+    _state = None
+    if _queryset_len_on:
+        _queryset_len_on = False
+        queryset_len.disable()
 
 
 def _module_file(test: Any) -> str | None:
@@ -300,6 +323,7 @@ def _plugin_active() -> bool:
 @dataclass
 class _Measurement:
     collector: QueryCollector | None
+    querysets: queryset_len.Tracker | None = None
     done: bool = False
     shown: list[warnings.WarningMessage] = field(default_factory=list)
 
@@ -320,7 +344,8 @@ def _begin(test: Any) -> None:
     except Exception as exc:  # noqa: BLE001  # a bug here must never break the suite
         record_error(exc, "start of the measurement")
         return  # reported after the test (_end)
-    measurement = _Measurement(collector)
+    querysets = queryset_len.start() if queryset_len.is_enabled() else None
+    measurement = _Measurement(collector, querysets)
     setattr(test, _ATTR, measurement)
     # first in, last out: after tearDown() and the test's own cleanups
     test.addCleanup(_finish, test, measurement)
@@ -341,7 +366,7 @@ def _finish(test: unittest.TestCase, measurement: _Measurement) -> None:
         # A test that failed (or was skipped) is reported for its own
         # failure, as under pytest, where its findings are not analysed.
         return
-    failing, warning = _analyse(test, collector, state)
+    failing, warning = _analyse(test, collector, state, measurement.querysets)
     if failing:
         # as the plugin: the findings that only warn go under the failure
         error = test.failureException("\n\n".join([*failing, *warning]))
@@ -353,6 +378,8 @@ def _finish(test: unittest.TestCase, measurement: _Measurement) -> None:
 
 def _stop(measurement: _Measurement) -> QueryCollector | None:
     measurement.done = True
+    if measurement.querysets is not None:
+        queryset_len.stop(measurement.querysets)  # never raises
     collector, measurement.collector = measurement.collector, None
     if collector is None:
         return None
@@ -393,7 +420,10 @@ def _end(test: Any) -> None:
 
 
 def _analyse(
-    test: unittest.TestCase, collector: QueryCollector, state: _State
+    test: unittest.TestCase,
+    collector: QueryCollector,
+    state: _State,
+    querysets: queryset_len.Tracker | None = None,
 ) -> tuple[list[str], list[str]]:
     """(texts that fail the test, texts that only warn); never raises."""
     if internal_error() is not None:
@@ -416,6 +446,10 @@ def _analyse(
                 for finding in make_findings(
                     _detect(collector, config, sieve, True), cwd=root
                 )
+            )
+        if querysets is not None:
+            findings.extend(
+                queryset_len.findings(querysets, cwd=root, sieve=sieve, runner=True)
             )
         if config.ignore:
             findings = apply_rules(findings, config.ignore)[0]
@@ -632,10 +666,9 @@ class QueryGuardRunner(DiscoverRunner):  # type: ignore[misc]
 
     def __init__(self, *args: Any, queryguard_mode: str | None = None, **kwargs: Any):
         super().__init__(*args, **kwargs)
-        global _state
         # a runner of its own (call_command("test") twice in one process):
         # the settings and the command line are read again
-        _state = None
+        _reset_state()
         _overrides.clear()
         if not _plugin_active():
             swap_error(None)  # an error of an earlier run in this process
