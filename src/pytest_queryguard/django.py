@@ -41,7 +41,7 @@ from django.test.runner import (
     RemoteTestRunner,
 )
 
-from . import blocks
+from . import blocks, queryset_len
 from .backends import install
 from .callsite import (
     DEFAULT_STACK_DEPTH,
@@ -58,7 +58,7 @@ from .detectors import (
     detect,
 )
 from .errors import internal_error, internal_failure, record_error, swap_error
-from .findings import Finding
+from .findings import KIND_QUERYSET_LEN, Finding
 from .ignores import IgnoreRule, apply_rules, check_kind, parse_rules
 from .messages import format_findings, format_truncation, make_findings, swap_root
 from .warnings import QueryGuardInternalWarning, QueryGuardWarning, warn_internal
@@ -72,6 +72,7 @@ __unittest = True
 
 MODES = ("fail", "warn", "off")
 _TEST_CODE_MODES = ("off", "warn", "fail")
+_QUERYSET_LEN_MODES = ("off", "warn", "fail")  # the plugin's _EAGER_MODES
 DEFAULT_MAX_EVENTS = 10_000  # the plugin's default (plugin.DEFAULT_MAX_EVENTS)
 # the attribute of a test case that holds its running measurement
 _ATTR = "_queryguard_measurement"
@@ -93,6 +94,7 @@ class Config:
     write_loop_threshold: int | None = None
     scope: str = SCOPE_TEST
     test_code: str = "off"
+    queryset_len: str = "off"
     fail_on: tuple[str, ...] = ()
     ignore: tuple[IgnoreRule, ...] = ()
     max_events: int | None = DEFAULT_MAX_EVENTS
@@ -103,6 +105,8 @@ class Config:
         if self.mode != "fail":
             return False
         if finding.test_code and self.test_code != "fail":
+            return False
+        if finding.kind == KIND_QUERYSET_LEN and self.queryset_len != "fail":
             return False
         return not self.fail_on or any(
             fnmatchcase(finding.kind, p) for p in self.fail_on
@@ -188,6 +192,10 @@ def read_config(
         kwargs["test_code"] = _choice(
             "test_code", values["test_code"], _TEST_CODE_MODES
         )
+    if "queryset_len" in values:
+        kwargs["queryset_len"] = _choice(
+            "queryset_len", values["queryset_len"], _QUERYSET_LEN_MODES
+        )
     if "fail_on" in values:
         kinds = _lines("fail_on", values["fail_on"])
         for kind in kinds:
@@ -257,6 +265,8 @@ def _get_state() -> _State:
             swap_test_code(test_code)
             swap_stack_depth(config.stack_depth)
             set_track_calls(config.test_code != "fail")
+            if config.queryset_len != "off":
+                queryset_len.enable()  # for the life of the process
         _state = _State(config, root, test_code)
     return _state
 
@@ -300,6 +310,7 @@ def _plugin_active() -> bool:
 @dataclass
 class _Measurement:
     collector: QueryCollector | None
+    querysets: queryset_len.Tracker | None = None
     done: bool = False
     shown: list[warnings.WarningMessage] = field(default_factory=list)
 
@@ -320,7 +331,8 @@ def _begin(test: Any) -> None:
     except Exception as exc:  # noqa: BLE001  # a bug here must never break the suite
         record_error(exc, "start of the measurement")
         return  # reported after the test (_end)
-    measurement = _Measurement(collector)
+    querysets = queryset_len.start() if queryset_len.is_enabled() else None
+    measurement = _Measurement(collector, querysets)
     setattr(test, _ATTR, measurement)
     # first in, last out: after tearDown() and the test's own cleanups
     test.addCleanup(_finish, test, measurement)
@@ -341,7 +353,7 @@ def _finish(test: unittest.TestCase, measurement: _Measurement) -> None:
         # A test that failed (or was skipped) is reported for its own
         # failure, as under pytest, where its findings are not analysed.
         return
-    failing, warning = _analyse(test, collector, state)
+    failing, warning = _analyse(test, collector, state, measurement.querysets)
     if failing:
         # as the plugin: the findings that only warn go under the failure
         error = test.failureException("\n\n".join([*failing, *warning]))
@@ -353,6 +365,8 @@ def _finish(test: unittest.TestCase, measurement: _Measurement) -> None:
 
 def _stop(measurement: _Measurement) -> QueryCollector | None:
     measurement.done = True
+    if measurement.querysets is not None:
+        queryset_len.stop(measurement.querysets)  # never raises
     collector, measurement.collector = measurement.collector, None
     if collector is None:
         return None
@@ -393,7 +407,10 @@ def _end(test: Any) -> None:
 
 
 def _analyse(
-    test: unittest.TestCase, collector: QueryCollector, state: _State
+    test: unittest.TestCase,
+    collector: QueryCollector,
+    state: _State,
+    querysets: queryset_len.Tracker | None = None,
 ) -> tuple[list[str], list[str]]:
     """(texts that fail the test, texts that only warn); never raises."""
     if internal_error() is not None:
@@ -417,6 +434,8 @@ def _analyse(
                     _detect(collector, config, sieve, True), cwd=root
                 )
             )
+        if querysets is not None:
+            findings.extend(queryset_len.findings(querysets, cwd=root, sieve=sieve))
         if config.ignore:
             findings = apply_rules(findings, config.ignore)[0]
         note = ""
