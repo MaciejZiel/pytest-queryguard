@@ -26,6 +26,7 @@ from .findings import (
     KIND_QUERYSET_LEN,
     KIND_RELATIONSHIP,
     KIND_REPEAT,
+    KIND_SYNC_IN_ASYNC,
     KIND_UNUSED_COLUMNS,
     KIND_UNUSED_EAGER_LOAD,
     KIND_WRITE_LOOP,
@@ -130,6 +131,16 @@ _RULES: dict[str, Rule] = {
         "row, and nothing read the rows afterwards.",
         "Use qs.count() for the number of rows and qs.exists() to test whether "
         "there are any; neither loads the rows.",
+    ),
+    KIND_SYNC_IN_ASYNC: Rule(
+        "SyncInAsync",
+        "A sync database call blocks a running event loop",
+        "A statement ran on a sync Session, Engine or Connection inside async "
+        "code, on the thread of a running asyncio event loop: the loop serves "
+        "nothing else until the database answers.",
+        "Use AsyncSession / create_async_engine, or run the sync work in a "
+        "thread (await run_in_threadpool(...) / asyncio.to_thread(...)), or "
+        "make the endpoint a plain def.",
     ),
 }
 KINDS = tuple(_RULES)

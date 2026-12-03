@@ -48,6 +48,7 @@ In short, the kinds and what they do by default:
 | [`column-load`](#column-load) | 5 or more objects of one class reloading columns (deferred, expired, subclass) | fails |
 | [`cartesian-load`](#cartesian-load) | one SELECT that joins two collections side by side | warns (`queryguard_cartesian_load`) |
 | [`write-loop`](#write-loop) | one INSERT, UPDATE or DELETE per row | off (`queryguard_write_loop_threshold`) |
+| [`sync-in-async`](#sync-in-async) | a sync Session's statement run inside a running event loop | off (`queryguard_sync_in_async`), experimental |
 | [`missing-index`](#missing-index) | a SELECT no index can serve | off (`--queryguard-index-check`) |
 | [`unused-eager-load`](#unused-eager-load-experimental) | an eager-loaded relationship the test never reads | off, experimental |
 | [`unused-columns`](#unused-columns-experimental) | wide rows of which the test reads few columns | off, experimental |
@@ -590,6 +591,55 @@ in the configuration, or `with ignore("cartesian-load"):` around the query (see
 [Ignoring findings](ignoring.md)). A product on the mapping is fixed on the
 query (`selectinload()` of all but one of the collections) or on the mapping
 (`lazy="selectin"`).
+
+### sync-in-async
+
+Experimental (see [Stability](stability.md#experimental)), SQLAlchemy only, off by default. A sync `Session`, `Engine` or `Connection`
+used inside async code runs its statement on the thread of the event loop:
+
+```python
+@app.get("/orders")
+async def list_orders():
+    return session.scalars(select(Order)).all()  # a sync Session
+```
+
+The endpoint works and its tests pass, but while the database answers, the
+loop serves no other request. Under load, one slow query stalls every
+connection of the worker.
+
+With `queryguard_sync_in_async = warn` (or `fail`), the rule marks each
+statement that runs while an asyncio event loop is running in the same
+thread on an engine with a sync driver (one that is no `AsyncEngine`). It reports one finding per
+function of the application the statements ran in; the label is that
+function's name, so `queryguard_ignore = sync-in-async list_orders` (or the
+`function=` of a marker) leaves out one endpoint:
+
+```
+  2 statements ran on a sync Session inside a running event loop
+  (blocking it: the loop serves nothing else meanwhile)
+  first at app/orders.py:12 in list_orders
+  kind: sync-in-async  label: list_orders
+  docs: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#sync-in-async
+  fix: use AsyncSession / create_async_engine, or run the sync work in a
+       thread (await run_in_threadpool(...) / asyncio.to_thread(...)),
+       or make the endpoint a plain def
+```
+
+Not reported:
+
+- `AsyncSession` and `AsyncEngine`, `run_sync()` included: on an async
+  driver (asyncpg, aiosqlite, ...) SQLAlchemy awaits the driver, so the loop
+  goes on. A sync engine (psycopg2, sqlite3, ...) used inside `run_sync()`
+  still blocks the loop and is reported.
+- a statement run in another thread: `asyncio.to_thread()`,
+  `run_in_threadpool()`, a plain `def` FastAPI endpoint (FastAPI runs it in
+  a worker thread), code without a running loop.
+- statements of test code: an async test or fixture that sets up rows with a
+  sync session blocks nothing that matters.
+
+`warn` only warns; `fail` fails the test in `fail` mode. Django is not
+checked: its ORM raises `SynchronousOnlyOperation` in async code by itself.
+The in-application mode does not run this check yet.
 
 ### missing-index
 

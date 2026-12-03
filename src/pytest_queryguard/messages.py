@@ -31,6 +31,7 @@ from .findings import (
     KIND_QUERYSET_LEN,
     KIND_RELATIONSHIP,
     KIND_REPEAT,
+    KIND_SYNC_IN_ASYNC,
     KIND_UNUSED_COLUMNS,
     KIND_UNUSED_EAGER_LOAD,
     KIND_WRITE_LOOP,
@@ -558,6 +559,8 @@ def format_findings(
         lines = ["queryguard: queryset loaded only to count it (experimental)"]
     elif made and all(f.kind == KIND_CARTESIAN_LOAD for f in made):
         lines = ["queryguard: cartesian join detected"]
+    elif made and all(f.kind == KIND_SYNC_IN_ASYNC for f in made):
+        lines = ["queryguard: sync database call in async code detected"]
     else:
         lines = ["queryguard: N+1 detected"]
     for finding in made:

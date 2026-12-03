@@ -508,6 +508,7 @@ class Tracker:
         collector.relationship_loads = []
         collector.column_loads = []
         collector.cartesian_loads = []
+        collector.blocking = []
         self.sites = {}
 
     def _evaluate(self) -> None:

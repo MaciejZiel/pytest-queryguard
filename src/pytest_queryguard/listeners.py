@@ -790,6 +790,10 @@ def _orm_load(
 # invoked statement, its call site, the ignore() blocks and the collectors
 # that want loads, for each top-level ORM SELECT. Set by cartesian.enable().
 cartesian_check: Callable[..., None] | None = None
+# The sync-in-async check (sync_in_async.py) while it is enabled: called with
+# the connection, True when its statement run now blocks a running event
+# loop. Set by sync_in_async.enable().
+sync_in_async_check: Callable[[Any], bool] | None = None
 
 _is_write = sqltext.is_write
 
@@ -813,6 +817,7 @@ def _on_cursor_execute(
         # Loads only for the collectors that want them: with only the
         # statements-only ones of the queryguard fixture, no load work.
         full = collector.full_active()
+        blocking = sync_in_async_check
         # the call path, for the count rules of the collectors that want loads,
         # found with the call site in one walk of the stack
         site, origin = find_site_origin() if full else (None, NO_ORIGIN)
@@ -835,7 +840,11 @@ def _on_cursor_execute(
             _NO_LABELS if labels is None else labels,
             origin,
             site,
+            blocking is not None and bool(full) and blocking(conn),
         )
+        if stmt.blocking:
+            for target in full:
+                target.add_blocking(stmt)
         check = cartesian_check
         if check is not None and orm is not None and labels is None:
             check(context.invoked_statement, stmt.callsite, ignores, full)
@@ -856,6 +865,7 @@ def _record_statement(
     labels: _Labels,
     origin: Origin = NO_ORIGIN,
     found: CallSite | None = None,
+    blocking: bool = False,
 ) -> StatementEvent:
     column_load = labels.column_load
     if column_load is not None:
@@ -877,6 +887,7 @@ def _record_statement(
         path=origin.path,
         test_code=origin.test_code,
         call=origin.call,
+        blocking=blocking,
     )
     for target in targets:
         target.add_statement(stmt)

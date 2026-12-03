@@ -227,7 +227,7 @@ with ignore("relationship-load", label="Book.author"):
 - `kinds`: one or more finding kinds (`"relationship-load"`,
   `"repeated-statement"`, `"column-load"`, `"write-loop"`,
   `"unused-eager-load"`, `"unused-columns"`, `"cartesian-load"`,
-  `"missing-index"`, `"queryset-len"`) or `fnmatch`
+  `"missing-index"`, `"queryset-len"`, `"sync-in-async"`) or `fnmatch`
   patterns for them, such as `"*"`. None (without `label`), or a pattern that
   matches no kind, raises `TypeError` or `ValueError`.
 - `label`: a label pattern or a list of them (`"Book.author"`,

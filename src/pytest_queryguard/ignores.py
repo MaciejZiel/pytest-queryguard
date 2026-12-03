@@ -12,6 +12,7 @@ from .findings import (
     KIND_QUERYSET_LEN,
     KIND_RELATIONSHIP,
     KIND_REPEAT,
+    KIND_SYNC_IN_ASYNC,
     KIND_UNUSED_COLUMNS,
     KIND_UNUSED_EAGER_LOAD,
     KIND_WRITE_LOOP,
@@ -29,6 +30,7 @@ KINDS = (
     KIND_CARTESIAN_LOAD,
     KIND_MISSING_INDEX,
     KIND_QUERYSET_LEN,
+    KIND_SYNC_IN_ASYNC,
 )
 _OPTION = re.compile(r"\s+(file|function|stack)=(\S+)$")
 

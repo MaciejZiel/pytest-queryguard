@@ -59,6 +59,7 @@ A test fails when, inside the test function, one of these finding kinds is found
 - `column-load`: 5 or more instances of one class each reload a deferred column (hint: `undefer`) or attributes expired by `commit()`/`expire()` (hint: `expire_on_commit=False`);
 - `write-loop` (opt-in, `queryguard_write_loop_threshold`): the same single-row `INSERT`, `UPDATE` or `DELETE` run many times from one source line;
 - `cartesian-load` (warns by default, `queryguard_cartesian_load = off|warn|fail`): one `SELECT` that joins two collections side by side, whose rows grow as their product;
+- `sync-in-async` (experimental, off by default, SQLAlchemy only, `queryguard_sync_in_async = off|warn|fail`): a statement of a sync `Session`/`Engine` run inside a running asyncio event loop (`async def` code), which blocks the loop; `AsyncSession`, worker threads (`asyncio.to_thread`, a plain `def` FastAPI endpoint) and test code are not reported. The label is the application function (hint: `AsyncSession`, `asyncio.to_thread`/`run_in_threadpool`, or a plain `def` endpoint);
 - `unused-eager-load` (experimental, off by default, `queryguard_unused_eager_load = off|warn|fail`): a relationship loaded with `selectinload`, `joinedload`, `subqueryload` or `immediateload` and never read. See docs/unused-eager-load.md;
 - `unused-columns` (experimental, off by default, `queryguard_unused_columns = off|warn|fail`): a query loads rows of a class with at least 8 columns and the test reads at most half of them (keys the ORM needs count as read); the fix line suggests `.options(load_only(...))`. See docs/unused-columns.md;
 - `queryset-len` (experimental, off by default, Django only, `queryguard_queryset_len = off|warn|fail`): `len(qs)` or `bool(qs)` (`if qs:`) in the application loads a queryset's rows and nothing reads them afterwards (hint: `.count()` or `.exists()`). See docs/django.md;
@@ -192,8 +193,9 @@ Ini options, read from `[tool.pytest.ini_options]`, pytest 9's `[tool.pytest]`, 
 | `queryguard_unused_columns` | `off`, `warn`, `fail` | `off` |
 | `queryguard_queryset_len` | `off`, `warn`, `fail`: Django querysets loaded by `len()` or `bool()` whose rows are never read (kind `queryset-len`) | `off` |
 | `queryguard_cartesian_load` | `off`, `warn`, `fail`: one SELECT that joins two collections side by side (kind `cartesian-load`) | `warn` |
+| `queryguard_sync_in_async` | `off`, `warn`, `fail`: sync SQLAlchemy statements run inside a running event loop (kind `sync-in-async`) | `off` |
 | `queryguard_strict` | `true`, `false`: raise `NPlusOneDetected` at the lazy load that makes the N+1 | `false` |
-| `queryguard_fail_on` | finding kinds (`fnmatch`) per line; other kinds only warn | empty (every kind fails, except `cartesian-load`, `unused-eager-load`, `unused-columns` and `queryset-len` unless their own option is `fail`) |
+| `queryguard_fail_on` | finding kinds (`fnmatch`) per line; other kinds only warn | empty (every kind fails, except `cartesian-load`, `sync-in-async`, `unused-eager-load`, `unused-columns` and `queryset-len` unless their own option is `fail`) |
 | `queryguard_max_events` | integer >= 0 (`0`: no limit) | `10000` |
 | `queryguard_stack_depth` | integer >= 0: callers shown under a finding's first location (`0`: none) | `3` |
 | `queryguard_ignore` | `KIND LABEL [file=GLOB] [function=GLOB] [stack=GLOB]` per line (`stack`: any reported frame, `file` or `file:function`, up to `queryguard_stack_depth` callers) | empty |

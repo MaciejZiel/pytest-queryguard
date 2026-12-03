@@ -245,6 +245,7 @@ RULE_NAMES = {
     "cartesian-load": "CartesianLoad",
     "missing-index": "MissingIndex",
     "queryset-len": "QuerysetLen",
+    "sync-in-async": "SyncInAsync",
 }
 
 
