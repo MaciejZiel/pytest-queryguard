@@ -66,6 +66,9 @@ class QueryCollector:
     column_loads: list[ColumnLoadEvent] = field(default_factory=list)
     # SELECTs that join collections side by side (cartesian.py); few per test
     cartesian_loads: list[CartesianLoadEvent] = field(default_factory=list)
+    # statements that blocked a running event loop (sync_in_async.py), also
+    # stored when ``statements`` is full: the check reads only these
+    blocking: list[StatementEvent] = field(default_factory=list)
     # Missing-index check (see indexes.py); only used when index_check is set.
     index_check: bool = False
     # Suggest an index for each finding; hypopg is "auto", "on" or "off".
@@ -110,6 +113,7 @@ class QueryCollector:
     relationship_load_count: int = 0
     column_load_count: int = 0
     cartesian_load_count: int = 0
+    blocking_count: int = 0
     # Seconds the statements took, all of them, stored or only counted.
     db_time: float = 0.0
     # Seconds the slowest of them took, stored or only counted.
@@ -161,6 +165,7 @@ class QueryCollector:
             or self.relationship_load_count > len(self.relationship_loads)
             or self.column_load_count > len(self.column_loads)
             or self.cartesian_load_count > len(self.cartesian_loads)
+            or self.blocking_count > len(self.blocking)
         )
 
     def add_statement(self, event: StatementEvent) -> None:
@@ -218,6 +223,13 @@ class QueryCollector:
         self.cartesian_load_count += 1
         if self.max_events is None or len(self.cartesian_loads) < self.max_events:
             self.cartesian_loads.append(event)
+
+    def add_blocking(self, event: StatementEvent) -> None:
+        """A statement that blocked a running event loop; also in ``statements``."""
+        with self._lock:
+            self.blocking_count += 1
+            if self.max_events is None or len(self.blocking) < self.max_events:
+                self.blocking.append(event)
 
     def note_entry(self, scope: int, lines: Entry) -> None:
         """Scope ``scope`` began from these application lines (find_entry)."""

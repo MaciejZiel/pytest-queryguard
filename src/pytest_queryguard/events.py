@@ -89,6 +89,10 @@ class StatementEvent:
     # The call that test code made into the application it ran in
     # (callsite.Origin.call); None when unknown. See detectors._driven.
     call: int | None = field(default=None, compare=False)
+    # True when it ran while an asyncio event loop was running in its thread,
+    # outside SQLAlchemy's async bridge: a sync Session in async code, which
+    # blocks the loop (sync_in_async.py). Only set while that check is on.
+    blocking: bool = False
 
 
 @dataclass(frozen=True, slots=True)

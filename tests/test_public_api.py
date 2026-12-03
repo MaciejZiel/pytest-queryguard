@@ -135,6 +135,7 @@ EXPECTED_INI = {
     "queryguard_unused_columns": "off",
     "queryguard_queryset_len": "off",
     "queryguard_cartesian_load": "warn",
+    "queryguard_sync_in_async": "off",
     "queryguard_test_code": "off",
     "queryguard_strict": "False",
     "queryguard_show_patch": "False",
@@ -698,6 +699,7 @@ EXPECTED_SARIF_RULES = [
     "queryguard/cartesian-load",
     "queryguard/missing-index",
     "queryguard/queryset-len",
+    "queryguard/sync-in-async",
 ]
 EXPECTED_SARIF_FINGERPRINT = "queryguardIdentity/v1"
 EXPECTED_SARIF_PROPERTIES = ["count", "label", "tests", "peakCount"]
@@ -713,6 +715,7 @@ EXPECTED_KINDS = [
     "cartesian-load",
     "missing-index",
     "queryset-len",
+    "sync-in-async",
 ]
 
 

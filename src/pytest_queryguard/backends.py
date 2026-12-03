@@ -28,6 +28,7 @@ _index_check = False
 _wanted = False  # install() ran: hook every ORM in as soon as it is there
 _strict_users = 0  # enable_strict() calls not undone yet
 _cartesian_users = 0  # enable_cartesian() calls not undone yet
+_sync_in_async_users = 0  # enable_sync_in_async() calls not undone yet
 _sqlalchemy_installed = False
 
 
@@ -97,6 +98,23 @@ def disable_cartesian() -> None:
         _module("cartesian").disable()
 
 
+def enable_sync_in_async() -> None:
+    """The sync-in-async check (SQLAlchemy only); calls nest."""
+    global _sync_in_async_users
+    _sync_in_async_users += 1
+    if _sqlalchemy_installed:
+        _module("sync_in_async").enable()
+
+
+def disable_sync_in_async() -> None:
+    global _sync_in_async_users
+    if _sync_in_async_users == 0:
+        return
+    _sync_in_async_users -= 1
+    if _sqlalchemy_installed:
+        _module("sync_in_async").disable()
+
+
 def _sqlalchemy() -> None:
     """Install SQLAlchemy's listeners once the project has imported it.
 
@@ -127,6 +145,10 @@ def _sqlalchemy() -> None:
             cartesian = _module("cartesian")
             for _ in range(_cartesian_users):
                 cartesian.enable()
+        if _sync_in_async_users:
+            sync_in_async = _module("sync_in_async")
+            for _ in range(_sync_in_async_users):
+                sync_in_async.enable()
     except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
         errors.fail(exc, "SQLAlchemy listeners (install)")
 

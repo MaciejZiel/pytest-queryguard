@@ -38,8 +38,10 @@ from .api import NPlusOneDetected, QueryGuardFixture, add_to_strict_error
 from .backends import (
     disable_cartesian,
     disable_strict,
+    disable_sync_in_async,
     enable_cartesian,
     enable_strict,
+    enable_sync_in_async,
     install,
     install_index_check,
 )
@@ -78,6 +80,7 @@ from .findings import (
     KIND_QUERYSET_LEN,
     KIND_RELATIONSHIP,
     KIND_REPEAT,
+    KIND_SYNC_IN_ASYNC,
     KIND_UNUSED_COLUMNS,
     KIND_UNUSED_EAGER_LOAD,
     KIND_WRITE_LOOP,
@@ -129,6 +132,7 @@ _eager_enabled = pytest.StashKey[bool]()
 _columns_enabled = pytest.StashKey[bool]()
 _queryset_len_enabled = pytest.StashKey[bool]()
 _cartesian_enabled = pytest.StashKey[bool]()
+_sync_in_async_enabled = pytest.StashKey[bool]()
 _strict_enabled = pytest.StashKey[bool]()
 _internal_reported = pytest.StashKey[bool]()
 # Set on a test item once its function starts: a queryguard fixture requested
@@ -201,6 +205,7 @@ class _Settings:
         # the same counted finding in several tests, for the terminal summary
         self.groups: finding_groups.Groups = {}
         self.cartesian = "warn"  # queryguard_cartesian_load
+        self.sync_in_async = "off"  # queryguard_sync_in_async
         # queryguard_test_code: what findings of the test code do (off: they
         # are only counted for the summary section)
         self.test_code = "off"
@@ -491,7 +496,8 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "queryguard_fail_on",
         "Finding kinds that fail a test in fail mode, one per line (fnmatch "
         "patterns); the other kinds only warn. Empty: every kind fails, except "
-        "cartesian-load and the unused-* kinds unless their own option is fail",
+        "cartesian-load, sync-in-async and the unused-* kinds unless their own "
+        "option is fail",
         type="linelist",
         default=[],
     )
@@ -553,6 +559,13 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "One SELECT that joins two collections side by side (joinedload of both), "
         "whose rows grow as their product: warn (default), fail or off",
         default="warn",
+    )
+    parser.addini(
+        "queryguard_sync_in_async",
+        "SQLAlchemy statements of a sync Session or Engine run inside a running "
+        "asyncio event loop (sync database calls in async code, which block the "
+        "loop): off (default), warn or fail",
+        default="off",
     )
     parser.addini(
         "queryguard_unused_eager_load",
@@ -912,6 +925,10 @@ def _cartesian_mode(config: pytest.Config) -> str:
     return _choice(config, "queryguard_cartesian_load", _EAGER_MODES)
 
 
+def _sync_in_async_mode(config: pytest.Config) -> str:
+    return _choice(config, "queryguard_sync_in_async", _EAGER_MODES)
+
+
 def _unused_eager(config: pytest.Config) -> str:
     return _choice(config, "queryguard_unused_eager_load", _EAGER_MODES)
 
@@ -1130,6 +1147,7 @@ def _read_settings(config: pytest.Config) -> _Settings:
     settings.show_patch = _flag(config, "queryguard_show_patch")
     settings.patch_path = _patch_path(config)
     settings.cartesian = _cartesian_mode(config)
+    settings.sync_in_async = _sync_in_async_mode(config)
     settings.test_code = _test_code_mode(config)
     settings.unused_columns = _unused_columns(config)
     settings.queryset_len = _queryset_len(config)
@@ -1275,6 +1293,9 @@ def _configure(config: pytest.Config) -> None:
         if settings.cartesian != "off":
             config.stash[_cartesian_enabled] = True
             enable_cartesian()
+        if settings.sync_in_async != "off":
+            config.stash[_sync_in_async_enabled] = True
+            enable_sync_in_async()
         if settings.strict:
             # a do_orm_execute listener, so it raises before the engine runs
             config.stash[_strict_enabled] = True
@@ -1312,6 +1333,7 @@ def pytest_unconfigure(config: pytest.Config) -> None:
         lambda: _disable_columns(config),
         lambda: _disable_queryset_len(config),
         lambda: _disable_cartesian(config),
+        lambda: _disable_sync_in_async(config),
         lambda: _disable_strict(config),
         lambda: swap_error(stash.get(_outer_error, None)),
         lambda: indexes.swap_stopped(stash.get(_outer_stopped, None)),
@@ -1355,6 +1377,12 @@ def _disable_cartesian(config: pytest.Config) -> None:
     if config.stash.get(_cartesian_enabled, False):
         config.stash[_cartesian_enabled] = False
         disable_cartesian()
+
+
+def _disable_sync_in_async(config: pytest.Config) -> None:
+    if config.stash.get(_sync_in_async_enabled, False):
+        config.stash[_sync_in_async_enabled] = False
+        disable_sync_in_async()
 
 
 def _disable_strict(config: pytest.Config) -> None:
@@ -1463,6 +1491,8 @@ def _fails(settings: _Settings, finding: Finding) -> bool:
     if finding.kind == KIND_UNUSED_EAGER_LOAD and settings.unused_eager != "fail":
         return False
     if finding.kind == KIND_CARTESIAN_LOAD and settings.cartesian != "fail":
+        return False
+    if finding.kind == KIND_SYNC_IN_ASYNC and settings.sync_in_async != "fail":
         return False
     if finding.kind == KIND_UNUSED_COLUMNS and settings.unused_columns != "fail":
         return False
@@ -1605,6 +1635,12 @@ def _findings(
         findings.extend(
             _sqlalchemy_check("cartesian").findings(collector, cwd=root, sieve=sieve)
         )
+    if settings.sync_in_async != "off" and collector.blocking:
+        findings.extend(
+            _sqlalchemy_check("sync_in_async").findings(
+                collector, cwd=root, sieve=sieve
+            )
+        )
     return findings
 
 
@@ -1662,6 +1698,7 @@ def _in_blocks(collector: QueryCollector, trackers: _Trackers) -> bool:
         collector.statements,
         collector.column_loads,
         collector.cartesian_loads,
+        collector.blocking,
         () if trackers.eager is None else trackers.eager.loads,
         ()
         if trackers.querysets is None
@@ -1919,6 +1956,8 @@ def _analysed_kinds(
         kinds.append(KIND_QUERYSET_LEN)
     if settings.cartesian != "off":
         kinds.append(KIND_CARTESIAN_LOAD)
+    if settings.sync_in_async != "off":
+        kinds.append(KIND_SYNC_IN_ASYNC)
     if collector.index_check:
         kinds.append(KIND_MISSING_INDEX)
     return tuple(kinds)

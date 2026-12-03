@@ -45,6 +45,7 @@ Python 3.10+, pytest 8+, SQLAlchemy 2.0.13+; tested on SQLite, PostgreSQL 14 to 
 | Cartesian joins | on, warns | one query `joinedload`s two collections side by side, so its rows grow as their product (`fail` makes it fail) |
 | Query and time budgets | per test | `@pytest.mark.max_queries(n)`, `max_db_time(seconds)` or `max_statement_time(seconds)` is exceeded |
 | Row-by-row writes | opt-in | one `INSERT`, `UPDATE` or `DELETE` runs once per row from one line |
+| Sync database calls in async code | opt-in | a sync `Session` runs a statement inside a running event loop (`async def` endpoint), blocking it |
 | Missing index, with the `CREATE INDEX` | opt-in | no index can serve a filter (PostgreSQL 16+, SQLite, MySQL, MariaDB) |
 | Unused eager loads | experimental, off | a relationship is eager-loaded and never read |
 | Unused columns | experimental, off | a query loads a wide row and the test reads few of its columns |
