@@ -59,6 +59,7 @@ EXPECTED_SETTINGS = {
     "write_loop_threshold": None,
     "scope": "test",
     "test_code": "off",
+    "queryset_len": "off",
     "fail_on": (),
     "ignore": (),
     "max_events": 10_000,
