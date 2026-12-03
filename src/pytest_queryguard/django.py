@@ -246,12 +246,14 @@ class _State:
 
 
 _state: _State | None = None
+# whether _get_state() turned the queryset-len check on (see _reset_state())
+_queryset_len_on = False
 
 
 def _get_state() -> _State:
     """The state of this process, made on first use (each --parallel worker
     makes its own); raises ``ImproperlyConfigured`` for bad settings."""
-    global _state
+    global _state, _queryset_len_on
     if _state is None:
         from django.conf import settings
 
@@ -265,10 +267,21 @@ def _get_state() -> _State:
             swap_test_code(test_code)
             swap_stack_depth(config.stack_depth)
             set_track_calls(config.test_code != "fail")
-            if config.queryset_len != "off":
-                queryset_len.enable()  # for the life of the process
+            if config.queryset_len != "off" and not _queryset_len_on:
+                queryset_len.enable()  # until _reset_state()
+                _queryset_len_on = True
         _state = _State(config, root, test_code)
     return _state
+
+
+def _reset_state() -> None:
+    """Forget the settings of an earlier run in this process, and turn off
+    the queryset-len check that run turned on."""
+    global _state, _queryset_len_on
+    _state = None
+    if _queryset_len_on:
+        _queryset_len_on = False
+        queryset_len.disable()
 
 
 def _module_file(test: Any) -> str | None:
@@ -435,7 +448,9 @@ def _analyse(
                 )
             )
         if querysets is not None:
-            findings.extend(queryset_len.findings(querysets, cwd=root, sieve=sieve))
+            findings.extend(
+                queryset_len.findings(querysets, cwd=root, sieve=sieve, runner=True)
+            )
         if config.ignore:
             findings = apply_rules(findings, config.ignore)[0]
         note = ""
@@ -651,10 +666,9 @@ class QueryGuardRunner(DiscoverRunner):  # type: ignore[misc]
 
     def __init__(self, *args: Any, queryguard_mode: str | None = None, **kwargs: Any):
         super().__init__(*args, **kwargs)
-        global _state
         # a runner of its own (call_command("test") twice in one process):
         # the settings and the command line are read again
-        _state = None
+        _reset_state()
         _overrides.clear()
         if not _plugin_active():
             swap_error(None)  # an error of an earlier run in this process

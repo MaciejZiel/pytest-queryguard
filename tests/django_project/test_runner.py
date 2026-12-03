@@ -295,6 +295,52 @@ def test_queryset_len_from_the_settings(tmp_path: Path, mode: str) -> None:
     assert "counting.py:7 in count_books" in report
     assert "qs.count()" in report
     assert output.count("kind: queryset-len") == 1, output
+    # the runner has no marker: the hint names its own ways to ignore
+    assert 'QUERYGUARD["ignore"] = ["queryset-len len(Book)"]' in report
+    assert "pytest.mark" not in report
+
+
+def test_a_later_run_without_queryset_len_does_not_check(tmp_path: Path) -> None:
+    project = _project(tmp_path, COUNTING_CASES, {"queryset_len": "fail"})
+    (project / "counting.py").write_text(COUNTING_SHOP)
+    # two runs in one process, the second with the check off
+    (tmp_path / "twice.py").write_text(
+        "import sys\n"
+        "import django\n"
+        "from django.core.management import call_command\n"
+        "from django.test.utils import override_settings\n"
+        "django.setup()\n"
+        "label = 'cases.test_books.Counting.test_len'\n"
+        "try:\n"
+        "    call_command('test', label, verbosity=2)\n"
+        "except SystemExit as exc:\n"
+        "    print('first', exc.code, file=sys.stderr)\n"
+        "with override_settings(QUERYGUARD={}):\n"
+        "    try:\n"
+        "        call_command('test', label, verbosity=2)\n"
+        "    except SystemExit as exc:\n"
+        "        print('second', exc.code, file=sys.stderr)\n"
+        "    else:\n"
+        "        print('second ok', file=sys.stderr)\n"
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("QUERYGUARD_")}
+    env["DJANGO_SETTINGS_MODULE"] = "qg_settings"
+    env["PYTHONPATH"] = os.pathsep.join([str(project), str(ROOT)])
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env.pop("PYTHONWARNINGS", None)
+    result = subprocess.run(
+        [sys.executable, "twice.py"],
+        cwd=project,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+    )
+    output = result.stderr
+    assert "first 1" in output, output
+    assert "second ok" in output, output
+    assert output.count("kind: queryset-len") == 1, output
 
 
 def test_queryset_len_only_fails_in_fail_mode_even_with_fail_on(

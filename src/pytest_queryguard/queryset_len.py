@@ -334,10 +334,33 @@ def _fix(how: str) -> str:
     return "  fix: qs.exists(), which runs a SELECT with LIMIT 1 and loads no rows"
 
 
+def _ignore_hint(label: str, runner: bool) -> list[str]:
+    first = "  (experimental: if the rows are read later, or by code the plugin"
+    if runner:
+        return [
+            first,
+            '  cannot see, leave it out with an ignore("queryset-len") block or',
+            f'  QUERYGUARD["ignore"] = ["queryset-len {label}"])',
+        ]
+    return [
+        first,
+        "  cannot see, leave it out with @pytest.mark.queryguard_ignore(",
+        f'      "{label}", kind="queryset-len")',
+        f"  or the queryguard_ignore pattern queryset-len {label})",
+    ]
+
+
 def findings(
-    tracker: Tracker, *, cwd: Path | None = None, sieve: blocks.Sieve | None = None
+    tracker: Tracker,
+    *,
+    cwd: Path | None = None,
+    sieve: blocks.Sieve | None = None,
+    runner: bool = False,
 ) -> list[Finding]:
-    """One finding per label and function whose rows nothing read; never raises."""
+    """One finding per label and function whose rows nothing read; never raises.
+
+    ``runner``: for ``manage.py test``, whose settings take the ignore
+    pattern (it has no marker)."""
     if _broken:
         return []
     try:
@@ -364,10 +387,7 @@ def findings(
                     docs_line(KIND_QUERYSET_LEN),
                     f"  statement: {_truncate(first.sql or '')}",
                     _fix(first.how),
-                    "  (experimental: if the rows are read later, or by code the plugin",
-                    "  cannot see, leave it out with @pytest.mark.queryguard_ignore(",
-                    f'      "{label}", kind="queryset-len")',
-                    f"  or the queryguard_ignore pattern queryset-len {label})",
+                    *_ignore_hint(label, runner),
                 ]
             )
             result.append(
