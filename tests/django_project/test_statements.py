@@ -86,6 +86,28 @@ def test_a_get_in_a_loop_is_a_repeated_statement() -> None:
     assert "in_bulk(ids)" in text
 
 
+def test_a_count_of_a_relation_in_a_loop_suggests_annotate() -> None:
+    with measure() as collector:
+        for author in Author.objects.all():
+            author.books.count()
+    (finding,) = detections(collector)
+    text = make_finding(finding).message
+    assert "Author.books was lazy-loaded" in text
+    assert 'Author.objects.prefetch_related("books")' in text
+    assert 'or count them with it: Author.objects.annotate(n=Count("books"))' in text
+
+
+def test_a_count_by_filter_in_a_loop_suggests_a_grouped_query() -> None:
+    with measure() as collector:
+        for pk in range(1, 7):
+            Book.objects.filter(author_id=pk).count()
+    (finding,) = detections(collector)
+    text = make_finding(finding).message
+    assert "fix: compute it for every item in one query" in text
+    assert "annotate(n=Count(" in text
+    assert "in_bulk(ids)" not in text
+
+
 def test_savepoints_are_counted_but_never_repeat() -> None:
     with measure() as collector:
         for i in range(6):
