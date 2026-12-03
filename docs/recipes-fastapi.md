@@ -392,7 +392,10 @@ queryguard: N+1 detected
   note: if each belongs to a separate request or unit of work, this is not a
   loop; set queryguard_scope = session to count each Session on its
   own (QueryLog.assert_no_nplusone: scope='session')
-  fix: fetch all rows in one query (WHERE id IN (...)) instead of in a loop
+  fix: compute it for every item in one query, grouped by the column the
+       statement filters on: select(Child.parent_id, func.count())
+       .group_by(Child.parent_id), or a correlated scalar subquery
+       (column_property) loaded with the parent query
 
   the same statement ran 6 times across 6 different Sessions or connection checkouts
   first at app/main.py:68 in order_detail
@@ -401,7 +404,8 @@ queryguard: N+1 detected
   note: if each belongs to a separate request or unit of work, this is not a
   loop; set queryguard_scope = session to count each Session on its
   own (QueryLog.assert_no_nplusone: scope='session')
-  fix: fetch all rows in one query (WHERE id IN (...)) instead of in a loop
+  fix: the same aggregate over the whole table: run it once, before the
+       loop, and reuse the result
 =========================== short test summary info ============================
 FAILED tests/test_loop.py::test_every_order_page_loads - Failed: queryguard: ...
 1 failed in 0.09s

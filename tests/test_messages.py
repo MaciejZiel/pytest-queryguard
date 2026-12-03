@@ -409,6 +409,12 @@ def test_other_statements_keep_the_in_hint(sql: str) -> None:
     assert "compute it for every item" not in message
 
 
+def test_a_repeated_aggregate_of_the_whole_table_runs_once() -> None:
+    message = _repeat_message("SELECT count(*) AS count_1 FROM orders")
+    assert "run it once, before the" in message
+    assert ".group_by(" not in message
+
+
 def _kind_line_of(message: str) -> str:
     (line,) = [line for line in message.splitlines() if line.startswith("  kind: ")]
     return line

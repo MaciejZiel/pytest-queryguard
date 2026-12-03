@@ -68,6 +68,10 @@ _AGGREGATE_FIX_DJANGO = [
     '       loads them, e.g. Parent.objects.annotate(n=Count("children")), or',
     '       Child.objects.filter(parent__in=ids).values("parent").annotate(n=Count("pk"))',
 ]
+_AGGREGATE_ONCE_FIX = [
+    "  fix: the same aggregate over the whole table: run it once, before the",
+    "       loop, and reuse the result",
+]
 _AGGREGATES = ("count", "sum", "avg", "min", "max")
 _IN_LIST = "IN (...)"
 
@@ -89,6 +93,8 @@ def _repeat_fix(sql: str, django: bool) -> list[str]:
     if _IN_LIST in sql:
         return list(_BATCHED_FIX)
     if _is_aggregate(sql):
+        if " WHERE " not in sql.upper():
+            return list(_AGGREGATE_ONCE_FIX)
         return list(_AGGREGATE_FIX_DJANGO if django else _AGGREGATE_FIX)
     return list(_REPEAT_FIX_DJANGO if django else _REPEAT_FIX)
 

@@ -191,6 +191,8 @@ statement whose first column is `COUNT`, `SUM`, `AVG`, `MIN` or `MAX`
 (`obj.children.count()` or `session.scalar(select(func.count())...)` per item)
 is computed for every item in one grouped query instead: `GROUP BY` the column
 it filters on, a `column_property`, or Django's `annotate(n=Count(...))`.
+The same aggregate over the whole table (no `WHERE`) is run once before the
+loop.
 
 Schema reflection is not counted either, by this rule or by the small-repeat
 rule: SQLAlchemy's `MetaData.reflect()`, `Inspector.has_table()` and
