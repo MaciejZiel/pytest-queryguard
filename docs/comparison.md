@@ -47,7 +47,7 @@ and [choosing](#choosing) have the details.
 
 | Tool | Version (release date) | First release on PyPI | Targets | License |
 |---|---|---|---|---|
-| pytest-queryguard | 1.0.0 (2026-11-14) | 2026-10-10 | SQLAlchemy 2; Django (experimental until 1.1.0) | MIT |
+| pytest-queryguard | 1.1.0 (2026-11-20); 1.2.0rc1 (2026-12-02, pre-release) | 2026-10-10 | SQLAlchemy 2; Django (since 1.1.0) | MIT |
 | [queryspy](https://github.com/sqla-native/queryspy) | 0.6.0 (2026-10-22) | 2026-08-04 | SQLAlchemy 2.0+, Python 3.11+ | MIT |
 | [pytest-querycount](https://github.com/ldavidsm/pytest-querycount) | 0.4.0 (2026-09-27) | 2026-09-27 | SQLAlchemy 2.x | MIT |
 | [nplusone](https://github.com/jmcarp/nplusone) | 1.0.0 (2018-05-21) | 2015-06-30 | Django, SQLAlchemy, Peewee | MIT |
@@ -58,7 +58,7 @@ and [choosing](#choosing) have the details.
 | [django-nplus1](https://github.com/oliverhaas/django-nplus1) | 0.6.2 (2026-10-04) | 2026-04-05 | Django | MIT |
 | [django-query-doctor](https://github.com/hassanzaibhay/django-query-doctor) | 2.3.0 (2026-08-01) | 2026-03-14 | Django | MIT |
 | [n-plus-one-sniffer](https://github.com/async-workflows/n-plus-one-sniffer) | not on PyPI (repository created 2026-07-18) | not on PyPI | SQLAlchemy 2.0+ | MIT (repository) |
-| [orm-lens](https://github.com/FROWNINGdev/orm-lens) | 1.18.1 (2026-11-17) | 2026-07-12 as django-orm-lens, 2026-10-31 as orm-lens | Django; SQLAlchemy models in preview since 2026-10-31 | MIT |
+| [orm-lens](https://github.com/FROWNINGdev/orm-lens) | 1.18.8 (2026-12-01) | 2026-07-12 as django-orm-lens, 2026-10-31 as orm-lens | Django; SQLAlchemy models in preview since 2026-10-31 | MIT |
 
 Release dates come from the PyPI JSON API on 2026-10-12, re-checked on 2026-10-13 and 2026-11-05;
 the rows of pytest-queryguard, django-nplus1, django-query-doctor and
@@ -79,13 +79,19 @@ syntax tree, with no database and without starting the application), and has
 a command line and an MCP server for AI coding agents. Its `nplusone` command
 looks for N+1 patterns in the code; it does not run tests or watch the
 statements a test sends, so it is not in the matrix below. Read from its PyPI
-description on 2026-11-05, and again on 2026-11-14 for 1.18.0 (its SQLAlchemy
-support is still marked preview), not run. pytest-queryguard has an experimental
+description on 2026-11-05, again on 2026-11-14 for 1.18.0 and on 2026-12-03 for
+1.18.8 (its SQLAlchemy support is still marked preview), not run. pytest-queryguard has an experimental
 [static check](static-check.md) of its own (since 0.8.0), which reads the
 mappers by importing your model modules and reports only lazy relationships
 read in a loop over a query inside one function, and an experimental
 [MCP server](mcp.md), whose tools run the test suite and return the findings
 the tests produce. The two static checks were not compared.
+
+[djch](https://github.com/richardhapb/django-check) (django-check, MIT, first
+on PyPI 2026-02-09, 0.1.9 on 2026-02-17) is another static checker: a
+Rust-based command line and language server that reports Django N+1 patterns
+in the editor. Read from its PyPI page on 2026-12-03, not run. The static
+check of pytest-queryguard does not cover Django.
 
 Five tools are not in the matrix below. nplus1 was read and run on
 2026-11-08. For three others, found on 2026-11-07, what follows was read
@@ -117,8 +123,9 @@ documentation on 2026-11-14; none of them was run:
   used), `len(qs)` instead of `count()` and `bool(qs)` instead of
   `exists()`, query complexity, and an analysis of the source of DRF
   `SerializerMethodField` methods. It works as middleware, a context manager,
-  in tests and in CI. pytest-queryguard has no check for the
-  `len()`/`count()` kind of misuse or for query complexity.
+  in tests and in CI. pytest-queryguard has an experimental `queryset-len`
+  check for `len()` and `bool()` of a queryset whose rows are never read
+  (since 1.2.0), and no check for query complexity.
 - **n-plus-one-sniffer**: SQLAlchemy 2.0, installed from GitHub (not on
   PyPI). A context manager and a pytest plugin (a `no_n_plus_one` marker and an
   `n_plus_one` fixture) that flag a statement fingerprint repeated more than a
@@ -128,7 +135,7 @@ documentation on 2026-11-14; none of them was run:
 - **redline**: a request profiler with a browser UI for Django, FastAPI,
   Flask and Litestar (packages `django-redline`, `fastapi-redline`,
   `flask-redline`, `litestar-redline` and `redline-core`, first on PyPI
-  2026-10-27, 0.5.0b1 on 2026-11-13, pre-release). It records requests to
+  2026-10-27, 0.5.0b2 on 2026-11-26, pre-release). It records requests to
   its own store and reports N+1 (the same read from the same line, 5 times
   by default) with a suggested fix, duplicate and slow queries, EXPLAIN,
   flamegraphs and load tests. Its pytest plugin checks the requests a test
@@ -137,6 +144,11 @@ documentation on 2026-11-14; none of them was run:
   of per-test query counts that may only go down. Its documentation says
   the marker needs an instrumented in-process test client and checks each
   captured request; a test that sends no request fails the assertion.
+  The 0.5.0b2 description also lists event-loop blocking, long
+  transactions, huge and unbounded results, `len(qs)` against `.exists()`,
+  slow serializers and slow, duplicated or retried external calls; of
+  these pytest-queryguard looks only for `len()` and `bool()` of a queryset
+  (`queryset-len`, since 1.2.0). Read on 2026-12-03, not run.
 
 ### Django query counters and snapshots
 
