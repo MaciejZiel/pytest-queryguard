@@ -367,7 +367,7 @@ def _unbatched_session() -> Session:
     )
     Base.metadata.create_all(engine)
     session = sessionmaker(engine, expire_on_commit=False)()
-    weakref.finalize(session, engine.dispose)  # see tests/models.py
+    weakref.finalize(engine, engine.pool.dispose)  # see tests/models.py
     return session
 
 
