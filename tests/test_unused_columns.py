@@ -15,6 +15,8 @@ pytestmark = pytest.mark.allow_nplusone
 MODELS = '''
 from __future__ import annotations
 
+import weakref
+
 from sqlalchemy import ForeignKey, create_engine
 from sqlalchemy.orm import (
     DeclarativeBase,
@@ -95,6 +97,7 @@ def make_sync_session() -> Session:
     )
     Base.metadata.create_all(engine)
     session = sessionmaker(engine, expire_on_commit=False)()
+    weakref.finalize(engine, engine.pool.dispose)  # see tests/models.py
     session.add_all([Owner(id=1), Owner(id=2)])
     session.add_all(
         Account(id=i, name=f"account {i}", owner_id=1 + i % 2) for i in range(1, 4)
