@@ -379,6 +379,36 @@ def test_a_repeated_statement_that_already_uses_in_says_the_calls_repeat(
     assert "fetch all rows in one query" not in message
 
 
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT count(*) AS count_1 FROM reviews WHERE reviews.book_id = ?",
+        'SELECT COUNT(*) AS "__count" FROM "library_review" WHERE "book_id" = ?',
+        "/* tag */ SELECT sum(lines.qty) AS sum_1 FROM lines WHERE lines.order_id = ?",
+        "SELECT max(t.at) FROM t WHERE t.k = ?",
+    ],
+)
+def test_a_repeated_aggregate_suggests_one_grouped_query(sql: str) -> None:
+    message = _repeat_message(sql)
+    assert "fix: compute it for every item in one query" in message
+    assert ".group_by(Child.parent_id)" in message
+    assert "fetch all rows in one query" not in message
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT counts.id FROM counts WHERE counts.id = ?",
+        "SELECT users.id, count(*) FROM users WHERE users.id = ?",
+        "SELECT DISTINCT count(*) FROM t WHERE t.k = ?",
+        "UPDATE t SET n = count(n) WHERE t.k = ?",
+    ],
+)
+def test_other_statements_keep_the_in_hint(sql: str) -> None:
+    message = _repeat_message(sql)
+    assert "compute it for every item" not in message
+
+
 def _kind_line_of(message: str) -> str:
     (line,) = [line for line in message.splitlines() if line.startswith("  kind: ")]
     return line

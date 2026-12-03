@@ -55,7 +55,42 @@ _REPEAT_FIX_DJANGO = [
     "  fix: fetch all rows in one query instead of in a loop, e.g.",
     "       Model.objects.in_bulk(ids) or Model.objects.filter(pk__in=ids)",
 ]
+# an aggregate run once per item (obj.reviews.count() in a loop): fetching
+# rows with IN (...) is not the fix, one grouped query is
+_AGGREGATE_FIX = [
+    "  fix: compute it for every item in one query, grouped by the column the",
+    "       statement filters on: select(Child.parent_id, func.count())",
+    "       .group_by(Child.parent_id), or a correlated scalar subquery",
+    "       (column_property) loaded with the parent query",
+]
+_AGGREGATE_FIX_DJANGO = [
+    "  fix: compute it for every item in one query: annotate the query that",
+    '       loads them, e.g. Parent.objects.annotate(n=Count("children")), or',
+    '       Child.objects.filter(parent__in=ids).values("parent").annotate(n=Count("pk"))',
+]
+_AGGREGATES = ("count", "sum", "avg", "min", "max")
 _IN_LIST = "IN (...)"
+
+
+def _is_aggregate(sql: str) -> bool:
+    """Whether the statement is a SELECT whose first column is an aggregate
+    (COUNT(*), SUM(x), ...), as obj.children.count() runs."""
+    start = skip_prefix(sql)
+    if start is None or sql[start : start + 6].upper() != "SELECT":
+        return False
+    rest = sql[start + 6 :].lstrip()
+    if rest[:9].upper() == "DISTINCT ":
+        return False
+    name, paren, _ = rest.partition("(")
+    return bool(paren) and name.strip().lower() in _AGGREGATES
+
+
+def _repeat_fix(sql: str, django: bool) -> list[str]:
+    if _IN_LIST in sql:
+        return list(_BATCHED_FIX)
+    if _is_aggregate(sql):
+        return list(_AGGREGATE_FIX_DJANGO if django else _AGGREGATE_FIX)
+    return list(_REPEAT_FIX_DJANGO if django else _REPEAT_FIX)
 
 
 def _across(finding: Detection, noun: str) -> str:
@@ -256,6 +291,11 @@ def _django_relationship_fix(finding: RelationshipFinding) -> list[str]:
         lines.append(
             "       or, on Django 6.1+, .fetch_mode(models.FETCH_PEERS) on that query"
         )
+    elif finding.sample_sql is not None and _is_aggregate(finding.sample_sql):
+        # obj.children.count() per item: one COUNT ... GROUP BY with the parents
+        lines.append(
+            f'       or count them with it: {root}.objects.annotate(n=Count("{lookup}"))'
+        )
     return lines
 
 
@@ -301,10 +341,7 @@ def _block(finding: Detection, stack: Stack, cwd: Path | None) -> list[str]:
     where = _across(
         finding, _units(finding, "Sessions or connection checkouts")
     ) + _in_one(finding, _unit(finding, "Session or connection checkout"))
-    if _IN_LIST in finding.sql:
-        fix = _BATCHED_FIX
-    else:
-        fix = _REPEAT_FIX_DJANGO if _django(finding) else _REPEAT_FIX
+    fix = _repeat_fix(finding.sql, _django(finding))
     return [
         f"  the same statement ran {finding.count} times{how}{where}",
         *_first_at(finding.first, stack, cwd),
@@ -739,9 +776,7 @@ def _growth_fix(event: StatementEvent, fix: str) -> list[str]:
         verb = event.sql[start : start + 6].upper()
         fixes = _WRITE_FIX_DJANGO if django else _WRITE_FIX
         return list(fixes.get(verb, fixes["INSERT"]))
-    if _IN_LIST in normalize(event.sql):
-        return list(_BATCHED_FIX)
-    return list(_REPEAT_FIX_DJANGO if django else _REPEAT_FIX)
+    return _repeat_fix(normalize(event.sql), django)
 
 
 def format_growth(

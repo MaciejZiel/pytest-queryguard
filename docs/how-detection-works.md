@@ -185,6 +185,13 @@ chunked `IN` loads are not counted either, when their parameters show it (see
 below). The label is the normalized statement. This rule sees Core and
 `text()` statements as well as ORM ones.
 
+The fix it prints depends on the statement. A plain `SELECT` per item is
+fetched with `WHERE id IN (...)` (Django: `in_bulk(ids)`). Since 1.2.0, a
+statement whose first column is `COUNT`, `SUM`, `AVG`, `MIN` or `MAX`
+(`obj.children.count()` or `session.scalar(select(func.count())...)` per item)
+is computed for every item in one grouped query instead: `GROUP BY` the column
+it filters on, a `column_property`, or Django's `annotate(n=Count(...))`.
+
 Schema reflection is not counted either, by this rule or by the small-repeat
 rule: SQLAlchemy's `MetaData.reflect()`, `Inspector.has_table()` and
 `metadata.create_all()` run one catalog query per table, and Alembic's

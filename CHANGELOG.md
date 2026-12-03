@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A repeated `COUNT`, `SUM`, `AVG`, `MIN` or `MAX` statement (`obj.children.count()` in a loop) gets its own fix: one grouped query, or `annotate(n=Count(...))` on Django, instead of `WHERE id IN (...)`. A Django relationship counted per item (`author.books.count()`) also suggests `annotate()` next to `prefetch_related()`.
 - The `queryset-len` check also runs under `manage.py test`: `QUERYGUARD = {"queryset_len": "warn"}` (or `"fail"`) in the settings of `QueryGuardRunner` and `QueryGuardTestCase`, off by default as under pytest.
 
 ## [1.2.0rc1] - 2026-12-02
