@@ -48,7 +48,7 @@ In short, the kinds and what they do by default:
 | [`column-load`](#column-load) | 5 or more objects of one class reloading columns (deferred, expired, subclass) | fails |
 | [`cartesian-load`](#cartesian-load) | one SELECT that joins two collections side by side | warns (`queryguard_cartesian_load`) |
 | [`write-loop`](#write-loop) | one INSERT, UPDATE or DELETE per row | off (`queryguard_write_loop_threshold`) |
-| [`sync-in-async`](#sync-in-async) | a sync Session's statement run inside a running event loop | off (`queryguard_sync_in_async`) |
+| [`sync-in-async`](#sync-in-async) | a sync Session's statement run inside a running event loop | off (`queryguard_sync_in_async`), experimental |
 | [`missing-index`](#missing-index) | a SELECT no index can serve | off (`--queryguard-index-check`) |
 | [`unused-eager-load`](#unused-eager-load-experimental) | an eager-loaded relationship the test never reads | off, experimental |
 | [`unused-columns`](#unused-columns-experimental) | wide rows of which the test reads few columns | off, experimental |
@@ -594,7 +594,7 @@ query (`selectinload()` of all but one of the collections) or on the mapping
 
 ### sync-in-async
 
-SQLAlchemy only, off by default. A sync `Session`, `Engine` or `Connection`
+Experimental (see [Stability](stability.md#experimental)), SQLAlchemy only, off by default. A sync `Session`, `Engine` or `Connection`
 used inside async code runs its statement on the thread of the event loop:
 
 ```python

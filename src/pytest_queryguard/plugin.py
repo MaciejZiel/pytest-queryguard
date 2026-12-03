@@ -562,7 +562,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
     parser.addini(
         "queryguard_sync_in_async",
-        "SQLAlchemy statements of a sync Session or Engine run inside a running "
+        "EXPERIMENTAL: SQLAlchemy statements of a sync Session or Engine run inside a running "
         "asyncio event loop (sync database calls in async code, which block the "
         "loop): off (default), warn or fail",
         default="off",

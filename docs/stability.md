@@ -396,6 +396,9 @@ command-line flags are marked `EXPERIMENTAL` in `pytest --help`.
 - `queryguard_queryset_len` and the `queryset-len` finding kind (rule
   `queryguard/queryset-len` in SARIF), Django only. See
   [Django](django.md#queryset-len-experimental).
+- `queryguard_sync_in_async` and the `sync-in-async` finding kind (rule
+  `queryguard/sync-in-async` in SARIF), SQLAlchemy only. See
+  [How detection works](how-detection-works.md#sync-in-async).
 - The missing-index check on MySQL and MariaDB (tested in CI on MySQL 8.4 and
   MariaDB 11.8; see [the MySQL and MariaDB page](index-check-mysql.md)).
 - The in-application mode's `page_report` setting (since 0.8.0): its
