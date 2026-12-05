@@ -17,7 +17,7 @@
     {
       "name": "sqlmodel",
       "repository": "fastapi/sqlmodel",
-      "ref": "0.0.24",
+      "ref": "0.0.50",
       "python": "3.12",
       "workdir": ".",
       "install": "uv pip install -e . -r requirements-tests.txt",
@@ -29,7 +29,7 @@
     {
       "name": "full-stack-fastapi-template",
       "repository": "fastapi/full-stack-fastapi-template",
-      "ref": "0.8.0",
+      "ref": "0.12.0",
       "python": "3.12",
       "workdir": "backend",
       "install": "uv sync --frozen",
@@ -47,7 +47,7 @@
     {
       "name": "mlflow-sqlalchemy-store",
       "repository": "mlflow/mlflow",
-      "ref": "v2.22.0",
+      "ref": "v3.18.0",
       "python": "3.11",
       "workdir": ".",
       "install": "uv pip install -e . -r requirements/test-requirements.txt 'sqlalchemy<2.1'",
@@ -58,8 +58,8 @@
     },
     {
       "name": "sqladmin",
-      "repository": "aminalaee/sqladmin",
-      "ref": "0.20.1",
+      "repository": "smithyhq/sqladmin",
+      "ref": "0.33.0",
       "python": "3.12",
       "workdir": ".",
       "install": "python -I -c \"import tomllib; print('\\n'.join(tomllib.load(open('pyproject.toml', 'rb'))['tool']['hatch']['envs']['test']['dependencies']))\" > \"$RUNNER_TEMP/test-requirements.txt\" && uv pip install -e '.[full]' -r \"$RUNNER_TEMP/test-requirements.txt\" 'sqlalchemy<2.1'",
@@ -71,7 +71,7 @@
     {
       "name": "advanced-alchemy",
       "repository": "litestar-org/advanced-alchemy",
-      "ref": "v1.4.4",
+      "ref": "v1.12.0",
       "python": "3.12",
       "workdir": ".",
       "install": "uv sync --frozen --all-extras --all-groups",
