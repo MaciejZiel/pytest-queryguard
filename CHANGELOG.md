@@ -16,6 +16,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `sync-in-async` no longer reports the statements of an ASGI `lifespan`: a sync `create_all()` or seed in a `lifespan` function or in `@app.on_event("startup")` (FastAPI's tutorial pattern) was reported in every test that entered `with TestClient(app)`, though the application serves no request during its startup.
 - `sync-in-async` no longer reports an async test that calls a sync function of the application directly (no `async def` of the application and no ASGI request in between): only the test's own loop waits. An `async def` of the application or a request (`http`, `websocket`) in between is still reported.
 - `sync-in-async` showed the callers of the first run of a line: a helper first run by a sync dependency in a worker thread, then by an `async def` endpoint, was reported as called from the dependency. A blocking statement now has the callers of its own run.
+- Each request a test sends to a Starlette, FastAPI, Litestar or Flask
+  application is a unit of its own for the count rules (SQLAlchemy), whatever
+  thread or task runs it, as each request of Django's test client already
+  was. The requests of a test were added up as one loop of the application
+  when they ran in another thread or task than the test: Starlette's
+  `TestClient` (its portal thread), `httpx.AsyncClient` into a plain `def`
+  endpoint (the thread pool), any application with a `BaseHTTPMiddleware` (a
+  task of its own); and a loop of the test over the requests of Flask's
+  `test_client()`. A test that sent one request per row, from separate lines
+  or a loop, then failed with a relationship-load or repeated-statement
+  finding "across N different Sessions" (seen on sqladmin's sync suite, 21
+  requests, and on mealie's login lockout test, 6). Only `httpx.AsyncClient`
+  into an `async def` endpoint without such a middleware told them apart.
+  Now the repetition across requests is not reported, also when all requests
+  share the test's `Session`; an N+1 inside one request (in the endpoint,
+  while the response streams, in a background task) is reported as before,
+  strict mode no longer raises at the second request, and with
+  `queryguard_scope = session` each `Session` of a request still counts on
+  its own. The request begins at the call of the application and follows its
+  context into its tasks and the threads that copy it (`run_in_threadpool`,
+  `asyncio.to_thread`, the `TestClient` portal), not into a plain
+  `threading.Thread` or `loop.run_in_executor()`; the lifespan and websockets
+  are not requests, and a mounted application is part of the outer request.
+  The frameworks are patched also when the test body imports them first. See
+  [Requests of a test client](docs/several-sessions.md#requests-of-a-test-client);
+  the FastAPI and test-transaction recipes are updated.
 
 ## [1.2.0rc2] - 2026-12-05
 
