@@ -609,21 +609,36 @@ connection of the worker.
 
 With `queryguard_sync_in_async = warn` (or `fail`), the rule marks each
 statement that runs while an asyncio event loop is running in the same
-thread on an engine with a sync driver (one that is no `AsyncEngine`). It reports one finding per
-function of the application the statements ran in; the label is that
-function's name, so `queryguard_ignore = sync-in-async list_orders` (or the
-`function=` of a marker) leaves out one endpoint:
+thread on an engine with a sync driver (one that is no `AsyncEngine`), when
+it runs inside an `async def` of the application or inside an ASGI request
+(`http` or `websocket`). It reports one finding per `async def` of the
+application: the one nearest to the statements on the stack, which is the
+code to change (the endpoint, middleware or `async` dependency that calls
+the sync code). The label is that function's name, so
+`queryguard_ignore = sync-in-async list_orders` (or the `function=` of a
+marker) leaves out one endpoint. A sync helper that the endpoint calls is
+in the `first at` line, with the callers of that very statement:
 
 ```
   2 statements ran on a sync Session inside a running event loop
   (blocking it: the loop serves nothing else meanwhile)
-  first at app/orders.py:12 in list_orders
+  first at app/repository.py:8 in get_one
+    called from app/orders.py:12 in list_orders
+  in async function list_orders (app/orders.py:12)
   kind: sync-in-async  label: list_orders
   docs: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#sync-in-async
   fix: use AsyncSession / create_async_engine, or run the sync work in a
        thread (await run_in_threadpool(...) / asyncio.to_thread(...)),
        or make the endpoint a plain def
 ```
+
+With no `async def` of the application on the stack, a statement of a
+request is reported under the function of the application that ran it. One
+that no line of the application ran, such as a lazy load while FastAPI
+serializes the `response_model` of an `async def` endpoint after it
+returned, is reported under the request's endpoint (Starlette's
+`scope["endpoint"]`, also FastAPI's): `in a request to list_orders
+(app/orders.py:10)`, at the endpoint's first line.
 
 Not reported:
 
@@ -634,8 +649,14 @@ Not reported:
 - a statement run in another thread: `asyncio.to_thread()`,
   `run_in_threadpool()`, a plain `def` FastAPI endpoint (FastAPI runs it in
   a worker thread), code without a running loop.
-- statements of test code: an async test or fixture that sets up rows with a
-  sync session blocks nothing that matters.
+- statements of an ASGI `lifespan`: a sync `create_all()` or seed in the
+  application's startup or shutdown (a `lifespan` function or
+  `@app.on_event("startup")`, run by `with TestClient(app)`) serves no
+  request yet.
+- statements of test code, and those an async test runs through a sync
+  function of the application with no `async def` of the application or
+  request in between (`async def test_x(): seed_rows()`): they block only
+  the test's own loop.
 
 `warn` only warns; `fail` fails the test in `fail` mode. Django is not
 checked: its ORM raises `SynchronousOnlyOperation` in async code by itself.
