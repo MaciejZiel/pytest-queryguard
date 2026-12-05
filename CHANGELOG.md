@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Each request a test sends to a Starlette, FastAPI, Litestar or Flask
+  application is a unit of its own for the count rules (SQLAlchemy), whatever
+  thread or task runs it, as each request of Django's test client already
+  was. The requests of a test were added up as one loop of the application
+  when they ran in another thread or task than the test: Starlette's
+  `TestClient` (its portal thread), `httpx.AsyncClient` into a plain `def`
+  endpoint (the thread pool), any application with a `BaseHTTPMiddleware` (a
+  task of its own); and a loop of the test over the requests of Flask's
+  `test_client()`. A test that sent one request per row, from separate lines
+  or a loop, then failed with a relationship-load or repeated-statement
+  finding "across N different Sessions" (seen on sqladmin's sync suite, 21
+  requests, and on mealie's login lockout test, 6). Only `httpx.AsyncClient`
+  into an `async def` endpoint without such a middleware told them apart.
+  Now the repetition across requests is not reported, also when all requests
+  share the test's `Session`; an N+1 inside one request (in the endpoint,
+  while the response streams, in a background task) is reported as before,
+  strict mode no longer raises at the second request, and with
+  `queryguard_scope = session` each `Session` of a request still counts on
+  its own. The request begins at the call of the application and follows its
+  context; the lifespan and websockets are not requests, and a mounted
+  application is part of the outer request. See
+  [Requests of a test client](docs/several-sessions.md#requests-of-a-test-client);
+  the FastAPI and test-transaction recipes are updated.
+
 ## [1.2.0rc2] - 2026-12-05
 
 Second release candidate for 1.2.0. New since rc1: the experimental `sync-in-async` check for sync SQLAlchemy calls inside a running event loop, the `queryset-len` check under `manage.py test`, and a grouped-query fix for an aggregate run per item. Nothing changes for existing configurations. Install with `pip install --pre pytest-queryguard`.

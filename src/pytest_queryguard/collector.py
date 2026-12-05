@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field, replace
 
-from . import callsite
+from . import callsite, errors
 from .blocks import IgnoreBlock, covers
 from .blocks import current as current_blocks
 from .callsite import Entry
@@ -257,11 +257,19 @@ class QueryCollector:
             entries[scope] = lines
 
     def _join_shared(self, scope: int) -> None:
-        """Strict mode: the parents counted in unit ``scope`` join unit None."""
+        """Strict mode: the parents counted in unit ``scope`` join unit None
+        (in each request, see ``unit_of``)."""
         for group in self.strict_groups.values():
-            moved = group.units.pop(scope, None)
-            if moved:
-                group.units.setdefault(None, set()).update(moved)
+            units = group.units
+            for unit in list(units):
+                shared: object
+                if unit == scope:
+                    shared = None
+                elif isinstance(unit, tuple) and unit[1] == scope:
+                    shared = (unit[0], None)
+                else:
+                    continue
+                units.setdefault(shared, set()).update(units.pop(unit))
 
     def counts_units(self) -> bool:
         """Whether the scope "test" counts by unit (``unit_of``).
@@ -272,7 +280,7 @@ class QueryCollector:
         """
         return bool(self.entry_scope) and not self.truncated
 
-    def unit_of(self, scope: int | None) -> int | None:
+    def unit_of(self, scope: int | None) -> object:
         """What the count rules count ``scope`` with, by default (scope "test").
 
         A Session (or connection checkout) begun from application lines that
@@ -285,10 +293,14 @@ class QueryCollector:
         whose passes take two paths is not split in two.
 
         A request of Django's test client is always a unit of its own
-        (``boundary``).
+        (``boundary``), and so is a request of a Starlette, FastAPI, Litestar
+        or Flask application (``InRequest``): inside it, its scopes count as
+        above.
         """
         if isinstance(scope, RequestScope):
             return scope
+        if isinstance(scope, InRequest):
+            return (scope.request, self.unit_of(scope.inner))
         entries = self.entries
         if scope is None or entries is None or scope not in entries:
             return None
@@ -579,6 +591,94 @@ class RequestScope(int):
     __slots__ = ()
 
 
+class InRequest(int):
+    """The scope of a statement or load that ran inside one request of a
+    Starlette, FastAPI, Litestar or Flask application (``in_request``): a
+    number of its own for each request and Session (or connection
+    checkout), with ``request``, the request's number, and ``inner``, the
+    scope it has outside requests.
+
+    A request is a unit of its own, whatever thread or task runs it (the
+    portal thread of Starlette's ``TestClient``, the thread pool of a plain
+    ``def`` endpoint, the task of a ``BaseHTTPMiddleware``): a loop of the
+    test over requests is not a loop of the application, as for
+    ``RequestScope``. With ``queryguard_scope = session`` each Session of a
+    request still counts on its own.
+    """
+
+    # no __slots__: an int subclass keeps other attributes in a __dict__ only
+    request: int
+    inner: int | None
+
+
+class Request:
+    """One request of an ASGI or WSGI application, while it runs
+    (``begin_request``): its number and the ``InRequest`` scope of each
+    Session or connection checkout it used."""
+
+    __slots__ = ("number", "scopes")
+
+    def __init__(self) -> None:
+        self.number = next(errors.scopes)
+        self.scopes: dict[int | None, InRequest] = {}
+
+    def scope(self, inner: int | None) -> InRequest:
+        found = self.scopes.get(inner)
+        if found is None:
+            # setdefault: two threads of one request get the same scope
+            scope = InRequest(next(errors.scopes))
+            scope.request = self.number
+            scope.inner = inner
+            found = self.scopes.setdefault(inner, scope)
+        return found
+
+
+# The request being handled in this context (routes.py starts one per call of
+# a Starlette, Litestar or Flask application). A context variable: the tasks
+# and worker threads of a request run in a copy of its context.
+_request: ContextVar[Request | None] = ContextVar("queryguard_request", default=None)
+
+
+def in_request(scope: int | None) -> int | None:
+    """``scope`` as a statement or load in this context records it: its
+    request's ``InRequest`` scope inside a request, else ``scope`` itself."""
+    request = _request.get()
+    if request is None:
+        return scope
+    return request.scope(scope)
+
+
+def begin_request() -> Token[Request | None] | None:
+    """Start a request in this context; None inside one already (a mounted
+    application, a request the application sends to itself)."""
+    if _request.get() is not None:
+        return None
+    return _request.set(Request())
+
+
+def enter_request(request: Request) -> Token[Request | None]:
+    """Run in ``request`` again (the body of a WSGI response, read later)."""
+    return _request.set(request)
+
+
+def end_request(token: Token[Request | None] | None) -> None:
+    if token is None:
+        return
+    try:
+        _request.reset(token)
+    except ValueError:  # another context: take the request off this one
+        _request.set(None)
+
+
+def current_request() -> Request | None:
+    return _request.get()
+
+
+def measuring() -> bool:
+    """Whether any collector measures now (process-wide or context-local)."""
+    return bool(_stack) or _live_local > 0
+
+
 def _site_of(line: object) -> object:
     """The query's call site of a ``query_line()`` key, without its path."""
     return line[0] if isinstance(line, tuple) else line
@@ -586,7 +686,11 @@ def _site_of(line: object) -> object:
 
 def boundary(scope: object) -> object:
     """The scope ``scope`` always counts in with ``queryguard_scope = test``:
-    itself for a request, else None (the whole test)."""
+    itself for a request of Django, the request's number for a scope inside
+    a request of another framework (``InRequest``), else None (the whole
+    test)."""
+    if isinstance(scope, InRequest):
+        return scope.request
     return scope if isinstance(scope, RequestScope) else None
 
 

@@ -344,10 +344,13 @@ over a scope. By default (`queryguard_scope = test`) the scope is the
 whole test, except that a `Session` (or connection checkout) begun from
 application lines that no other `Session` of the test began from is counted on
 its own: a store method that opens a `Session` per call, called on separate
-lines, is not a loop. With `session`, each SQLAlchemy `Session`, or each
-connection checkout for statements no `Session` ran, is counted on its own,
-and a finding needs one scope to reach the threshold. See [Tests with several
-sessions or requests](several-sessions.md#sessions-begun-on-separate-lines).
+lines, is not a loop. Each request that the test sends through a test client
+to a Starlette, FastAPI, Litestar, Flask or Django application is counted on
+its own too: the repetition across requests is no N+1, an N+1 inside one
+request is. With `session`, each SQLAlchemy `Session`, or each connection
+checkout for statements no `Session` ran, is counted on its own (in each
+request), and a finding needs one scope to reach the threshold. See [Tests
+with several sessions or requests](several-sessions.md#sessions-begun-on-separate-lines).
 
 #### Calls on separate lines
 
@@ -388,9 +391,10 @@ test code runs itself (no application frame) are not split. In strict mode the
 lazy loads of all test lines count together, as strict mode decides at the
 load, before the later loads show which lines call the application again.
 
-Not split: requests that the application handles in another thread
-(Starlette's `TestClient`), whose stack does not reach the test, and the
-statements of a test past `queryguard_max_events`.
+Not split by call path: the statements of a test past
+`queryguard_max_events`. The requests of a test client do not need it: each
+is a unit of its own, whatever thread or task runs it (see
+[What the count rules count together](#what-the-count-rules-count-together)).
 
 ### Test code
 
@@ -492,6 +496,11 @@ def test_order_lists(session):
 `fail` counts them with the application's, as 1.0 did. Strict mode decides
 at the lazy load, before the later calls are known, and still raises at the
 second pass.
+
+The requests of a test client are units of their own (see
+[What the count rules count together](#what-the-count-rules-count-together)):
+a loop of the test over requests is neither the application's N+1 nor the
+test code's repetition.
 
 What it cannot tell apart: an application function defined in a test module
 (the shortest example in a bug report) is test code; move it to a module of

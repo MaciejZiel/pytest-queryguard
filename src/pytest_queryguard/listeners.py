@@ -60,6 +60,7 @@ from .callsite import (
     find_flush,
     find_site_origin,
 )
+from .collector import in_request
 from .events import (
     CAUSE_DEFERRED,
     CAUSE_EXPIRED,
@@ -629,7 +630,7 @@ def column_load_of(
         cause,
         key,
         site if site is not None else find_callsite(sites),
-        scope=scope_of_session(session),
+        scope=in_request(scope_of_session(session)),
         ignores=ignores,
         base=None if base is None else base[0],
         single_table=base is not None and base[1],
@@ -713,7 +714,7 @@ def _relationship_load(
         key,
         site if site is not None else find_callsite(sites),
         getattr(prop, "uselist", None) is False,
-        scope,
+        in_request(scope),
         None if parent is None or not parents else _parent_load(parent, prop),
         ignores,
         origin.entry,
@@ -882,7 +883,7 @@ def _record_statement(
         parameters=None if executemany else parameters,
         executemany=bool(executemany),
         flush=find_flush() if write else None,
-        scope=scope_of_connection(conn),
+        scope=in_request(scope_of_connection(conn)),
         ignores=ignores,
         path=origin.path,
         test_code=origin.test_code,
