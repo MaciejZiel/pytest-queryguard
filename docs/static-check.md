@@ -39,15 +39,25 @@ next to the plugin, not instead of it.
 ```text
 python -m pytest_queryguard.lint --models MODULE [--models MODULE ...]
     [--format text|json|sarif|github] [--output FILE] PATHS...
+python -m pytest_queryguard.lint --django-settings MODULE
+    [--format text|json|sarif|github] [--output FILE] PATHS...
 ```
 
-- `--models` (required, repeatable): a module that defines your mapped classes,
+One of `--models` and `--django-settings` is required; both may be given in
+a project that has SQLAlchemy and Django models.
+
+- `--models` (repeatable): a module that defines your SQLAlchemy mapped classes,
   or imports them, such as `app.models`. The check **imports** this module, so
   its import-time code runs, as it does when your tests start; it then reads
   every class mapped in the same registry (the `Base` of your models) and
   calls `configure_mappers()`. Run it from the directory where
   `import app.models` works (the working directory is on `sys.path`).
   Nothing else is imported: PATHS are only parsed.
+- `--django-settings` (since 1.2.0): your Django settings module, such as
+  `mysite.settings`, for [Django](#django). The check sets
+  `DJANGO_SETTINGS_MODULE` to it and calls `django.setup()`, as `manage.py`
+  does, so the settings and the models of every installed app are
+  **imported**; it connects to no database.
 - PATHS: files and directories. Directories are searched for `*.py`; hidden
   directories, `__pycache__`, `venv`, `node_modules`, `site-packages`,
   `build` and `dist` are skipped, and a file named twice is checked once.
@@ -59,7 +69,8 @@ python -m pytest_queryguard.lint --models MODULE [--models MODULE ...]
 - `--output FILE`: write the report to this file too.
 
 The exit status is 1 when anything is reported, 0 when nothing is, and 2 when
-a model module cannot be imported, the mappers cannot be configured, a path
+a model module cannot be imported, the mappers cannot be configured, Django
+cannot be set up with the settings, a path
 does not exist, the `--output` file cannot be written or an argument is wrong.
 
 ## What it reports
@@ -157,12 +168,106 @@ These are left out on purpose, to keep false positives rare:
   loads them again.
 - `lazy="dynamic"` and `write_only` relationships, even when each one is
   queried per row; the plugin reports those at runtime.
-- Django, SQLAlchemy 1.x `Query` features beyond the ones above, and Core
-  statements.
+- SQLAlchemy 1.x `Query` features beyond the ones above, and Core
+  statements. For Django, see [what it does not report](#what-it-does-not-report-with-django).
 
 It cannot know how many rows a query returns, whether the objects were
 already in the Session, or whether a branch runs: a finding means "likely
 N+1", not a measured one. The pytest plugin measures.
+
+## Django
+
+Since 1.2.0, `--django-settings mysite.settings` checks Django code the same
+way, with the same output, rule, exit status and `# queryguard: ignore`:
+
+```python
+def book_list(request):
+    rows = []
+    for book in Book.objects.filter(published=True).order_by("title"):
+        rows.append((book.title, book.author.name, [t.name for t in book.tags.all()]))
+    return render(request, "books.html", {"rows": rows})
+```
+
+```console
+$ python -m pytest_queryguard.lint --django-settings mysite.settings books/
+books/views.py:9:39: Book.author is lazy-loaded once per row (N+1)
+  in the loop at line 8 over the query at line 8 in book_list
+  rule: queryguard/static-relationship-load  label: Book.author
+  fix: load it with the parent query, e.g.
+       Book.objects.select_related("author")
+
+books/views.py:9:74: Book.tags is lazy-loaded once per row (N+1)
+  in the loop at line 8 over the query at line 8 in book_list
+  rule: queryguard/static-relationship-load  label: Book.tags
+  fix: load it with the parent query, e.g.
+       Book.objects.prefetch_related("tags")
+
+queryguard lint (experimental): 2 findings in 4 files
+```
+
+The relations come from each installed model's `_meta`, and the labels and
+the fix lines are the plugin's: `select_related("author__publisher")` when
+every step is a foreign key or a one-to-one, `prefetch_related(...)` when one
+is to-many or a `GenericForeignKey`, on the manager the loop's queryset
+starts from (`Book.published.select_related(...)`). A finding needs all of these:
+
+1. A loop (or a comprehension) over a queryset of one model:
+   `Model.objects` (or another manager of the model, or `_default_manager`)
+   followed by `all`, `filter`, `exclude`, `order_by`, `select_related`,
+   `prefetch_related`, `annotate`, `distinct`, `only`, `defer`, `using`,
+   `iterator` and the other methods that return a queryset of the same
+   objects, a slice of it (`[:10]`), or `list()`, `tuple()` or `sorted()` of
+   it. As for SQLAlchemy, it may be assigned once to a variable first, or
+   built in steps, `qs = Book.objects.all()` and then only
+   `qs = qs.filter(...)` and the like, above the loop. `async for` counts.
+2. In the loop body, a relation that runs a query per object:
+   - `obj.author` (a forward foreign key or one-to-one), `obj.profile` (a
+     reverse one-to-one) and `obj.target` (a `GenericForeignKey`), read in
+     any way: `obj.author.name`, `obj.author` passed on, compared, ...;
+   - `obj.tags.all()`, `obj.tags.count()` or `obj.tags.exists()` of a related
+     manager (a reverse foreign key, a many-to-many, either side, or a
+     `GenericRelation`), also in `len(obj.tags.all())` or a loop over it.
+3. The queryset has no lookup that loads it: `select_related("author")`,
+   `select_related("author__publisher")` for each step of `obj.author.publisher`,
+   `prefetch_related("tags")`, `prefetch_related("books__tags")` in a loop over
+   `author.books.all()`, or `Prefetch("tags")`. The queryset of the manager
+   counts too: a manager whose `get_queryset()` calls `select_related` or
+   `prefetch_related` is read when the check starts (without a query).
+
+It follows chains (`book.author.publisher`) and nested loops over a related
+manager (`for book in author.books.all(): book.tags.all()`), as for
+SQLAlchemy.
+
+### What it does not report with Django
+
+These are left out, to keep false positives rare:
+
+- A lookup it cannot read is taken as loading everything: a variable, `*args`,
+  a helper call, `fetch_mode()` (Django 6.1), `iterator()` without
+  `chunk_size` after `prefetch_related()` (which Django refuses), and a
+  manager whose queryset does any of these. So is `select_related()` without
+  arguments (every non-null foreign key), until a `select_related()` with
+  lookups or `None` replaces it, as in Django. A `Prefetch()` with its own
+  `queryset` or `to_attr` is taken as loading everything below its lookup.
+- Anything that crosses a function, as for SQLAlchemy: a loop over
+  `author.books.all()` of a parameter, a queryset from a helper or a custom
+  manager or queryset method (`Book.objects.published()`), a serializer, a
+  template, `__str__` or a property.
+- Reads of a related manager that a `prefetch_related()` lookup does not
+  answer: `obj.tags.filter(...)`, `obj.tags.all().filter(...)`,
+  `obj.tags.values(...)`, `obj.tags.first()` and the like. They still run a
+  query per object; the plugin reports them.
+- A function that calls `prefetch_related_objects()`: which objects and
+  lookups it loads is not followed, so nothing of Django is reported there.
+- `values()`, `values_list()`, `raw()`, `get()`, `first()` and `in_bulk()`,
+  which do not return model instances of the queryset; a Django model in
+  SQLAlchemy's `select()` or `session.query()`.
+- The link from a multi-table inheritance child to its parent
+  (`restaurant.place_ptr`), which Django builds from the row.
+
+Django has no identity map, so the SQLAlchemy exception for a many-to-one
+whose targets the function loaded first does not apply: each row loads its
+own object again.
 
 ## Accuracy
 
@@ -285,8 +390,8 @@ repos:
         additional_dependencies: []   # what app.models imports, see below
 ```
 
-`--models` is required, in `args`: the hook stops with a usage error
-without it. pre-commit runs hooks from the root of the repository and adds
+`--models` (or, for Django, `--django-settings`) is required, in `args`:
+the hook stops with a usage error without it. pre-commit runs hooks from the root of the repository and adds
 the file names after `args`, so the command is
 `python -m pytest_queryguard.lint --models app.models FILES...`. The files of
 the commit are only parsed; the module of `--models` is **imported**, so it
@@ -319,6 +424,10 @@ must be importable in the hook's environment:
   `language: system` runs the `python` on `PATH`: activate the virtual
   environment before `git commit` (or write `entry: uv run python -m
   pytest_queryguard.lint ...`, `entry: .venv/bin/python -m ...`).
+
+With `--django-settings`, the hook imports the settings and every installed
+app, so Django and everything they import must be in its environment: the
+`local` hook in your project's environment is usually simpler.
 
 The hook is `require_serial`, so one process imports the models once and
 checks every file. It fails the commit when it reports anything (exit

@@ -283,9 +283,28 @@ def django_lookup(finding: RelationshipFinding) -> tuple[str, str, str]:
     else:
         root = owner
     steps.append((name, finding.scalar))
+    return root, *_django_method_lookup(steps)
+
+
+def _django_method_lookup(steps: Sequence[tuple[str, bool]]) -> tuple[str, str]:
+    """(method, lookup) loading the ``(name, scalar)`` steps from a query."""
     single = all(scalar for _, scalar in steps)
     method = "select_related" if single else "prefetch_related"
-    return root, method, "__".join(step for step, _ in steps)
+    return method, "__".join(step for step, _ in steps)
+
+
+def django_loader_query(
+    root: str, path: Sequence[tuple[str, bool]], manager: str = "objects"
+) -> str:
+    """``Root.objects.select_related("a__b")`` loading each ``(label, scalar)`` step.
+
+    The Django fix of the static check (``pytest_queryguard.lint``), as the
+    plugin writes it: ``prefetch_related`` when a step is to-many.
+    ``manager``: the manager the query starts from.
+    """
+    steps = [(label.partition(".")[2], scalar) for label, scalar in path]
+    method, lookup = _django_method_lookup(steps)
+    return f'{root}.{manager}.{method}("{lookup}")'
 
 
 def _django_relationship_fix(finding: RelationshipFinding) -> list[str]:

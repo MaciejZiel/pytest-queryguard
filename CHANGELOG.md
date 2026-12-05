@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The static check reads Django code (experimental): `python -m pytest_queryguard.lint --django-settings mysite.settings PATHS` sets Django up, reads the relations of every installed model from `_meta`, and reports a loop over a queryset (`Book.objects.filter(...)`, a slice, a variable assigned from one) that reads a foreign key or one-to-one (`book.author.name`) or calls `all()`, `count()` or `exists()` of a related manager (`book.tags.all()`) without a matching `select_related()` or `prefetch_related()` lookup. Chains and nested loops over `author.books.all()` are followed; `__` lookups, `Prefetch()` and the querysets of custom managers count. The output formats, rule id and exit statuses are the SQLAlchemy check's, with the plugin's Django fix (`Book.objects.select_related("author")`). `--models` is no longer required when `--django-settings` is given.
+
 ## [1.2.0rc2] - 2026-12-05
 
 Second release candidate for 1.2.0. New since rc1: the experimental `sync-in-async` check for sync SQLAlchemy calls inside a running event loop, the `queryset-len` check under `manage.py test`, and a grouped-query fix for an aggregate run per item. Nothing changes for existing configurations. Install with `pip install --pre pytest-queryguard`.

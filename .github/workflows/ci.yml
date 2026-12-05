@@ -342,7 +342,7 @@ jobs:
       # omit leaves these modules out of the other jobs' reports
       - run: >-
           uv run --no-sync coverage report --rcfile=/dev/null --fail-under=90
-          --include="*/pytest_queryguard/django_backend.py,*/pytest_queryguard/backends.py,*/pytest_queryguard/app/django.py"
+          --include="*/pytest_queryguard/django_backend.py,*/pytest_queryguard/backends.py,*/pytest_queryguard/app/django.py,*/pytest_queryguard/lint_django.py"
 
   # The whole suite on MySQL and MariaDB: the LTS releases MySQL 8.4 and
   # MariaDB 11.8, with PyMySQL and aiomysql from the dev group (mysqlclient is
