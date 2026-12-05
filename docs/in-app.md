@@ -497,8 +497,12 @@ event loop's thread, and the loop serves no other request until the
 database answers. With `sync_in_async="on"`, each statement of a watched
 sync engine that runs while an asyncio event loop is running in its thread
 is marked, and the request gets one `sync-in-async` finding per application
-function, labelled with the function's name; it goes to the `report`
-targets, the panel and the page like any other finding. As in tests,
+function, labelled as in tests: the `async def` of the application nearest
+to the statements (the endpoint, middleware or dependency to change, with a
+sync helper that ran them in the `first at` line), else their first
+application function, else the request's endpoint (a lazy load while
+FastAPI serializes the response). It goes to the `report` targets, the
+panel and the page like any other finding. As in tests,
 `AsyncSession` and `AsyncEngine` (on an async driver) are not reported, nor
 is a plain `def` endpoint, which Starlette and FastAPI run in a worker
 thread, nor work handed to `asyncio.to_thread()` or `run_in_threadpool()`.

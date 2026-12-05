@@ -31,7 +31,7 @@ from ..listeners import (
     scope_of_connection,
     scope_of_session,
 )
-from ..sync_in_async import _blocking
+from ..sync_in_async import _check
 from . import _core
 
 _TIMING_ATTR = "_queryguard_app_timing"
@@ -120,7 +120,9 @@ def _on_before_cursor_execute(
         site = labels.site
         # The unit's own setting: concurrent units with other settings (two
         # middlewares, a track() block) each decide for their statements.
-        blocking = active.tracker.settings.sync_in_async == "on" and _blocking(conn)
+        loop_site = (
+            _check(conn) if active.tracker.settings.sync_in_async == "on" else None
+        )
         stmt = StatementEvent(
             statement,
             site if site is not None else find_callsite(sites),
@@ -132,10 +134,11 @@ def _on_before_cursor_execute(
             flush=find_flush() if write else None,
             scope=in_request(scope_of_connection(conn)),
             ignores=ignores,
-            blocking=blocking,
+            blocking=loop_site is not None,
+            loop_site=loop_site,
         )
         collector.add_statement(stmt)
-        if blocking:
+        if stmt.blocking:
             collector.add_blocking(stmt)
         if context is not None:
             setattr(context, _TIMING_ATTR, (stmt, collector, time.perf_counter()))

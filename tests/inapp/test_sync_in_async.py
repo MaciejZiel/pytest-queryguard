@@ -3,23 +3,59 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import literal_column, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import Session
 
 from pytest_queryguard import app as queryguard
-from pytest_queryguard import ignore
+from pytest_queryguard import callsite, ignore
 from pytest_queryguard.app import QueryGuardASGI, RequestReport, Settings
 
 from .conftest import CUSTOMERS, Customer
 
 KIND = "sync-in-async"
+HERE = "tests/inapp/test_sync_in_async.py"
+
+
+@pytest.fixture
+def app_code() -> Iterator[None]:
+    """No file is test code, as in a running application: under pytest the
+    plugin's test code (this tests folder) is never an async function of the
+    application that a finding names."""
+    old = callsite.swap_test_code(callsite.TestCode())
+    try:
+        yield
+    finally:
+        callsite.swap_test_code(old)
+
+
+def _line(marker: str) -> int:
+    with open(__file__) as f:
+        return next(n for n, line in enumerate(f, 1) if line.endswith(f"# {marker}\n"))
+
+
+def _count(engine: Engine) -> int:
+    with Session(engine) as s:
+        return len(s.scalars(select(Customer)).all())  # QG_COUNT
+
+
+class _OrderOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+
+
+class _CustomerOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    orders: list[_OrderOut]
 
 
 def _app(engine: Engine, async_engine: AsyncEngine | None = None) -> FastAPI:
@@ -39,6 +75,10 @@ def _app(engine: Engine, async_engine: AsyncEngine | None = None) -> FastAPI:
     async def ignored_endpoint() -> int:
         with ignore(KIND), Session(engine) as s:
             return len(s.scalars(select(Customer)).all())
+
+    @app.get("/helper")
+    async def helper_endpoint() -> int:
+        return _count(engine)  # QG_HELPER
 
     if async_engine is not None:
 
@@ -68,11 +108,61 @@ def test_sync_session_in_async_endpoint_is_reported(watched: Engine) -> None:
         "blocking_endpoint",
         1,
     )
-    assert finding.file == "tests/inapp/test_sync_in_async.py"
+    assert finding.file == HERE
     assert "inside a running event loop" in report.message
     # The panel's JSON shows it like any other kind.
     (shown,) = report.to_dict()["findings"]
     assert (shown["kind"], shown["label"]) == (KIND, "blocking_endpoint")
+
+
+def test_sync_helper_is_reported_under_the_async_endpoint(
+    watched: Engine, app_code: None
+) -> None:
+    """As in the pytest mode: the finding names the async def that a fix
+    changes, with the helper that ran the statement in its first at line."""
+    report = _get(_app(watched), "/helper", sync_in_async="on")
+    (finding,) = report.findings
+    assert (finding.kind, finding.label, finding.function, finding.file) == (
+        KIND,
+        "helper_endpoint",
+        "helper_endpoint",
+        HERE,
+    )
+    count, helper = _line("QG_COUNT"), _line("QG_HELPER")
+    assert f"first at {HERE}:{count} in _count" in report.message
+    assert f"called from {HERE}:{helper} in helper_endpoint" in report.message
+    assert f"in async function helper_endpoint ({HERE}:{helper})" in report.message
+
+
+def test_lazy_loads_while_serializing_name_the_endpoint(
+    watched: Engine, app_code: None
+) -> None:
+    """No line of the application runs the lazy loads of the response: the
+    request's endpoint names the finding."""
+    app = FastAPI()
+    session = Session(watched)
+
+    def loaded() -> list[Customer]:  # a sync dependency: in a worker thread
+        return list(session.scalars(select(Customer)).all())
+
+    @app.get("/serialized", response_model=list[_CustomerOut])  # QG_SERIALIZED
+    async def serialized(customers: list[Customer] = Depends(loaded)) -> object:  # noqa: B008
+        return customers  # FastAPI reads customer.orders after the endpoint returned
+
+    with session:
+        report = _get(app, "/serialized", sync_in_async="on")
+    # the SELECT of loaded() ran in a worker thread; the lazy loads are also
+    # an N+1 of Customer.orders
+    (finding,) = [f for f in report.findings if f.kind == KIND]
+    assert (finding.label, finding.function, finding.file, finding.count) == (
+        "serialized",
+        "serialized",
+        HERE,
+        CUSTOMERS,
+    )
+    assert "first at <unknown location>" in report.message
+    line = _line("QG_SERIALIZED")
+    assert f"in a request to serialized ({HERE}:{line})" in report.message
 
 
 def test_off_by_default(watched: Engine) -> None:
@@ -183,7 +273,7 @@ def test_concurrent_requests_keep_their_own_findings(
     assert reports["/clean"].findings == ()
 
 
-def test_track_block_in_async_code(watched: Engine) -> None:
+def test_track_block_in_async_code(watched: Engine, app_code: None) -> None:
     async def job() -> RequestReport:
         async with queryguard.track("job", report=[], sync_in_async="on") as report:
             with Session(watched) as s:
