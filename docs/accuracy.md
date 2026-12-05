@@ -834,6 +834,39 @@ job fails when the plugin broke something or when the project's tests did not
 run without the plugin either (a harness problem), and a last job puts one
 table of all projects on the run's page.
 
+### Results of 2026-12-06: current releases
+
+The projects were moved to their releases of December 2026 (SQLModel 0.0.50,
+the template 0.12.0, MLflow 3.18.0, SQLAdmin 0.33.0, Advanced Alchemy 1.12.0;
+FastAPI Users SQLAlchemy has had no release since 7.0.0) and run with
+1.2.0rc3 (`main` at ce0c77f), runs
+[47578502461](https://github.com/MaciejZiel/pytest-queryguard/actions/runs/47578502461),
+[47579632103](https://github.com/MaciejZiel/pytest-queryguard/actions/runs/47579632103)
+and
+[47580482825](https://github.com/MaciejZiel/pytest-queryguard/actions/runs/47580482825).
+MLflow's store tests are now a directory of 18 files instead of one file.
+
+| project | tag (commit) | Python, SQLAlchemy | tests without the plugin (pass/fail/skip) | changed by the plugin | internal warnings/errors | findings | wall time without / with |
+|---|---|---|---|---|---|---|---|
+| SQLModel | 0.0.50 (273cb2e) | 3.12, 2.1.10 | 330/1/0 | 0 | 0/0 | 0 | 5.8 s / 5.0 s |
+| full-stack FastAPI template | 0.12.0 (84c5a9e) | 3.14, 2.0.51, PostgreSQL 17 | 60/0/0 | 0 | 0/0 | 0 | 6.2 s / 6.3 s |
+| MLflow tracking store | v3.18.0 (ba41106) | 3.11, 2.0.58 | 3602/0/46 | 0 | 0/0 | 912 | 368.9 s / 394.1 s |
+| SQLAdmin | 0.33.0 (3c2f73b) | 3.12, 2.0.59 | 905/0/4 | 0 | 0/0 | 27 | 48.5 s / 47.4 s |
+| Advanced Alchemy (unit tests) | v1.12.0 (d00c03a) | 3.12, 2.0.51 | 1748/0/15 | 0 | 0/0 | 0 | 22.0 s / 21.2 s |
+| FastAPI Users SQLAlchemy | v7.0.0 (6397ace) | 3.12, 2.0.59 | 6/0/0 | 0 | 0/0 | 0 | 1.4 s / 1.3 s |
+
+The plugin changed no test's outcome and raised no internal warning or error.
+The one SQLModel test that failed without the plugin passed with it: a flaky
+test, not counted as a change. MLflow's 912 findings are 664
+`unused-columns` (experimental, on in this workflow), 135
+`repeated-statement`, 110 `relationship-load` and 3 `unused-eager-load`;
+SQLAdmin's 27 are 20 `unused-eager-load`, 5 `unused-columns`, 1
+`relationship-load` and 1 `repeated-statement`, the last two from deleting
+several selected rows one by one (`sqladmin/_queries.py`, `models.py`). These
+findings have not yet been read one by one as those of 2026-11-07 below were;
+until they are, this run counts for crashes, changed outcomes and overhead
+only, not for false positives.
+
 ### Results of 2026-11-07
 
 Plugin `main` at 4e1a888 (0.8.0 plus the unreleased changes), runs
