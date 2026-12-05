@@ -357,3 +357,60 @@ def test_strict_units_of_a_session_that_turns_out_shared() -> None:
         (1, 6): {"c"},
         (2, None): {"d"},
     }
+
+
+def test_a_framework_imported_in_the_test_body(project: pytest.Pytester) -> None:
+    # a new process, where nothing imported Starlette before the first test:
+    # the import in its body is patched as it runs, so that test is covered
+    project.makepyfile(
+        test_a="""
+ORDERS = (10, 11, 20, 21, 30, 31)
+
+
+def test_first():
+    from fastapi.testclient import TestClient
+    from app_module import make_app
+
+    client = TestClient(make_app())
+    for order_id in ORDERS:
+        assert client.get(f"/sync/{order_id}").status_code == 200
+
+
+def test_second():
+    from fastapi.testclient import TestClient
+    from app_module import make_app
+
+    client = TestClient(make_app())
+    for order_id in ORDERS:
+        assert client.get(f"/sync/{order_id}").status_code == 200
+"""
+    )
+    result = project.runpytest_subprocess("-p", "no:randomly", "-p", "no:cacheprovider")
+    result.assert_outcomes(passed=2)
+
+
+def test_a_wsgi_file_wrapper_is_returned_as_is() -> None:
+    # Flask's send_file returns the server's file wrapper: a server that
+    # checks for it (sendfile) or for len() still sees it while measuring
+    pytest.importorskip("flask")
+    from flask import Flask, send_file
+    from werkzeug.test import EnvironBuilder
+    from werkzeug.wsgi import FileWrapper
+
+    from pytest_queryguard import record_queries, routes
+
+    app = Flask(__name__)
+
+    @app.get("/file")
+    def file():  # type: ignore[no-untyped-def]
+        return send_file(__file__)
+
+    routes.install_requests()
+    environ = EnvironBuilder(path="/file").get_environ()
+    environ["wsgi.file_wrapper"] = FileWrapper
+    with record_queries():
+        result = app(environ, lambda status, headers, exc_info=None: None)
+    try:
+        assert isinstance(result, FileWrapper)
+    finally:
+        result.close()

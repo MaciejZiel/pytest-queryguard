@@ -30,9 +30,12 @@ the response streams, a loop in a background task of the request.
 
 The request begins at the call of the application (`Starlette.__call__`,
 `Litestar.__call__`, `Flask.__call__`) and follows its context into the
-threads and tasks that run it: the portal thread of `TestClient`, the thread
-pool of a plain `def` endpoint or a sync dependency, the task of a
-`BaseHTTPMiddleware`, concurrent requests sent with `asyncio.gather`. A WSGI
+tasks and the threads that run in a copy of it: the portal thread of
+`TestClient`, the thread pool of a plain `def` endpoint or a sync dependency
+(`run_in_threadpool`, `asyncio.to_thread`), the task of a
+`BaseHTTPMiddleware`, concurrent requests sent with `asyncio.gather`. A
+plain `threading.Thread` or `loop.run_in_executor()` does not copy the
+context: what it runs counts with the rest of the test, as before. A WSGI
 response body read after the call returned (a streamed Flask response) is
 read in its request. An application mounted inside another one, and a request
 the application sends to itself, are part of the outer request. The lifespan

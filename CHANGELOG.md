@@ -28,8 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   strict mode no longer raises at the second request, and with
   `queryguard_scope = session` each `Session` of a request still counts on
   its own. The request begins at the call of the application and follows its
-  context; the lifespan and websockets are not requests, and a mounted
-  application is part of the outer request. See
+  context into its tasks and the threads that copy it (`run_in_threadpool`,
+  `asyncio.to_thread`, the `TestClient` portal), not into a plain
+  `threading.Thread` or `loop.run_in_executor()`; the lifespan and websockets
+  are not requests, and a mounted application is part of the outer request.
+  The frameworks are patched also when the test body imports them first. See
   [Requests of a test client](docs/several-sessions.md#requests-of-a-test-client);
   the FastAPI and test-transaction recipes are updated.
 

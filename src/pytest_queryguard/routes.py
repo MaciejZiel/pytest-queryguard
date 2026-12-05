@@ -31,13 +31,16 @@ from __future__ import annotations
 
 import contextvars
 import functools
+import importlib.abc
+import importlib.machinery
 import re
 import sys
 import threading
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 from . import collector as collectors
@@ -478,16 +481,18 @@ def _wsgi(original: Callable[..., Any]) -> Callable[..., Any]:
         if collectors.current_request() is not None:
             # a mounted application: the request is the outer one's
             return original(self, environ, start_response)
+        body = None
         try:
             unit = _start(
                 environ.get("REQUEST_METHOD"), environ.get("PATH_INFO") or "/"
             )
-            if unit is None and not collectors.measuring():
-                return original(self, environ, start_response)
-            body = _Body(collectors.Request(), unit)
-            tokens = body.enter()
+            if unit is not None or collectors.measuring():
+                body = _Body(collectors.Request(), unit)
+                tokens = body.enter()
         except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
             record_error(exc, "route budgets (start of a request)")
+            body = None
+        if body is None:
             return original(self, environ, start_response)
         try:
             result = original(self, environ, start_response)
@@ -497,10 +502,26 @@ def _wsgi(original: Callable[..., Any]) -> Callable[..., Any]:
                 unit.finish()
             raise
         body.leave(tokens)
+        if _done(result, environ):
+            # nothing runs after the call: the server keeps len() and its
+            # file wrapper (Content-Length, sendfile)
+            if unit is not None:
+                unit.finish()
+            return result
         body.result = result
         return body
 
     return __call__
+
+
+def _done(result: object, environ: Any) -> bool:
+    """Whether a WSGI result runs no code of the application when read or
+    closed: a list or tuple, or the server's ``wsgi.file_wrapper`` (Flask's
+    ``send_file``)."""
+    if isinstance(result, (list, tuple)):
+        return True
+    wrapper = environ.get("wsgi.file_wrapper")
+    return isinstance(wrapper, type) and isinstance(result, wrapper)
 
 
 class _Body:
@@ -676,5 +697,61 @@ _FRAMEWORKS = (*_APPLICATIONS, ("django.core.handlers.base", _patch_django))
 
 
 def install_requests() -> None:
-    """Patch the applications imported so far, so each request is a unit."""
+    """Patch the applications imported so far, so each request is a unit,
+    and the others when they are imported (``_AfterImport``)."""
     install(_APPLICATIONS)
+    if _watcher not in sys.meta_path:
+        sys.meta_path.insert(0, _watcher)
+
+
+class _AfterImport(importlib.abc.MetaPathFinder):
+    """Patches an application module right after its import runs, also when
+    that import is in a test's body, after the measurement started.
+
+    Leaves finding the module to the other finders, and stays in place: a
+    pytester session that drops the module from ``sys.modules`` imports it
+    again.
+    """
+
+    def find_spec(
+        self,
+        fullname: str,
+        path: Sequence[str] | None,
+        target: ModuleType | None = None,
+    ) -> importlib.machinery.ModuleSpec | None:
+        if fullname not in _BY_NAME:
+            return None
+        for finder in sys.meta_path:
+            find = getattr(finder, "find_spec", None)
+            if finder is self or find is None:
+                continue
+            spec = find(fullname, path, target)
+            if spec is not None:
+                if spec.loader is not None:
+                    spec.loader = _Loader(spec.loader, fullname)
+                return spec  # type: ignore[no-any-return]
+        return None
+
+
+class _Loader(importlib.abc.Loader):
+    def __init__(self, loader: Any, name: str) -> None:
+        self._loader = loader
+        self._name = name
+
+    def create_module(self, spec: importlib.machinery.ModuleSpec) -> Any:
+        return self._loader.create_module(spec)
+
+    def exec_module(self, module: ModuleType) -> None:
+        # the module keeps its own loader, as if this one was never there
+        module.__loader__ = self._loader
+        if module.__spec__ is not None:
+            module.__spec__.loader = self._loader
+        self._loader.exec_module(module)
+        install(((self._name, _BY_NAME[self._name]),))
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._loader, name)
+
+
+_BY_NAME = dict(_APPLICATIONS)
+_watcher = _AfterImport()
