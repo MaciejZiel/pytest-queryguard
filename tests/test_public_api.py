@@ -880,6 +880,7 @@ EXPECTED_TOOL_ARGUMENTS = {
     "lint": [
         "paths nargs='+'",
         "--models",
+        "--django-settings",
         "--format default='text' choices=('text', 'json', 'sarif', 'github')",
         "--output",
     ],

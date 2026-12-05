@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The static check reads Django code (experimental): `python -m pytest_queryguard.lint --django-settings mysite.settings PATHS` sets Django up, reads the relations of every installed model from `_meta`, and reports a loop over a queryset (`Book.objects.filter(...)`, a slice, a variable assigned from one) that reads a foreign key or one-to-one (`book.author.name`) or calls `all()`, `count()` or `exists()` of a related manager (`book.tags.all()`) without a matching `select_related()` or `prefetch_related()` lookup. Chains and nested loops over `author.books.all()` are followed; `__` lookups, `Prefetch()` and the querysets of custom managers count. The output formats, rule id and exit statuses are the SQLAlchemy check's, with the plugin's Django fix (`Book.objects.select_related("author")`). `--models` is no longer required when `--django-settings` is given.
+
 ## [1.2.0rc3] - 2026-12-05
 
 Third release candidate for 1.2.0, with fixes from running rc2 on the test suites of sqladmin, starlette-admin and mealie. Each request a test sends through a Starlette, FastAPI, Litestar or Flask test client now counts on its own, so requests from separate lines or a loop are no longer reported as the application's N+1 when the app runs in another thread or task (`TestClient`, `def` endpoints, `BaseHTTPMiddleware`). The experimental `sync-in-async` check skips the lifespan and direct calls from async tests, and names and locates the async function that blocks. Install with `pip install --pre pytest-queryguard`.
