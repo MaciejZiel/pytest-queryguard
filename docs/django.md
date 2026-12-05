@@ -501,7 +501,7 @@ SQLAlchemy in the same project they work for its code as usual.
 | Fix patches (`--queryguard-write-patch`, `--queryguard-show-patch`) | A patch adds a loader option at the line of the parents' query. In Django that query is often a class attribute (`queryset = Book.objects.all()` of a generic view), a manager method or a chain built over several lines, so a patch would be wrong as often as right. Each message names the code to add (`select_related("author")`). |
 
 The static check (`python -m pytest_queryguard.lint`, experimental) reads
-Django code too since 1.2.0, with `--django-settings`: a loop over a queryset
+Django code too since 1.3.0, with `--django-settings`: a loop over a queryset
 that reads a relation without its `select_related()` or `prefetch_related()`
 lookup. It follows one function at a time; see
 [Static check](static-check.md#django).

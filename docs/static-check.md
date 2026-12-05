@@ -53,7 +53,7 @@ a project that has SQLAlchemy and Django models.
   calls `configure_mappers()`. Run it from the directory where
   `import app.models` works (the working directory is on `sys.path`).
   Nothing else is imported: PATHS are only parsed.
-- `--django-settings` (since 1.2.0): your Django settings module, such as
+- `--django-settings` (since 1.3.0): your Django settings module, such as
   `mysite.settings`, for [Django](#django). The check sets
   `DJANGO_SETTINGS_MODULE` to it and calls `django.setup()`, as `manage.py`
   does, so the settings and the models of every installed app are
@@ -177,7 +177,7 @@ N+1", not a measured one. The pytest plugin measures.
 
 ## Django
 
-Since 1.2.0, `--django-settings mysite.settings` checks Django code the same
+Since 1.3.0, `--django-settings mysite.settings` checks Django code the same
 way, with the same output, rule, exit status and `# queryguard: ignore`:
 
 ```python
