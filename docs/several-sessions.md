@@ -12,7 +12,41 @@ def test_five_requests(client, org):
 ```
 
 Every request opens its own `Session`, runs the same lookups, and closes it.
-The statement runs five times in the test and once in each request.
+The statement runs five times in the test and once in each request. For the
+requests of a test client the default scope sees that already (see below);
+for other units of work, read on.
+
+## Requests of a test client
+
+Each request that a test sends to a Starlette, FastAPI, Litestar or Flask
+application is a unit of its own: through `TestClient`, `httpx.AsyncClient`
+with `ASGITransport`, Flask's `test_client()` or Litestar's test clients.
+The repetition across the requests of a test, sent from separate lines or
+from a loop of the test, is not an N+1 of the application and is not
+reported, whether every request opens its own `Session` or all of them share
+the test's. An N+1 inside one
+request is reported as before: a loop of the endpoint, a loop that runs while
+the response streams, a loop in a background task of the request.
+
+The request begins at the call of the application (`Starlette.__call__`,
+`Litestar.__call__`, `Flask.__call__`) and follows its context into the
+tasks and the threads that run in a copy of it: the portal thread of
+`TestClient`, the thread pool of a plain `def` endpoint or a sync dependency
+(`run_in_threadpool`, `asyncio.to_thread`), the task of a
+`BaseHTTPMiddleware`, concurrent requests sent with `asyncio.gather`. A
+plain `threading.Thread` or `loop.run_in_executor()` does not copy the
+context: what it runs counts with the rest of the test, as before. A WSGI
+response body read after the call returned (a streamed Flask response) is
+read in its request. An application mounted inside another one, and a request
+the application sends to itself, are part of the outer request. The lifespan
+and websockets are not requests. With `queryguard_scope = session` each
+`Session` of a request still counts on its own. With Django, each request of
+the test client is a unit of its own too ([Django](django.md#what-is-checked)).
+
+Up to 1.2.0rc2 the requests were told apart only by the test's frames on
+their stack, which only `httpx.AsyncClient` into an `async def` endpoint
+without a `BaseHTTPMiddleware` has; the requests that ran in another thread
+or task were added up as one loop of the application.
 
 ## Sessions begun on separate lines
 
@@ -38,10 +72,7 @@ whatever lines each began from: a loop whose passes call two store methods in
 turn is not split in two. A loop of three passes and three separate calls is
 a run of three, not of six.
 
-Requests that the application handles in another thread (Starlette's
-`TestClient` runs it in a portal thread) have no frame of the test on their
-stack: they begin from the same handler lines and are counted together as
-before. Sessions begun before the test (a fixture's) and those begun from
+Sessions begun before the test (a fixture's) and those begun from
 lines first seen after 100,000 different ones in one test are counted
 together too. A pass of a loop whose `Session` begins from lines no other
 pass began from (a branch or a handler taken in one pass only) counts on its
@@ -57,7 +88,10 @@ one is fixed.
 
 A test whose requests all use one `Session` (an application context pushed
 once for the suite, a scoped session that the requests share) has one scope,
-and the `Session`s cannot tell the requests apart:
+and the `Session`s cannot tell the requests apart. The requests of a test
+client of a framework above are units of their own (see
+[Requests of a test client](#requests-of-a-test-client)); for those of other
+frameworks:
 
 ```python
 def test_update_then_read(client):
@@ -74,7 +108,7 @@ sent in a loop of the test have one call path, as an N+1 in the application
 has, and add up; a statement or load that each request runs once is then
 the test code's repetition (see
 [Loops of the test](how-detection-works.md#loops-of-the-test)). Requests
-handled in another thread add up, as above.
+handled in another thread add up.
 
 ## The option
 
@@ -85,7 +119,7 @@ queryguard_scope = "session"
 
 | Value | What is counted together |
 |---|---|
-| `test` (default) | Everything the test runs, except `Session`s begun from lines of their own (see above); with Django, each request of the test client still counts on its own ([Django](django.md#what-is-checked)). |
+| `test` (default) | Everything the test runs, except `Session`s begun from lines of their own and the requests of a test client, each on its own (see above). |
 | `session` | The statements, lazy loads, column loads and writes of one scope. A finding needs one scope to reach the threshold. |
 
 It applies to four kinds: `repeated-statement` (also the small-repeat rule),
@@ -139,13 +173,12 @@ recorded block; like the thresholds it does not read the ini option.
 
 ## Limits
 
-- One `Session` is one scope. If a test passes the same `Session` to every
-  request (a dependency override that returns the fixture's session), the
-  requests are one scope and the repeats of requests sent in a loop add up
-  again. Give each request its own `Session` in the override, or keep `test`. To keep the test's
-  rolled-back transaction, bind each request's `Session` to the test's
-  connection with `join_transaction_mode="create_savepoint"`; see
-  [A session per request in a test transaction](recipes-test-transaction.md).
+- One `Session` is one scope, outside requests. Inside a request of a test
+  client, each `Session` is a scope of that request, so a `Session` that every
+  request shares (a dependency override that returns the fixture's session)
+  is still counted per request; see
+  [A session per request in a test transaction](recipes-test-transaction.md)
+  for why a `Session` per request is closer to production anyway.
 - Two `Session`s that use one shared `Connection` at the same time are not told
   apart; the later transaction's `Session` wins until the next one starts.
 - A loop that opens a new `Session` per round (`for x in xs: with Session()

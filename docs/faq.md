@@ -87,12 +87,16 @@ as stale ignores, so they do not outlive the code.
 
 ## My integration test makes several requests and fails with repeated-statement
 
-By default the repeat rules count everything one test runs. A test that calls
-an API five times, with a test client for example, runs the same lookups
-(authentication, the organisation, a webhook) once per request, each in its own
-SQLAlchemy `Session`. Nothing loops, but the count is five. The failure says so
-when it can: `ran 9 times across 8 different Sessions or connection checkouts`,
-with a note naming the option. Set it to count each `Session` on its own:
+Each request of a test client (Starlette, FastAPI, Litestar, Flask, Django)
+is counted on its own, so a test that sends five requests is no loop. Up to
+1.2.0rc2 only the requests of Django's test client always were.
+
+For other units of work the repeat rules count everything one test runs. A
+test that calls a service five times, or sends requests to an application of
+another framework, runs the same lookups (authentication, the organisation, a
+webhook) once per call, each in its own SQLAlchemy `Session`. Nothing loops,
+but the count is five. The failure says so when it can: `ran 9 times across
+8 different Sessions or connection checkouts`, with a note naming the option. Set it to count each `Session` on its own:
 
 ```toml
 [tool.pytest.ini_options]

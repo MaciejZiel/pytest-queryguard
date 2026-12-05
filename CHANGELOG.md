@@ -11,6 +11,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The static check reads Django code (experimental): `python -m pytest_queryguard.lint --django-settings mysite.settings PATHS` sets Django up, reads the relations of every installed model from `_meta`, and reports a loop over a queryset (`Book.objects.filter(...)`, a slice, a variable assigned from one) that reads a foreign key or one-to-one (`book.author.name`) or calls `all()`, `count()` or `exists()` of a related manager (`book.tags.all()`) without a matching `select_related()` or `prefetch_related()` lookup. Chains and nested loops over `author.books.all()` are followed; `__` lookups, `Prefetch()` and the querysets of custom managers count. The output formats, rule id and exit statuses are the SQLAlchemy check's, with the plugin's Django fix (`Book.objects.select_related("author")`). `--models` is no longer required when `--django-settings` is given.
 
+## [1.2.0rc3] - 2026-12-05
+
+Third release candidate for 1.2.0, with fixes from running rc2 on the test suites of sqladmin, starlette-admin and mealie. Each request a test sends through a Starlette, FastAPI, Litestar or Flask test client now counts on its own, so requests from separate lines or a loop are no longer reported as the application's N+1 when the app runs in another thread or task (`TestClient`, `def` endpoints, `BaseHTTPMiddleware`). The experimental `sync-in-async` check skips the lifespan and direct calls from async tests, and names and locates the async function that blocks. Install with `pip install --pre pytest-queryguard`.
+
+### Changed
+
+- `sync-in-async` (experimental) names the `async def` of the application nearest to the blocking statement, the code a fix changes, instead of the function that ran the statement: a sync helper `get_one()` called from an `async def` endpoint is reported under the endpoint, with the helper in the `first at` line and an `in async function ...` line. A lazy load while FastAPI serializes the response of an `async def` endpoint, which ran no line of the application, is reported under the request's endpoint (`in a request to ...`) instead of as `<unknown>` with no file, so such findings of different endpoints no longer share one identity in a baseline. Labels and baseline entries of statements run by a sync helper change accordingly.
+
+### Fixed
+
+- `sync-in-async` no longer reports the statements of an ASGI `lifespan`: a sync `create_all()` or seed in a `lifespan` function or in `@app.on_event("startup")` (FastAPI's tutorial pattern) was reported in every test that entered `with TestClient(app)`, though the application serves no request during its startup.
+- `sync-in-async` no longer reports an async test that calls a sync function of the application directly (no `async def` of the application and no ASGI request in between): only the test's own loop waits. An `async def` of the application or a request (`http`, `websocket`) in between is still reported.
+- `sync-in-async` showed the callers of the first run of a line: a helper first run by a sync dependency in a worker thread, then by an `async def` endpoint, was reported as called from the dependency. A blocking statement now has the callers of its own run.
+- Each request a test sends to a Starlette, FastAPI, Litestar or Flask
+  application is a unit of its own for the count rules (SQLAlchemy), whatever
+  thread or task runs it, as each request of Django's test client already
+  was. The requests of a test were added up as one loop of the application
+  when they ran in another thread or task than the test: Starlette's
+  `TestClient` (its portal thread), `httpx.AsyncClient` into a plain `def`
+  endpoint (the thread pool), any application with a `BaseHTTPMiddleware` (a
+  task of its own); and a loop of the test over the requests of Flask's
+  `test_client()`. A test that sent one request per row, from separate lines
+  or a loop, then failed with a relationship-load or repeated-statement
+  finding "across N different Sessions" (seen on sqladmin's sync suite, 21
+  requests, and on mealie's login lockout test, 6). Only `httpx.AsyncClient`
+  into an `async def` endpoint without such a middleware told them apart.
+  Now the repetition across requests is not reported, also when all requests
+  share the test's `Session`; an N+1 inside one request (in the endpoint,
+  while the response streams, in a background task) is reported as before,
+  strict mode no longer raises at the second request, and with
+  `queryguard_scope = session` each `Session` of a request still counts on
+  its own. The request begins at the call of the application and follows its
+  context into its tasks and the threads that copy it (`run_in_threadpool`,
+  `asyncio.to_thread`, the `TestClient` portal), not into a plain
+  `threading.Thread` or `loop.run_in_executor()`; the lifespan and websockets
+  are not requests, and a mounted application is part of the outer request.
+  The frameworks are patched also when the test body imports them first. See
+  [Requests of a test client](docs/several-sessions.md#requests-of-a-test-client);
+  the FastAPI and test-transaction recipes are updated.
+
 ## [1.2.0rc2] - 2026-12-05
 
 Second release candidate for 1.2.0. New since rc1: the experimental `sync-in-async` check for sync SQLAlchemy calls inside a running event loop, the `queryset-len` check under `manage.py test`, and a grouped-query fix for an aggregate run per item. Nothing changes for existing configurations. Install with `pip install --pre pytest-queryguard`.
@@ -3540,7 +3580,8 @@ First release.
 - An internal error disables the plugin with a single warning instead of
   failing the test suite.
 
-[Unreleased]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.0rc2...HEAD
+[Unreleased]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.0rc3...HEAD
+[1.2.0rc3]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.0rc2...v1.2.0rc3
 [1.2.0rc2]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.0rc1...v1.2.0rc2
 [1.2.0rc1]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.1.0...v1.2.0rc1
 [1.1.0]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.1.0rc1...v1.1.0

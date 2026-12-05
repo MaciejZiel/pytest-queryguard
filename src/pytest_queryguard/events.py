@@ -34,6 +34,27 @@ class CallSite:
 
 
 @dataclass(slots=True, frozen=True)
+class LoopSite:
+    """Where a statement that blocked a running event loop ran (sync_in_async.py).
+
+    ``site`` is the first application frame, with the callers of this run
+    (a ``CallSite`` shared by the runs of one line has the callers of its
+    first run, which may be another path: a worker thread's). ``function``
+    is what a fix changes: the application's ``async def`` (or async
+    generator) nearest to the statement on the stack, at its running line.
+    With none on the stack and no ``site`` either (no line of the
+    application ran the statement, such as a lazy load while the framework
+    serialized the response of an endpoint that returned), the endpoint of
+    the ASGI request (``endpoint`` True), else the nearest async function of
+    a library. Else None: the finding names ``site``.
+    """
+
+    site: CallSite | None
+    function: CallSite | None
+    endpoint: bool = False
+
+
+@dataclass(slots=True, frozen=True)
 class CartesianLoadEvent:
     """One SELECT that joins two or more collections side by side.
 
@@ -93,6 +114,9 @@ class StatementEvent:
     # outside SQLAlchemy's async bridge: a sync Session in async code, which
     # blocks the loop (sync_in_async.py). Only set while that check is on.
     blocking: bool = False
+    # Where a blocking statement ran, found when it ran; None when unknown
+    # (a caller that only sets ``blocking``).
+    loop_site: LoopSite | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True, slots=True)

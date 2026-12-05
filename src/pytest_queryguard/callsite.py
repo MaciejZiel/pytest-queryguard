@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import inspect
 import itertools
 import os
@@ -11,7 +12,7 @@ from pathlib import Path
 from types import CodeType, FrameType
 from typing import Any, NamedTuple
 
-from .events import CallSite
+from .events import CallSite, LoopSite
 
 
 def _package_dir(name: str) -> str | None:
@@ -1213,6 +1214,147 @@ def find_callsite(sites: Sites | None = None) -> CallSite | None:
         if site is not None:
             return site
     return _site(skipped[0], sites) if skipped else None
+
+
+# The ASGI scope types of a server's application call: a request, or the
+# startup and shutdown of the application (see find_loop_site).
+_REQUESTS = frozenset({"http", "websocket"})
+_LIFESPAN = "lifespan"
+_ASYNC_CODE = (
+    inspect.CO_COROUTINE | inspect.CO_ASYNC_GENERATOR | inspect.CO_ITERABLE_COROUTINE
+)
+
+
+def find_loop_site() -> LoopSite | None:
+    """Where a statement that runs on the thread of a running event loop
+    came from, or None when it blocks nothing that the loop serves.
+
+    One walk from the caller outwards, through the parent greenlets (a sync
+    engine inside ``AsyncSession.run_sync()``), up to the hook call that ran
+    the test, it looks for an ASGI application call (a coroutine with a
+    ``scope`` dict of type ``http``, ``websocket`` or ``lifespan``) and, up
+    to that call, for the nearest ``async def`` of the application that is
+    not test code. None for a statement of a lifespan (the application's
+    startup or shutdown: it serves no request yet) and for one that runs in
+    neither a request nor an ``async def`` of the application: an async test
+    that calls a sync function of the application blocks only its own loop.
+    See LoopSite for what is found. Unlike ``find_callsite`` nothing is
+    cached: the callers are this run's.
+    """
+    kinds = _kinds
+    depth = _stack_depth
+    first: FrameType | None = None  # the first application frame
+    callers: list[CallSite] = []  # the application frames after it
+    coroutine: FrameType | None = None  # the application's, nearest
+    library: FrameType | None = None  # a library's async function, nearest
+    scope: dict[str, Any] | None = None  # of the ASGI request
+    deciding = True  # before the frame of the ASGI application call
+    frame: FrameType | None = sys._getframe(1)
+    parents: Iterator[FrameType] | None = None
+    while True:
+        if frame is None:
+            if parents is None:
+                parents = _parent_greenlet_frames()
+            frame = next(parents, None)
+            if frame is None:
+                break
+        code = frame.f_code
+        try:
+            kind = kinds[code.co_filename]
+        except KeyError:
+            kind = _kind(code.co_filename)
+        kind &= ~_SPECIAL
+        if kind == _HOOK:
+            break
+        if kind == _APP and not _is_session_method(frame):
+            outer = _outer(frame) if code.co_name in _INLINED else frame
+            if first is None:
+                first = outer
+            elif len(callers) < depth:
+                callers.append(_frame_site(outer))
+            if (
+                deciding
+                and coroutine is None
+                and code.co_flags & _ASYNC_CODE
+                and not _in_test_code(code.co_filename, frame)
+            ):
+                coroutine = outer
+        if deciding and kind != _INTERNAL and code.co_flags & _ASYNC_CODE:
+            found = _asgi_scope(frame)
+            if found is not None:
+                if found["type"] == _LIFESPAN:
+                    return None
+                scope = found
+                deciding = False
+            elif library is None and kind == _LIBRARY:
+                library = frame
+        if not deciding and len(callers) >= depth:
+            break
+        frame = frame.f_back
+    if scope is None and coroutine is None:
+        return None
+    site = None if first is None else _frame_site(first, tuple(callers))
+    if coroutine is not None:
+        return LoopSite(site, _frame_site(coroutine))
+    if site is not None:
+        # a sync function of the application in the request (called by a
+        # library, before routing or after the endpoint returned): the
+        # endpoint and the library's function may have run none of it
+        return LoopSite(site, None)
+    endpoint = _endpoint_site(scope)
+    if endpoint is not None:
+        return LoopSite(site, endpoint, endpoint=True)
+    return LoopSite(site, None if library is None else _frame_site(library))
+
+
+def _frame_site(frame: FrameType, callers: tuple[CallSite, ...] = ()) -> CallSite:
+    code = frame.f_code
+    return CallSite(
+        filename=code.co_filename,
+        lineno=frame.f_lineno,
+        function=code.co_name,
+        callers=callers,
+    )
+
+
+def _asgi_scope(frame: FrameType) -> dict[str, Any] | None:
+    """The ASGI scope of the application call ``frame`` runs (``async def
+    __call__(self, scope, receive, send)``), else None."""
+    code = frame.f_code
+    if not (
+        "scope" in code.co_varnames
+        or "scope" in code.co_cellvars
+        or "scope" in code.co_freevars
+    ):
+        return None
+    try:
+        scope = frame.f_locals.get("scope")
+    except Exception:  # noqa: BLE001  # a plugin bug must never break the user suite
+        return None
+    if not isinstance(scope, dict):
+        return None
+    kind = scope.get("type")
+    return scope if kind == _LIFESPAN or kind in _REQUESTS else None
+
+
+def _endpoint_site(scope: dict[str, Any] | None) -> CallSite | None:
+    """The endpoint that the router of a Starlette application (FastAPI's
+    too) put in the request's scope, as a call site at its first line."""
+    endpoint = None if scope is None else scope.get("endpoint")
+    if endpoint is None:
+        return None
+    try:
+        while isinstance(endpoint, functools.partial):
+            endpoint = endpoint.func
+        endpoint = inspect.unwrap(endpoint)
+        code = getattr(getattr(endpoint, "__func__", endpoint), "__code__", None)
+    except Exception:  # noqa: BLE001  # a plugin bug must never break the user suite
+        return None
+    if not isinstance(code, CodeType):
+        return None
+    return CallSite(
+        filename=code.co_filename, lineno=code.co_firstlineno, function=code.co_name
+    )
 
 
 def trim_to_user_code(exc: BaseException) -> None:

@@ -9,22 +9,22 @@ the test's own `Session`:
 app.dependency_overrides[get_session] = lambda: session
 ```
 
-Then every request of the test shares one `Session`. For pytest-queryguard
-the test is one unit of work: a test that calls an endpoint five times runs
-the endpoint's lookups five times in one `Session`, and they are reported as
-a loop. `queryguard_scope = session` (see
-[Tests with several sessions or requests](several-sessions.md)) does not help,
-because there is only one `Session` to count. The same override in a suite
-with many such tests gives a repeated-statement finding for almost every
-lookup an endpoint makes.
+Then every request of the test shares one `Session`. pytest-queryguard still
+counts each request of the test client on its own (see
+[Requests of a test client](several-sessions.md#requests-of-a-test-client)),
+so a test that calls an endpoint five times is no loop. Up to 1.2.0rc2 it
+was: the five requests ran the endpoint's lookups five times in one
+`Session`, and `queryguard_scope = session` did not help, because there was
+only one `Session` to count.
 
-The fix is in the fixture, not in the application: give each request its own
-`Session`, bound to the test's connection, with
+The shared `Session` still differs from production, where each request has a
+session of its own: its identity map carries the objects of one request into
+the next, which can hide lazy loads and stale reads that the real application
+has. The fix is in the fixture, not in the application: give each request its
+own `Session`, bound to the test's connection, with
 `join_transaction_mode="create_savepoint"`. Each request's session then works
 inside the outer transaction (its `commit()` releases a savepoint, the outer
 transaction stays open), and the test still rolls everything back at the end.
-With `queryguard_scope = session`, each request is counted on its own, so only
-a real loop inside one request is reported.
 
 The project below was run for this page with SQLAlchemy 2.0.13 and 2.1.1,
 FastAPI 0.141 and httpx 0.28; a test builds it from the files of this page and
@@ -39,15 +39,13 @@ pip install pytest-queryguard fastapi httpx
 
 ## The application
 
-`pytest.ini` counts each `Session` on its own. The `filterwarnings` line
-hides the warning of Starlette 1.2 and later about its test client finding
+In `pytest.ini`, the `filterwarnings` line hides the warning of Starlette 1.2 and later about its test client finding
 `httpx` without `httpx2`; the [FastAPI recipe](recipes-fastapi.md) explains it
 and its alternative, installing `httpx2`:
 
 ```ini
 [pytest]
 pythonpath = .
-queryguard_scope = session
 filterwarnings =
     ignore:Using `httpx` with `starlette.testclient` is deprecated:UserWarning
 ```
@@ -218,27 +216,9 @@ def test_five_orders(shared_client):
         assert shared_client.get(f"/orders/{order_id}").status_code == 200
 ```
 
-It fails, although the endpoint has no loop: all five requests ran in one
-`Session`, so its two statements are counted five times each:
-
-```
-queryguard: N+1 detected
-
-  Order.customer was lazy-loaded 5 times in one Session
-  first at app/main.py:25 in order_detail
-  parents loaded at app/main.py:24 in order_detail
-  kind: relationship-load  label: Order.customer
-  docs: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#relationship-load
-  sql: SELECT customer.id, customer.name FROM customer WHERE customer.id = ?
-  fix: load it with the parent query, e.g.
-       select(Order).options(joinedload(Order.customer))
-
-  the same statement ran 5 times in one Session or connection checkout
-  first at app/main.py:24 in order_detail
-  kind: repeated-statement  label: SELECT orders.id, orders.customer_id FROM orders WHERE orders.id = ?
-  docs: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#repeated-statement
-  fix: fetch all rows in one query (WHERE id IN (...)) instead of in a loop
-```
+It passes: each request is counted on its own, although all five ran in one
+`Session`. Up to 1.2.0rc2 it failed with a relationship-load and a
+repeated-statement finding, "in one Session".
 
 ## A session per request
 
@@ -256,21 +236,15 @@ def test_the_seed_of_the_last_test_was_rolled_back(client):
     assert client.get("/orders/1").json() == {"customer": "customer 1"}
 ```
 
-Both pass: each request is its own scope, and none reaches a threshold. A loop
-inside one request is still reported, because it runs in one `Session`.
+Both pass, as with the shared `Session`, and each request now starts with an
+empty identity map, as in production. A loop inside one request is still
+reported.
 
 ## What this changes and what it does not
 
 - The per-request `Session` is also closer to production, where each request
   has its own session: an identity map shared across requests can hide lazy loads
   and stale reads that the real application has.
-- Without `queryguard_scope = session` the per-request version is reported
-  too, with a note that the runs were spread over several Sessions: the
-  default `test` scope adds up everything the test runs. See
+- Neither fixture needs `queryguard_scope = session`: the default scope counts
+  each request of the test client on its own. See
   [Several requests in one test](recipes-fastapi.md#several-requests-in-one-test).
-- `queryguard_scope = session` cannot see a real N+1 written as a loop that
-  opens a new `Session` per round; see
-  [the limits of the option](several-sessions.md#limits).
-- If you cannot change the fixture, the other ways out are to make one request
-  per test (`pytest.mark.parametrize` over the ids) or to leave the finding out
-  for that test (see [Ignoring findings](ignoring.md)).
