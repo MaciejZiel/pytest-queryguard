@@ -640,7 +640,7 @@ Not reported:
 `warn` only warns; `fail` fails the test in `fail` mode. Django is not
 checked: its ORM raises `SynchronousOnlyOperation` in async code by itself.
 In the [in-application mode](in-app.md#a-sync-session-in-async-code),
-`sync_in_async="on"` runs the check on every request (since 1.2.0).
+`sync_in_async="on"` runs the check on every request (since 1.3.0).
 
 ### missing-index
 

@@ -398,7 +398,7 @@ middleware takes them as keys of `QUERYGUARD_APP` ([Django](#django)).
 | `sample_rate` | 1.0 | Fraction of requests measured, from 0 to 1 |
 | `min_db_time` | 0.0 | Seconds of database time below which a request's N+1 rules do not run |
 | `page_report` | `"off"` | Since 0.8.0, experimental. `"footer"` or `"console"`: add a request's findings to its own HTML page (see [Findings in the page](#findings-in-the-page)) |
-| `sync_in_async` | `"off"` | Since 1.2.0, experimental. `"on"`: report a sync SQLAlchemy `Session` used inside a running event loop; SQLAlchemy engines only, so it finds nothing under WSGI or in Django's ORM (see [A sync Session in async code](#a-sync-session-in-async-code)) |
+| `sync_in_async` | `"off"` | Since 1.3.0, experimental. `"on"`: report a sync SQLAlchemy `Session` used inside a running event loop; SQLAlchemy engines only, so it finds nothing under WSGI or in Django's ORM (see [A sync Session in async code](#a-sync-session-in-async-code)) |
 
 The rules are the plugin's; see [How detection works](how-detection-works.md).
 The missing-index check does not run in the application.
@@ -484,7 +484,7 @@ budgets do not depend on `min_db_time`.
 
 ### A sync Session in async code
 
-Since 1.2.0. Experimental, like the
+Since 1.3.0. Experimental, like the
 [`sync-in-async`](how-detection-works.md#sync-in-async) kind itself (see
 [Stability](stability.md#experimental)). Off by default:
 
