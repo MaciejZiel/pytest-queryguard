@@ -29,7 +29,7 @@ pip install pytest-queryguard
 ```
 
 It is on by default: there is nothing to import or configure. These pages
-describe 1.2.0rc1, see [Getting started](getting-started.md#install). If pytest
+describe 1.2.0rc2, see [Getting started](getting-started.md#install). If pytest
 does not know an option, check the [changelog](../CHANGELOG.md) for the
 release that added it.
 

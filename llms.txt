@@ -22,7 +22,7 @@ It needs no marker and no code change: installed, it checks every test.
 pip install pytest-queryguard
 ```
 
-This file describes 1.2.0rc1. Needs Python 3.10+, pytest 8+ and SQLAlchemy 2.0.13+. The plugin registers itself through the `pytest11` entry point: there is nothing to import or configure. `pytest-queryguard[sqlalchemy]` installs the same today, and keeps SQLAlchemy installed if a later minor release moves it out of the core dependencies (docs/stability.md). For async code on SQLAlchemy 2.1+, also install `sqlalchemy[asyncio]` (greenlet).
+This file describes 1.2.0rc2. Needs Python 3.10+, pytest 8+ and SQLAlchemy 2.0.13+. The plugin registers itself through the `pytest11` entry point: there is nothing to import or configure. `pytest-queryguard[sqlalchemy]` installs the same today, and keeps SQLAlchemy installed if a later minor release moves it out of the core dependencies (docs/stability.md). For async code on SQLAlchemy 2.1+, also install `sqlalchemy[asyncio]` (greenlet).
 
 ## Quick start
 
@@ -59,7 +59,7 @@ A test fails when, inside the test function, one of these finding kinds is found
 - `column-load`: 5 or more instances of one class each reload a deferred column (hint: `undefer`) or attributes expired by `commit()`/`expire()` (hint: `expire_on_commit=False`);
 - `write-loop` (opt-in, `queryguard_write_loop_threshold`): the same single-row `INSERT`, `UPDATE` or `DELETE` run many times from one source line;
 - `cartesian-load` (warns by default, `queryguard_cartesian_load = off|warn|fail`): one `SELECT` that joins two collections side by side, whose rows grow as their product;
-- `sync-in-async` (experimental, off by default, SQLAlchemy only, `queryguard_sync_in_async = off|warn|fail`): a statement of a sync `Session`/`Engine` run inside a running asyncio event loop (`async def` code), which blocks the loop; `AsyncSession`, worker threads (`asyncio.to_thread`, a plain `def` FastAPI endpoint) and test code are not reported. The label is the application function (hint: `AsyncSession`, `asyncio.to_thread`/`run_in_threadpool`, or a plain `def` endpoint);
+- `sync-in-async` (experimental, since 1.2.0, off by default, SQLAlchemy only, `queryguard_sync_in_async = off|warn|fail`): a statement of a sync `Session`/`Engine` run inside a running asyncio event loop (`async def` code), which blocks the loop; `AsyncSession`, worker threads (`asyncio.to_thread`, a plain `def` FastAPI endpoint) and test code are not reported. The label is the application function (hint: `AsyncSession`, `asyncio.to_thread`/`run_in_threadpool`, or a plain `def` endpoint);
 - `unused-eager-load` (experimental, off by default, `queryguard_unused_eager_load = off|warn|fail`): a relationship loaded with `selectinload`, `joinedload`, `subqueryload` or `immediateload` and never read. See docs/unused-eager-load.md;
 - `unused-columns` (experimental, off by default, `queryguard_unused_columns = off|warn|fail`): a query loads rows of a class with at least 8 columns and the test reads at most half of them (keys the ORM needs count as read); the fix line suggests `.options(load_only(...))`. See docs/unused-columns.md;
 - `queryset-len` (experimental, off by default, Django only, `queryguard_queryset_len = off|warn|fail`): `len(qs)` or `bool(qs)` (`if qs:`) in the application loads a queryset's rows and nothing reads them afterwards (hint: `.count()` or `.exists()`). See docs/django.md;
