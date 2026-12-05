@@ -49,13 +49,21 @@ def _mapped(model: Any) -> MappedClass:
     fields = model._meta.get_fields()
     relationships = _relationships(fields)
     names = {getattr(f, "name", "") for f in fields} | set(relationships)
+    managers = _managers(model)
+    default = model._meta.default_manager
     return MappedClass(
         name=model.__name__,
         full=_full_name(model),
         relationships=relationships,
         attributes=frozenset(names - {""}),
         django=True,
-        managers=_managers(model),
+        managers=managers,
+        # a related manager starts from the default manager's queryset, a
+        # foreign key or one-to-one from the base manager's (when it is not
+        # known: taken as loading everything)
+        default_loads=managers.get(getattr(default, "name", ""))
+        or Loads(everything=True),
+        base_loads=_manager_loads(model._base_manager) or Loads(everything=True),
     )
 
 
@@ -71,18 +79,40 @@ def _relationships(fields: Any) -> dict[str, Relationship]:
         if not name:
             continue  # related_name="+": no accessor
         target = field.related_model
+        if target is not None and not isinstance(target, type):
+            continue  # a model Django could not resolve ("app.Missing")
         if field.many_to_one or field.one_to_one:
             if target is None:
                 # a GenericForeignKey: one object, of any model, which
                 # select_related() cannot load (scalar False: prefetch_related)
                 found[name] = Relationship(name, True, False, "")
-            elif reverse or not field.remote_field.parent_link:
+            elif reverse:
+                # a reverse one-to-one: select_related() takes its query name;
+                # the object it loads has its way back set
+                found[name] = Relationship(
+                    name,
+                    True,
+                    True,
+                    _full_name(target),
+                    query_name=field.field.related_query_name(),
+                    back=field.field.name,
+                )
+            elif not field.remote_field.parent_link:
                 # (not the link to the parent of multi-table inheritance,
-                # which Django builds from the row without a query)
-                found[name] = Relationship(name, True, True, _full_name(target))
+                # which Django builds from the row without a query); a
+                # one-to-one sets the reverse side of the object it loads
+                back = (
+                    field.remote_field.get_accessor_name() if field.one_to_one else ""
+                )
+                found[name] = Relationship(
+                    name, True, True, _full_name(target), back=back or ""
+                )
         elif target is not None:  # a related manager
+            # the objects of a reverse foreign key's manager have their
+            # foreign key back set (also when prefetched); not many-to-many's
+            back = field.field.name if reverse and field.one_to_many else ""
             found[name] = Relationship(
-                name, True, False, _full_name(target), manager=True
+                name, True, False, _full_name(target), manager=True, back=back
             )
     return found
 
@@ -90,24 +120,45 @@ def _relationships(fields: Any) -> dict[str, Relationship]:
 def _managers(model: Any) -> dict[str, Loads]:
     """What the queryset of each manager loads, by the manager's name.
 
-    A manager whose ``get_queryset()`` raises, or does not return model
-    instances (``values()``), is left out: a loop over it is not followed.
+    A manager whose ``get_queryset()`` raises, runs a query or does not
+    return model instances (``values()``) is left out: a loop over it is not
+    followed.
     """
-    from django.db.models.query import ModelIterable
-
     found: dict[str, Loads] = {}
     for manager in model._meta.managers:
-        try:
-            queryset = manager.get_queryset()
-            if getattr(queryset, "_iterable_class", None) is not ModelIterable:
-                continue
-            found[manager.name] = _loads(queryset)
-        except Exception:  # noqa: BLE001, S112  # a custom manager can raise anything
-            continue
+        loads = _manager_loads(manager)
+        if loads is not None:
+            found[manager.name] = loads
     default = model._meta.default_manager
     if default is not None and default.name in found:
         found["_default_manager"] = found[default.name]
     return found
+
+
+def _manager_loads(manager: Any) -> Loads | None:
+    """What ``manager.get_queryset()`` loads, or None when it is not known.
+
+    Called with every database connection refusing to run a statement: a
+    ``get_queryset()`` that would run one is left out, not run.
+    """
+    from contextlib import ExitStack
+
+    from django.db import connections
+    from django.db.models.query import ModelIterable
+
+    def refuse(*args: Any) -> Any:
+        raise RuntimeError("the static check runs no query")
+
+    try:
+        with ExitStack() as stack:
+            for connection in connections.all():
+                stack.enter_context(connection.execute_wrapper(refuse))
+            queryset = manager.get_queryset()
+            if getattr(queryset, "_iterable_class", None) is not ModelIterable:
+                return None
+            return _loads(queryset)
+    except Exception:  # noqa: BLE001  # a custom manager can raise anything
+        return None
 
 
 def _loads(queryset: Any) -> Loads:

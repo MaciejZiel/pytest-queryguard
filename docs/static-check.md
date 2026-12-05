@@ -232,7 +232,15 @@ starts from (`Book.published.select_related(...)`). A finding needs all of these
    `prefetch_related("tags")`, `prefetch_related("books__tags")` in a loop over
    `author.books.all()`, or `Prefetch("tags")`. The queryset of the manager
    counts too: a manager whose `get_queryset()` calls `select_related` or
-   `prefetch_related` is read when the check starts (without a query).
+   `prefetch_related` is read when the check starts, with every database
+   connection refusing to run a statement (a `get_queryset()` that would run
+   one is left out, and loops over that manager are not followed). Along a
+   path, the default manager of each related manager's model and the base
+   manager of each foreign key's model (`Meta.base_manager_name`) count the
+   same way, except for a step joined by `select_related()`, which Django
+   loads without a manager. A reverse one-to-one is named by its query name
+   in `select_related()` (`related_query_name`), by its accessor in
+   `prefetch_related()`, and so in the fix line.
 
 It follows chains (`book.author.publisher`) and nested loops over a related
 manager (`for book in author.books.all(): book.tags.all()`), as for
@@ -257,8 +265,22 @@ These are left out, to keep false positives rare:
   answer: `obj.tags.filter(...)`, `obj.tags.all().filter(...)`,
   `obj.tags.values(...)`, `obj.tags.first()` and the like. They still run a
   query per object; the plugin reports them.
-- A function that calls `prefetch_related_objects()`: which objects and
-  lookups it loads is not followed, so nothing of Django is reported there.
+- The object a relation was just followed from, which Django sets on the
+  objects it loads: `book.author` in a loop over `author.books.all()` (a
+  reverse foreign key's manager, also prefetched), and the other side of a
+  one-to-one (`profile.author.profile`, `author.profile.author`). The steps
+  after it are not followed either.
+- A relation assigned on each object (`book.author = authors[book.author_id]`)
+  before it is read: earlier in the same loop, or in an earlier loop over the
+  same variable.
+- A file that calls `prefetch_related_objects()` anywhere: which objects and
+  lookups it loads is not followed, so nothing of Django is reported in it.
+  Nor a loop over a variable that was given to a function before the loop
+  (`attach_authors(books)`, apart from `len()`, `list()` and the like), which
+  may prefetch or set what its objects load.
+- A model name assigned in the function or the module
+  (`Book = apps.get_model("library", "Book")` in a migration): it may not be
+  the model.
 - `values()`, `values_list()`, `raw()`, `get()`, `first()` and `in_bulk()`,
   which do not return model instances of the queryset; a Django model in
   SQLAlchemy's `select()` or `session.query()`.

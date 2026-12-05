@@ -21,7 +21,7 @@ from django.db.models import Prefetch
 from pytest_queryguard import lint, lint_django
 from pytest_queryguard.lint import Loads, Relationship
 
-from .library.models import Book, Review
+from .library.models import AuthorProfile, Book, Review
 
 SETTINGS = "tests.django_project.settings"
 M = "tests.django_project.library.models"
@@ -41,7 +41,10 @@ def test_the_relations_of_each_model(models: lint.Models) -> None:
     assert book.relationships == {
         "author": Relationship("author", True, True, f"{M}.Author"),
         "tags": Relationship("tags", True, False, f"{M}.Tag", manager=True),
-        "reviews": Relationship("reviews", True, False, f"{M}.Review", manager=True),
+        # the reviews of a book's manager have their book set: the way back
+        "reviews": Relationship(
+            "reviews", True, False, f"{M}.Review", manager=True, back="book"
+        ),
         "bookmarks": Relationship(
             "bookmarks", True, False, f"{M}.Bookmark", manager=True
         ),
@@ -49,8 +52,10 @@ def test_the_relations_of_each_model(models: lint.Models) -> None:
     assert {"title", "author", "tags"} <= book.attributes
     author = models.classes[f"{M}.Author"].relationships
     assert author["profile"] == Relationship(
-        "profile", True, True, f"{M}.AuthorProfile"
+        "profile", True, True, f"{M}.AuthorProfile", query_name="profile", back="author"
     )
+    profile = models.classes[f"{M}.AuthorProfile"].relationships
+    assert profile["author"].back == "profile"  # a one-to-one sets the other side
     assert author["books"].manager
     # a generic foreign key: prefetch_related() only
     target = models.classes[f"{M}.Bookmark"].relationships["target"]
@@ -60,11 +65,36 @@ def test_the_relations_of_each_model(models: lint.Models) -> None:
     assert "place_ptr" not in models.classes[f"{M}.Restaurant"].relationships
     place = models.classes[f"{M}.Place"].relationships
     assert place["restaurant"] == Relationship(
-        "restaurant", True, True, f"{M}.Restaurant"
+        "restaurant",
+        True,
+        True,
+        f"{M}.Restaurant",
+        query_name="restaurant",
+        back="place_ptr",
     )
     # the models of the other installed apps are read too
     assert models.unique("User") is not None
     assert book.managers == {"objects": Loads(), "_default_manager": Loads()}
+    assert (book.default_loads, book.base_loads) == (Loads(), Loads())
+
+
+def test_a_reverse_one_to_one_with_a_query_name() -> None:
+    rel = AuthorProfile._meta.get_field("author").remote_field
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(rel, "related_query_name", "prof")
+        found = lint_django._relationships([rel])
+    assert found["profile"].lookup == "prof"
+
+
+def test_a_relation_to_a_model_django_could_not_resolve() -> None:
+    field = SimpleNamespace(
+        is_relation=True,
+        name="other",
+        related_model="nope.Missing",  # a lazy reference never resolved
+        many_to_one=True,
+        one_to_one=False,
+    )
+    assert lint_django._relationships([field]) == {}
 
 
 def test_what_a_queryset_loads() -> None:
@@ -104,6 +134,13 @@ def test_managers_that_are_not_followed() -> None:
         def get_queryset(self) -> Any:
             return Book.objects.values("id")
 
+    class Querying:
+        name = "querying"
+
+        def get_queryset(self) -> Any:
+            Book.objects.count()  # a query: refused, not run
+            return Book.objects.all()
+
     class Odd:
         name = "odd"
 
@@ -113,7 +150,7 @@ def test_managers_that_are_not_followed() -> None:
             return queryset
 
     meta = SimpleNamespace(
-        managers=[Broken(), Values(), Odd(), Book.objects],
+        managers=[Broken(), Values(), Querying(), Odd(), Book.objects],
         default_manager=Broken(),
     )
     found = lint_django._managers(SimpleNamespace(_meta=meta))

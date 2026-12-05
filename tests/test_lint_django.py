@@ -17,13 +17,24 @@ M = "library.models"
 
 
 def _rel(
-    key: str, target: str, *, scalar: bool = True, manager: bool = False
+    key: str,
+    target: str,
+    *,
+    scalar: bool = True,
+    manager: bool = False,
+    query_name: str = "",
+    back: str = "",
 ) -> Relationship:
-    return Relationship(key, True, scalar, f"{M}.{target}" if target else "", manager)
+    full = f"{M}.{target}" if target else ""
+    return Relationship(key, True, scalar, full, manager, query_name, back)
 
 
 def _model(
-    name: str, *relationships: Relationship, managers: dict[str, Loads] | None = None
+    name: str,
+    *relationships: Relationship,
+    managers: dict[str, Loads] | None = None,
+    default_loads: Loads | None = None,
+    base_loads: Loads | None = None,
 ) -> MappedClass:
     rels = {r.key: r for r in relationships}
     return MappedClass(
@@ -35,6 +46,8 @@ def _model(
         managers={"objects": Loads(), "_default_manager": Loads()}
         if managers is None
         else managers,
+        default_loads=default_loads or Loads(),
+        base_loads=base_loads or Loads(),
     )
 
 
@@ -42,14 +55,34 @@ def _model(
 def models() -> Models:
     found = Models()
     for cls in (
-        _model("Publisher", _rel("authors", "Author", scalar=False, manager=True)),
+        _model(
+            "Publisher",
+            _rel("authors", "Author", scalar=False, manager=True, back="publisher"),
+        ),
         _model(
             "Author",
             _rel("publisher", "Publisher"),
-            _rel("books", "Book", scalar=False, manager=True),
-            _rel("profile", "AuthorProfile"),
+            _rel("books", "Book", scalar=False, manager=True, back="author"),
+            # a reverse one-to-one with related_query_name="prof"
+            _rel("profile", "AuthorProfile", query_name="prof", back="author"),
+            _rel("notes", "Note", scalar=False, manager=True, back="author"),
         ),
-        _model("AuthorProfile", _rel("author", "Author")),
+        _model("AuthorProfile", _rel("author", "Author", back="profile")),
+        # the default manager prefetches the labels of every note
+        _model(
+            "Note",
+            _rel("author", "Author"),
+            _rel("labels", "Label", scalar=False, manager=True),
+            default_loads=Loads(prefetch=frozenset({("labels",)})),
+        ),
+        _model("Label"),
+        # the base manager (Meta.base_manager_name) selects the publisher
+        _model(
+            "Editor",
+            _rel("publisher", "Publisher"),
+            base_loads=Loads(select=frozenset({("publisher",)})),
+        ),
+        _model("Edition", _rel("editor", "Editor")),
         _model("Tag", _rel("books", "Book", scalar=False, manager=True)),
         _model(
             "Book",
@@ -79,7 +112,7 @@ def models() -> Models:
 HEADER = f"""\
 from django.db.models import Prefetch, prefetch_related_objects
 from sqlalchemy import select
-from {M} import Author, Book, Bookmark, Publisher, Shelf
+from {M} import Author, AuthorProfile, Book, Bookmark, Edition, Publisher, Shelf
 """
 
 
@@ -159,16 +192,111 @@ def test_a_nested_loop_over_a_related_manager(models: Models) -> None:
             print(b.reviews.count(), b.author.name)
     """
     result = findings(models, code)
+    # b.author is the author of the outer loop: Django sets it with the books
     assert [f.labels for f in result] == [
         ["Author.books"],
         ["Author.books", "Book.reviews"],
-        ["Author.books", "Book.author"],
     ]
     assert [f.fix for f in result] == [
         'Author.objects.prefetch_related("books")',
         'Author.objects.prefetch_related("books__reviews")',
-        'Author.objects.prefetch_related("books__author")',
     ]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        # the object a relation was just followed from (Django sets it)
+        (
+            "for a in Author.objects.prefetch_related('books'):\n"
+            "    for b in a.books.all():\n        b.author.name\n"
+        ),
+        (
+            "for p in AuthorProfile.objects.select_related('author'):\n"
+            "    p.author.profile\n"
+        ),
+        "for a in Author.objects.prefetch_related('profile'):\n    a.profile.author\n",
+        (
+            "for a in Author.objects.prefetch_related('books'):\n"
+            "    for b in a.books.all():\n        for x in b.author.books.all():\n"
+            "            x.id\n"
+        ),
+        # the relation set by hand on each object, in the loop or before it
+        (
+            "authors = Author.objects.in_bulk()\nfor b in Book.objects.all():\n"
+            "    b.author = authors[b.author_id]\n    b.author.name\n"
+        ),
+        (
+            "def view():\n    books = list(Book.objects.all())\n"
+            "    for b in books:\n        b.author = lookup(b)\n"
+            "    return [b.author.name for b in books]\n"
+        ),
+        # prefetch_related_objects() in a helper, or a helper given the list
+        (
+            "def attach(objs):\n    prefetch_related_objects(objs, 'author')\n"
+            "def view():\n    books = list(Book.objects.all())\n    attach(books)\n"
+            "    for b in books:\n        b.author.name\n"
+        ),
+        (
+            "def view():\n    books = list(Book.objects.all())\n"
+            "    load_authors(books)\n    for b in books:\n        b.author.name\n"
+        ),
+        # loaded by the manager of the objects on the way
+        (
+            "for a in Author.objects.prefetch_related('notes'):\n"
+            "    for n in a.notes.all():\n        n.labels.all()\n"
+        ),
+        # select_related() takes the query name of a reverse one-to-one
+        "for a in Author.objects.select_related('prof'):\n    a.profile.id\n",
+        # a name assigned in the function or the module: not the model
+        (
+            "def migrate(apps):\n    Book = apps.get_model('library', 'Book')\n"
+            "    for b in Book.objects.all():\n        b.author\n"
+        ),
+        "Book = make_book_class()\nfor b in Book.objects.all():\n    b.author\n",
+    ],
+)
+def test_review_regressions_not_reported(models: Models, code: str) -> None:
+    assert found(models, code) == []
+
+
+def test_review_regressions_still_reported(models: Models) -> None:
+    # reading past the way back, a relation of the other loop's object
+    code = """
+    for a in Author.objects.all():
+        for b in a.books.all():
+            b.tags.all()
+    """
+    assert found(models, code) == ["Author.books", "Book.tags"]
+    # the editor per row, but not its publisher: the base manager selects it
+    code = "for e in Edition.objects.all():\n    e.editor.publisher.name\n"
+    assert found(models, code) == ["Edition.editor"]
+    # a relation joined by select_related() does not use its base manager
+    code = """
+    for e in Edition.objects.select_related('editor'):
+        e.editor.publisher.name
+    """
+    (finding,) = findings(models, code)
+    assert finding.fix == 'Edition.objects.select_related("editor__publisher")'
+    # the fix of a reverse one-to-one names its query name
+    (finding,) = findings(models, "for a in Author.objects.all():\n    a.profile\n")
+    assert finding.fix == 'Author.objects.select_related("prof")'
+    code = "for p in AuthorProfile.objects.all():\n    p.author.profile.id\n"
+    (finding,) = findings(models, code)
+    assert finding.labels == ["AuthorProfile.author"]  # the profile is p itself
+    code = "for b in Book.objects.select_related('author'):\n    b.author.profile\n"
+    (finding,) = findings(models, code)
+    assert finding.fix == 'Book.objects.select_related("author__prof")'
+    # prefetch_related() takes the accessor
+    code = "for b in Book.objects.prefetch_related('author__prof'):\n    b.author.profile\n"
+    assert found(models, code) == ["Author.profile"]
+    # the relation assigned only after the read
+    code = """
+    for b in Book.objects.all():
+        b.author.name
+        b.author = None
+    """
+    assert found(models, code) == ["Book.author"]
 
 
 def test_each_step_of_a_chain(models: Models) -> None:
