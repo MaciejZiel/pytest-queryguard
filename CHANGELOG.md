@@ -7,8 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `sync-in-async` (experimental) names the `async def` of the application nearest to the blocking statement, the code a fix changes, instead of the function that ran the statement: a sync helper `get_one()` called from an `async def` endpoint is reported under the endpoint, with the helper in the `first at` line and an `in async function ...` line. A lazy load while FastAPI serializes the response of an `async def` endpoint, which ran no line of the application, is reported under the request's endpoint (`in a request to ...`) instead of as `<unknown>` with no file, so such findings of different endpoints no longer share one identity in a baseline. Labels and baseline entries of statements run by a sync helper change accordingly.
+
 ### Fixed
 
+- `sync-in-async` no longer reports the statements of an ASGI `lifespan`: a sync `create_all()` or seed in a `lifespan` function or in `@app.on_event("startup")` (FastAPI's tutorial pattern) was reported in every test that entered `with TestClient(app)`, though the application serves no request during its startup.
+- `sync-in-async` no longer reports an async test that calls a sync function of the application directly (no `async def` of the application and no ASGI request in between): only the test's own loop waits. An `async def` of the application or a request (`http`, `websocket`) in between is still reported.
+- `sync-in-async` showed the callers of the first run of a line: a helper first run by a sync dependency in a worker thread, then by an `async def` endpoint, was reported as called from the dependency. A blocking statement now has the callers of its own run.
 - Each request a test sends to a Starlette, FastAPI, Litestar or Flask
   application is a unit of its own for the count rules (SQLAlchemy), whatever
   thread or task runs it, as each request of Django's test client already
