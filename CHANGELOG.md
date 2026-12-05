@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0rc2] - 2026-12-05
+
+Second release candidate for 1.2.0. New since rc1: the experimental `sync-in-async` check for sync SQLAlchemy calls inside a running event loop, the `queryset-len` check under `manage.py test`, and a grouped-query fix for an aggregate run per item. Nothing changes for existing configurations. Install with `pip install --pre pytest-queryguard`.
+
 ### Added
 
 - A repeated `COUNT`, `SUM`, `AVG`, `MIN` or `MAX` statement (`obj.children.count()` in a loop) gets its own fix: one grouped query, or `annotate(n=Count(...))` on Django, instead of `WHERE id IN (...)`. A Django relationship counted per item (`author.books.count()`) also suggests `annotate()` next to `prefetch_related()`.
@@ -3532,7 +3536,8 @@ First release.
 - An internal error disables the plugin with a single warning instead of
   failing the test suite.
 
-[Unreleased]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.0rc1...HEAD
+[Unreleased]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.0rc2...HEAD
+[1.2.0rc2]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.0rc1...v1.2.0rc2
 [1.2.0rc1]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.1.0...v1.2.0rc1
 [1.1.0]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.1.0rc1...v1.1.0
 [1.1.0rc1]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.0.0...v1.1.0rc1
