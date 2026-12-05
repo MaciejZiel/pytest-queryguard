@@ -23,8 +23,8 @@ class CallSite:
 
     ``callers`` are the application lines that called it, innermost first, up
     to the test (``queryguard_stack_depth`` of them), as seen the first time
-    the line ran in the measurement. They are not part of the location's
-    identity.
+    the line ran from the same calling line in the measurement. They are not
+    part of the location's identity.
     """
 
     filename: str

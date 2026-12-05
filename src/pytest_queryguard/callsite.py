@@ -175,15 +175,16 @@ def _greenlet_frames(parent: Any) -> Iterator[FrameType]:
         return
 
 
-# (filename, line, function) -> CallSite.  A suite runs the same few hundred
-# lines over and over, and CallSite is immutable, so one object per location
-# is shared instead of building a new one for every statement. Bounded, so
+# (filename, line, function, caller's filename, caller's line) -> CallSite.
+# A suite runs the same few hundred lines over and over, and CallSite is
+# immutable, so one object per location and calling line is shared instead
+# of building a new one for every statement. Bounded, so
 # generated code cannot grow it without limit. Emptied when a measurement
 # starts (new_measurement()), so that the first statement of each line in it
 # builds a new CallSite with that run's callers. The in-app mode passes a cache
 # of each unit's own instead (find_callsite(sites)): its units overlap.
-Sites = dict[tuple[str, int, str], CallSite]
-_sites: dict[tuple[str, int, str], CallSite] = {}
+Sites = dict[tuple[str, int, str, str | None, int], CallSite]
+_sites: Sites = {}
 _MAX_SITES = 4096
 DEFAULT_STACK_DEPTH = 3
 _stack_depth = DEFAULT_STACK_DEPTH
@@ -936,17 +937,28 @@ def read_path() -> tuple[tuple[str, int], ...]:
 
 def _site(frame: FrameType, sites: Sites) -> CallSite:
     code = frame.f_code
-    key = (code.co_filename, frame.f_lineno, code.co_name)
+    name = code.co_name
+    outer = _outer(frame) if name in _INLINED else frame
+    # keyed by the calling line too: a line reached from two places (a
+    # to_entity() helper called by create() and by a search loop) gets the
+    # callers of each, not those of whichever ran first
+    back = outer.f_back
+    key = (
+        code.co_filename,
+        frame.f_lineno,
+        name,
+        None if back is None else back.f_code.co_filename,
+        0 if back is None else back.f_lineno,
+    )
     site = sites.get(key)
     if site is None:
         if len(sites) >= _MAX_SITES:
             sites.clear()
-        outer = _outer(frame) if key[2] in _INLINED else frame
         site = sites[key] = CallSite(
             filename=key[0],
             lineno=key[1],
             function=outer.f_code.co_name,
-            callers=_callers(outer.f_back, _stack_depth),
+            callers=_callers(back, _stack_depth),
         )
     return site
 

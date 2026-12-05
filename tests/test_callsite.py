@@ -5,6 +5,7 @@ import inspect
 import pytest
 
 from pytest_queryguard.callsite import find_callsite
+from pytest_queryguard.events import CallSite
 
 
 def test_callsite_points_to_test_file() -> None:
@@ -108,6 +109,91 @@ def test_different_lines_give_different_callsites() -> None:
     assert first is not None and second is not None
     assert first != second
     assert second.lineno == first.lineno + 1
+
+
+def _where() -> object:
+    return find_callsite()
+
+
+def test_a_line_called_from_two_places_has_the_callers_of_each() -> None:
+    first = _where()
+    second = _where()
+    assert isinstance(first, CallSite) and isinstance(second, CallSite)
+    assert first == second  # one location
+    assert first.callers and second.callers
+    assert second.callers[0].lineno == first.callers[0].lineno + 1
+
+
+def test_the_callers_shown_are_those_of_the_n_plus_one(
+    pytester: pytest.Pytester,
+) -> None:
+    # to_entity() reads the relationship for a new object in create(), then
+    # for each row of search(): the finding's callers are search's, not those
+    # of the create() that ran the line first
+    pytester.makepyfile(
+        appmod="""
+        from sqlalchemy import ForeignKey, create_engine, select
+        from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
+
+
+        class Base(DeclarativeBase):
+            pass
+
+
+        class Server(Base):
+            __tablename__ = "server"
+            id: Mapped[int] = mapped_column(primary_key=True)
+            tags: Mapped[list["Tag"]] = relationship()
+
+
+        class Tag(Base):
+            __tablename__ = "tag"
+            id: Mapped[int] = mapped_column(primary_key=True)
+            server_id: Mapped[int] = mapped_column(ForeignKey("server.id"))
+
+
+        engine = create_engine("sqlite://")
+        Base.metadata.create_all(engine)
+
+
+        def to_entity(server):
+            return [tag.id for tag in server.tags]
+
+
+        def create():
+            with Session(engine) as session:
+                server = Server()
+                session.add(server)
+                session.flush()
+                entity = to_entity(server)
+                session.commit()
+                return entity
+
+
+        def search():
+            with Session(engine) as session:
+                return [to_entity(s) for s in session.scalars(select(Server))]
+        """,
+        test_app="""
+        from appmod import create, search
+
+
+        def test_search():
+            create()
+            create()
+            search()
+        """,
+    )
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider")
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(
+        [
+            "*first at appmod.py:* in to_entity",
+            "*called from appmod.py:* in search",
+            "*called from test_app.py:* in test_search",
+        ]
+    )
+    assert "in create" not in result.stdout.str()
 
 
 def test_callsite_cache_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
