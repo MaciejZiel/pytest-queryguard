@@ -60,7 +60,13 @@ from .detectors import (
 from .errors import internal_error, internal_failure, record_error, swap_error
 from .findings import KIND_QUERYSET_LEN, Finding
 from .ignores import IgnoreRule, apply_rules, check_kind, parse_rules
-from .messages import format_findings, format_truncation, make_findings, swap_root
+from .messages import (
+    disabled_warning,
+    format_findings,
+    format_truncation,
+    make_findings,
+    swap_root,
+)
 from .warnings import QueryGuardInternalWarning, QueryGuardWarning, warn_internal
 
 __all__ = ["QueryGuardRunner", "QueryGuardTestCase"]
@@ -532,13 +538,8 @@ def _report_internal_error(state: _State) -> None:
     if error is None or state.internal_reported:
         return
     state.internal_reported = True
-    failure = internal_failure()
-    where = f" ({failure.source})" if failure is not None else ""
     warn_internal(
-        QueryGuardInternalWarning(
-            f"pytest-queryguard disabled itself after an internal error: {error!r}"
-            f"{where}"
-        )
+        QueryGuardInternalWarning(disabled_warning(error, internal_failure()))
     )
 
 
