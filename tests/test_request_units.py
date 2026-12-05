@@ -23,19 +23,30 @@ MODELS = (Path(__file__).parent / "models.py").read_text()
 APP = """
 from fastapi import BackgroundTasks, Depends, FastAPI
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from qgmodels import Order, make_sync_session
+from qgmodels import Base, Customer, Order, make_sync_session
 
 Sessions = sessionmaker(make_sync_session().get_bind())
 ORDERS = (10, 11, 20, 21, 30, 31)
 
 
-def get_session():
-    with Sessions() as session:
-        yield session
+def file_sessions(path):
+    # Sessions on a seeded SQLite file: a connection per checkout, so
+    # concurrent requests do not share one (also with QUERYGUARD_TEST_DB_URL)
+    engine = create_engine(
+        f"sqlite:///{path}", connect_args={"check_same_thread": False}
+    )
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        for c in range(1, 4):
+            customer = Customer(id=c, name=f"customer {c}")
+            customer.orders = [Order(id=c * 10 + o) for o in range(2)]
+            session.add(customer)
+        session.commit()
+    return sessionmaker(engine)
 
 
 def look_up_all():
@@ -44,8 +55,13 @@ def look_up_all():
             session.get(Order, order_id)  # QG_TASK
 
 
-def make_app(middleware=False):
+def make_app(middleware=False, sessions=Sessions):
     app = FastAPI()
+
+    def get_session():
+        with sessions() as session:
+            yield session
+
     if middleware:
 
         async def passthrough(request, call_next):
@@ -91,7 +107,7 @@ import asyncio
 import httpx
 from fastapi.testclient import TestClient
 
-from app_module import ORDERS, make_app
+from app_module import ORDERS, file_sessions, make_app
 
 
 def async_client(app):
@@ -134,17 +150,21 @@ def test_base_http_middleware():
     asyncio.run(main())
 
 
-def test_concurrent_requests():
+def test_concurrent_requests(tmp_path):
+    sessions = file_sessions(tmp_path / "db.sqlite")
+
     async def main():
-        async with async_client(make_app(middleware=True)) as client:
-            # async endpoints: the threads of sync ones would share the one
-            # SQLite connection at the same time
+        app = make_app(middleware=True, sessions=sessions)
+        async with async_client(app) as client:
             responses = await asyncio.gather(
-                *(client.get(f"/async/{order_id}") for order_id in ORDERS)
+                *(client.get(f"/sync/{order_id}") for order_id in ORDERS)
             )
         assert all(r.status_code == 200 for r in responses)
 
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    finally:
+        sessions.kw["bind"].dispose()
 
 
 def test_lazy_loads_in_one_request():
