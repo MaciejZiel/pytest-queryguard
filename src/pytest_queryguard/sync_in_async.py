@@ -45,7 +45,8 @@ def _blocking(conn: Any) -> bool:
     """True when a statement of ``conn`` run now blocks a running event loop.
 
     Called by the cursor listener (``listeners.sync_in_async_check``) for
-    each statement while the check is on.
+    each statement while the check is on, and by the in-app listener for
+    each statement of a unit whose settings have ``sync_in_async="on"``.
     """
     if _get_running_loop() is None:
         return False

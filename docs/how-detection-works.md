@@ -48,7 +48,7 @@ In short, the kinds and what they do by default:
 | [`column-load`](#column-load) | 5 or more objects of one class reloading columns (deferred, expired, subclass) | fails |
 | [`cartesian-load`](#cartesian-load) | one SELECT that joins two collections side by side | warns (`queryguard_cartesian_load`) |
 | [`write-loop`](#write-loop) | one INSERT, UPDATE or DELETE per row | off (`queryguard_write_loop_threshold`) |
-| [`sync-in-async`](#sync-in-async) | a sync Session's statement run inside a running event loop | off (`queryguard_sync_in_async`), experimental |
+| [`sync-in-async`](#sync-in-async) | a sync Session's statement run inside a running event loop | off (`queryguard_sync_in_async`; in the application `sync_in_async`), experimental |
 | [`missing-index`](#missing-index) | a SELECT no index can serve | off (`--queryguard-index-check`) |
 | [`unused-eager-load`](#unused-eager-load-experimental) | an eager-loaded relationship the test never reads | off, experimental |
 | [`unused-columns`](#unused-columns-experimental) | wide rows of which the test reads few columns | off, experimental |
@@ -639,7 +639,8 @@ Not reported:
 
 `warn` only warns; `fail` fails the test in `fail` mode. Django is not
 checked: its ORM raises `SynchronousOnlyOperation` in async code by itself.
-The in-application mode does not run this check yet.
+In the [in-application mode](in-app.md#a-sync-session-in-async-code),
+`sync_in_async="on"` runs the check on every request (since 1.2.0).
 
 ### missing-index
 
