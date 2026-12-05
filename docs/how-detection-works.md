@@ -344,10 +344,13 @@ over a scope. By default (`queryguard_scope = test`) the scope is the
 whole test, except that a `Session` (or connection checkout) begun from
 application lines that no other `Session` of the test began from is counted on
 its own: a store method that opens a `Session` per call, called on separate
-lines, is not a loop. With `session`, each SQLAlchemy `Session`, or each
-connection checkout for statements no `Session` ran, is counted on its own,
-and a finding needs one scope to reach the threshold. See [Tests with several
-sessions or requests](several-sessions.md#sessions-begun-on-separate-lines).
+lines, is not a loop. Each request that the test sends through a test client
+to a Starlette, FastAPI, Litestar, Flask or Django application is counted on
+its own too: the repetition across requests is no N+1, an N+1 inside one
+request is. With `session`, each SQLAlchemy `Session`, or each connection
+checkout for statements no `Session` ran, is counted on its own (in each
+request), and a finding needs one scope to reach the threshold. See [Tests
+with several sessions or requests](several-sessions.md#sessions-begun-on-separate-lines).
 
 #### Calls on separate lines
 
@@ -388,9 +391,10 @@ test code runs itself (no application frame) are not split. In strict mode the
 lazy loads of all test lines count together, as strict mode decides at the
 load, before the later loads show which lines call the application again.
 
-Not split: requests that the application handles in another thread
-(Starlette's `TestClient`), whose stack does not reach the test, and the
-statements of a test past `queryguard_max_events`.
+Not split by call path: the statements of a test past
+`queryguard_max_events`. The requests of a test client do not need it: each
+is a unit of its own, whatever thread or task runs it (see
+[What the count rules count together](#what-the-count-rules-count-together)).
 
 ### Test code
 
@@ -492,6 +496,11 @@ def test_order_lists(session):
 `fail` counts them with the application's, as 1.0 did. Strict mode decides
 at the lazy load, before the later calls are known, and still raises at the
 second pass.
+
+The requests of a test client are units of their own (see
+[What the count rules count together](#what-the-count-rules-count-together)):
+a loop of the test over requests is neither the application's N+1 nor the
+test code's repetition.
 
 What it cannot tell apart: an application function defined in a test module
 (the shortest example in a bug report) is test code; move it to a module of
@@ -609,21 +618,36 @@ connection of the worker.
 
 With `queryguard_sync_in_async = warn` (or `fail`), the rule marks each
 statement that runs while an asyncio event loop is running in the same
-thread on an engine with a sync driver (one that is no `AsyncEngine`). It reports one finding per
-function of the application the statements ran in; the label is that
-function's name, so `queryguard_ignore = sync-in-async list_orders` (or the
-`function=` of a marker) leaves out one endpoint:
+thread on an engine with a sync driver (one that is no `AsyncEngine`), when
+it runs inside an `async def` of the application or inside an ASGI request
+(`http` or `websocket`). It reports one finding per `async def` of the
+application: the one nearest to the statements on the stack, which is the
+code to change (the endpoint, middleware or `async` dependency that calls
+the sync code). The label is that function's name, so
+`queryguard_ignore = sync-in-async list_orders` (or the `function=` of a
+marker) leaves out one endpoint. A sync helper that the endpoint calls is
+in the `first at` line, with the callers of that very statement:
 
 ```
   2 statements ran on a sync Session inside a running event loop
   (blocking it: the loop serves nothing else meanwhile)
-  first at app/orders.py:12 in list_orders
+  first at app/repository.py:8 in get_one
+    called from app/orders.py:12 in list_orders
+  in async function list_orders (app/orders.py:12)
   kind: sync-in-async  label: list_orders
   docs: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#sync-in-async
   fix: use AsyncSession / create_async_engine, or run the sync work in a
        thread (await run_in_threadpool(...) / asyncio.to_thread(...)),
        or make the endpoint a plain def
 ```
+
+With no `async def` of the application on the stack, a statement of a
+request is reported under the function of the application that ran it. One
+that no line of the application ran, such as a lazy load while FastAPI
+serializes the `response_model` of an `async def` endpoint after it
+returned, is reported under the request's endpoint (Starlette's
+`scope["endpoint"]`, also FastAPI's): `in a request to list_orders
+(app/orders.py:10)`, at the endpoint's first line.
 
 Not reported:
 
@@ -634,8 +658,14 @@ Not reported:
 - a statement run in another thread: `asyncio.to_thread()`,
   `run_in_threadpool()`, a plain `def` FastAPI endpoint (FastAPI runs it in
   a worker thread), code without a running loop.
-- statements of test code: an async test or fixture that sets up rows with a
-  sync session blocks nothing that matters.
+- statements of an ASGI `lifespan`: a sync `create_all()` or seed in the
+  application's startup or shutdown (a `lifespan` function or
+  `@app.on_event("startup")`, run by `with TestClient(app)`) serves no
+  request yet.
+- statements of test code, and those an async test runs through a sync
+  function of the application with no `async def` of the application or
+  request in between (`async def test_x(): seed_rows()`): they block only
+  the test's own loop.
 
 `warn` only warns; `fail` fails the test in `fail` mode. Django is not
 checked: its ORM raises `SynchronousOnlyOperation` in async code by itself.

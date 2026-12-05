@@ -233,6 +233,11 @@ def _unwatch() -> None:
 def _on_push() -> None:
     if _wanted:
         _sqlalchemy()
+        # each request of a Starlette, Litestar or Flask application is a unit
+        # of its own (collector.InRequest)
+        from . import routes
+
+        routes.install_requests()
     if "django.conf" not in sys.modules:
         return
     from . import django_backend

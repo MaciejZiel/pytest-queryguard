@@ -343,11 +343,12 @@ since both are lazy loads of `Order.customer`.
 
 ## Several requests in one test
 
-By default the repeated-statement rule counts a statement across the whole
-test body, not per request. A test that calls a fine endpoint in a loop is
-therefore reported, although each request sends only a few queries. With a
-detail endpoint that sends four queries per call (each request has its own
-session, from the dependency), a test like the following one is reported.
+Each request that a test sends through a test client is counted on its own:
+`TestClient`, `httpx.AsyncClient` with `ASGITransport`, sync and async
+endpoints, with or without a `BaseHTTPMiddleware`. A test that calls a fine
+endpoint in a loop runs the same statements once per request, as production
+does, and that is not an N+1. With a detail endpoint that sends four queries
+per call, the following test passes (`pytest tests/test_loop.py`).
 
 `tests/test_loop.py`:
 
@@ -358,74 +359,12 @@ def test_every_order_page_loads(client):
     assert client.get("/orders/1").status_code == 200
 ```
 
-It fails with one finding for each of the four statements, six runs each
-(`pytest tests/test_loop.py`):
-
-```
-F                                                                        [100%]
-=================================== FAILURES ===================================
-_________________________ test_every_order_page_loads __________________________
-queryguard: N+1 detected
-
-  the same statement ran 6 times across 6 different Sessions or connection checkouts
-  first at app/main.py:63 in order_detail
-  kind: repeated-statement  label: SELECT orders.id, orders.customer_id FROM orders WHERE orders.id = ?
-  docs: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#repeated-statement
-  note: if each belongs to a separate request or unit of work, this is not a
-  loop; set queryguard_scope = session to count each Session on its
-  own (QueryLog.assert_no_nplusone: scope='session')
-  fix: fetch all rows in one query (WHERE id IN (...)) instead of in a loop
-
-  the same statement ran 6 times across 6 different Sessions or connection checkouts
-  first at app/main.py:64 in order_detail
-  kind: repeated-statement  label: SELECT customer.id, customer.name FROM customer WHERE customer.id = ?
-  docs: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#repeated-statement
-  note: if each belongs to a separate request or unit of work, this is not a
-  loop; set queryguard_scope = session to count each Session on its
-  own (QueryLog.assert_no_nplusone: scope='session')
-  fix: fetch all rows in one query (WHERE id IN (...)) instead of in a loop
-
-  the same statement ran 6 times across 6 different Sessions or connection checkouts
-  first at app/main.py:65 in order_detail
-  kind: repeated-statement  label: SELECT count(*) AS count_1 FROM orders WHERE orders.customer_id = ?
-  docs: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#repeated-statement
-  note: if each belongs to a separate request or unit of work, this is not a
-  loop; set queryguard_scope = session to count each Session on its
-  own (QueryLog.assert_no_nplusone: scope='session')
-  fix: compute it for every item in one query, grouped by the column the
-       statement filters on: select(Child.parent_id, func.count())
-       .group_by(Child.parent_id), or a correlated scalar subquery
-       (column_property) loaded with the parent query
-
-  the same statement ran 6 times across 6 different Sessions or connection checkouts
-  first at app/main.py:68 in order_detail
-  kind: repeated-statement  label: SELECT count(*) AS count_1 FROM orders
-  docs: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#repeated-statement
-  note: if each belongs to a separate request or unit of work, this is not a
-  loop; set queryguard_scope = session to count each Session on its
-  own (QueryLog.assert_no_nplusone: scope='session')
-  fix: the same aggregate over the whole table: run it once, before the
-       loop, and reuse the result
-=========================== short test summary info ============================
-FAILED tests/test_loop.py::test_every_order_page_loads - Failed: queryguard: ...
-1 failed in 0.09s
-```
-
-The first call site is the endpoint, which is where the statement is written,
-and the report says that the runs were spread over six sessions. Because every
-request used its own `Session`, this is not a loop in the endpoint. Setting
-`queryguard_scope = session` makes the rules count each session on its
-own, and the same test then passes (run for this page; see
-[Several sessions or requests](several-sessions.md) for what the option does
-and does not change). Other ways out: write one request per test with
-`pytest.mark.parametrize` over the ids, or mark the test with
-`@pytest.mark.queryguard_ignore` (see [Ignoring findings](ignoring.md)). A
-`with max_queries(4):` around each request does not help: it checks its own
-block, and the repeated-statement rule still looks at the whole test.
-
-If the override hands every request the test's own `Session` (to keep the
-test's transaction), `queryguard_scope = session` does not help, because all
-requests are then one `Session`.
-[A session per request in a test transaction](recipes-test-transaction.md)
-shows an override that gives each request its own `Session` in the same
-transaction.
+A loop inside one request is still reported: `test_orders_with_test_client`
+above sends one request, and the lazy loads of its loop fail the test. So is a
+loop that runs while the response streams, or in a background task of the
+request. The same holds when the override hands every request the test's own
+`Session`: the requests still count one by one. Up to 1.2.0rc2 the statements
+of all the requests of a test were added up when the application ran in
+another thread or task than the test (a `TestClient`, a sync endpoint, a
+`BaseHTTPMiddleware`); see
+[Several sessions or requests](several-sessions.md#requests-of-a-test-client).

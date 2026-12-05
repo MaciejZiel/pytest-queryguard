@@ -255,3 +255,32 @@ def test_stop_of_a_failed_unit_does_not_raise_its_warning(watched: Engine) -> No
         _lazy_loop(watched)
         with pytest.raises(QueryGuardWarning):
             unit.stop()
+
+
+def test_statements_and_loads_of_a_request_share_its_scope(watched: Engine) -> None:
+    # In a pytest process the plugin opens a request at each call of an
+    # application (collector.InRequest): the unit's statements carry the same
+    # scope as its lazy loads, so a finding's sample SQL is its own unit's.
+    from pytest_queryguard import collector
+    from pytest_queryguard.app import _core
+
+    seen: list[tuple[set[object], set[object]]] = []
+
+    @queryguard.track(report=lambda report: None)
+    def export() -> None:
+        _lazy_loop(watched)
+        unit = _core.live()
+        assert unit is not None
+        lazy = {s.scope for s in unit.collector.statements if s.lazy_load}
+        loads = {load.scope for load in unit.collector.relationship_loads}
+        seen.append((lazy, loads))
+
+    token = collector.begin_request()
+    try:
+        export()
+    finally:
+        collector.end_request(token)
+    lazy, loads = seen[0]
+    assert loads
+    assert lazy == loads
+    assert all(isinstance(scope, collector.InRequest) for scope in loads)

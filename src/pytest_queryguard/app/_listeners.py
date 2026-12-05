@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from .. import blocks
 from .._compat import option_engine_parent
 from ..callsite import find_callsite, find_flush
+from ..collector import in_request
 from ..events import StatementEvent
 from ..listeners import (
     _NO_LABELS,
@@ -129,7 +130,7 @@ def _on_before_cursor_execute(
             parameters=None if executemany else parameters,
             executemany=bool(executemany),
             flush=find_flush() if write else None,
-            scope=scope_of_connection(conn),
+            scope=in_request(scope_of_connection(conn)),
             ignores=ignores,
             blocking=blocking,
         )
