@@ -541,6 +541,44 @@ def test_relationship_message_counts_other_parent_sites() -> None:
     assert lines[-1] == "       select(Order).options(selectinload(Order.customer))"
 
 
+def test_loads_for_the_same_rows_get_one_note() -> None:
+    # pretix: the order list's three lazy loads of count 2 were one loop
+    # over the orders; paperless: four, of count 3. The note gives the cost
+    # per row, which no single finding shows.
+    rows = CallSite(filename="/work/project/app/views.py", lineno=12, function="list")
+    other = CallSite(filename="/work/project/app/views.py", lineno=40, function="get")
+    findings = [
+        RelationshipFinding("Order.event", 2, None, None, True, parent_site=rows),
+        RelationshipFinding("Event.organizer", 1, None, None, True, parent_site=rows),
+        RelationshipFinding("Order.lines", 2, None, None, parent_site=rows),
+        # parents from more than one line: not certain to be the same rows
+        RelationshipFinding(
+            "Order.customer",
+            2,
+            None,
+            None,
+            True,
+            parent_site=rows,
+            other_parent_sites=1,
+        ),
+        # alone at its line: nothing to put together
+        RelationshipFinding("Invoice.order", 5, None, None, True, parent_site=other),
+        RepeatFinding("SELECT 1", 4, None),
+    ]
+    lines = format_findings(findings, cwd=CWD).splitlines()
+    assert lines[:6] == [
+        "queryguard: N+1 detected",
+        "",
+        "  3 of these load for the same rows, those loaded at app/views.py:12:",
+        "  Order.event, Event.organizer, Order.lines",
+        "  together 5 queries, about 2.5 per row; one change to that query",
+        "  can load them all",
+    ]
+    assert sum("load for the same rows" in line for line in lines) == 1
+    one = format_findings(findings[:1], cwd=CWD)
+    assert "same rows" not in one
+
+
 def _timed(sql: str, duration: float | None, line: int = 7) -> StatementEvent:
     site = CallSite(filename="/work/project/app/a.py", lineno=line, function="run")
     return StatementEvent(sql, site, None, duration=duration)

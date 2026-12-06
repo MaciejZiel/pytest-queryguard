@@ -72,6 +72,32 @@ def test_the_report_names_the_django_fix(project: pytest.Pytester) -> None:
     assert "parents loaded at test_books.py:12 in test_n_plus_one" in out
 
 
+SAME_ROWS = """
+from tests.django_project.library.models import Book
+from tests.django_project.library.seed import seed
+
+
+def test_rows(db):
+    seed()
+    rows = []
+    for book in Book.objects.all():
+        rows.append((book.author.publisher.name, [t.name for t in book.tags.all()]))
+    assert len(rows) == 18
+"""
+
+
+def test_loads_for_the_same_rows_are_put_together(project: pytest.Pytester) -> None:
+    # pretix: an order list ran 7 queries per order, shown as three findings
+    # of count 2; what tells a reviewer it matters is the cost per row
+    project.makepyfile(test_rows=SAME_ROWS)
+    result = _run(project, "test_rows.py")
+    result.assert_outcomes(failed=1)
+    out = result.stdout.str()
+    assert "3 of these load for the same rows, those loaded at test_rows.py:8:" in out
+    assert "  Book.author, Author.publisher, Book.tags" in out
+    result.stdout.fnmatch_lines(["  together * queries, * per row; *"])
+
+
 def test_write_loops_when_switched_on(project: pytest.Pytester) -> None:
     result = _run(project, "-o", "queryguard_write_loop_threshold=2", "-k", "writes")
     result.assert_outcomes(failed=1, deselected=2)

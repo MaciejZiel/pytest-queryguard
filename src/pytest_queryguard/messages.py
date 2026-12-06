@@ -504,7 +504,17 @@ def make_finding(detection: Detection, *, cwd: Path | None = None) -> Finding:
         stack=stack,
         # a repetition that test code drives is the test code's (detectors._driven)
         test_code=detection.driven,
+        parents=_parents(detection, cwd),
     )
+
+
+def _parents(detection: Detection, cwd: Path | None) -> tuple[str, int] | None:
+    if not isinstance(detection, RelationshipFinding):
+        return None
+    site = detection.parent_site
+    if site is None or detection.other_parent_sites:
+        return None
+    return _display_path(site.filename, cwd), site.lineno
 
 
 def make_findings(
@@ -563,12 +573,42 @@ def format_findings(
         lines = ["queryguard: sync database call in async code detected"]
     else:
         lines = ["queryguard: N+1 detected"]
+    lines.extend(_same_rows(made))
     for finding in made:
         lines.append("")
         lines.append(finding.message)
         if patches and finding.fix is not None:
             lines.extend(patch_lines(finding.fix))
     return "\n".join(lines)
+
+
+def _same_rows(findings: Sequence[Finding]) -> list[str]:
+    """A note for each set of two or more relationship loads whose parents
+    were all loaded at one line, the same for each: the loads of one loop
+    over those rows (``order.event``, ``order.event.organizer``). Each is
+    reported on its own, often with a small count; together they are what
+    each row costs, and one change to the query that loads the rows fixes
+    them all.
+    """
+    groups: dict[tuple[str, int], list[Finding]] = {}
+    for finding in findings:
+        if finding.kind == KIND_RELATIONSHIP and finding.parents is not None:
+            groups.setdefault(finding.parents, []).append(finding)
+    lines = []
+    for (file, line), group in groups.items():
+        if len(group) < 2:
+            continue
+        total = sum(f.count for f in group)
+        per_row = total / max(f.count for f in group)
+        each = f"{per_row:.0f}" if per_row.is_integer() else f"about {per_row:.1f}"
+        lines += [
+            "",
+            f"  {len(group)} of these load for the same rows, those loaded at {file}:{line}:",
+            f"  {', '.join(f.label for f in group)}",
+            f"  together {total} queries, {each} per row; one change to that query",
+            "  can load them all",
+        ]
+    return lines
 
 
 def patch_lines(fix: SourceFix) -> list[str]:
