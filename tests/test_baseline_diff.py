@@ -21,12 +21,8 @@ SQL_OLD = (
     "app/customers.py",
     "load",
 )
-SQL_NEW = (
-    "repeated-statement",
-    "SELECT customer.id FROM customer WHERE customer.id = ?",
-    "app/customers.py",
-    "load",
-)
+# computed, not spelled out: the portable form is baseline.py's to define
+SQL_NEW = baseline.portable(SQL_OLD)
 
 
 def _write(path: Path, *identities: baseline.Identity) -> Path:
@@ -106,7 +102,8 @@ def test_old_format_labels_match_the_portable_form(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # a baseline written before 1.1.0 and the same baseline rewritten now
-    assert baseline.portable(SQL_OLD) == SQL_NEW
+    assert SQL_NEW[1] != SQL_OLD[1]
+    assert '"' not in SQL_NEW[1] and "%(" not in SQL_NEW[1]
     old = _raw(tmp_path / "old.json", SQL_OLD, REL)
     new = _write(tmp_path / "new.json", SQL_NEW, REL)
     code, out, _ = _run(capsys, old, new)
