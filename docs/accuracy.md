@@ -867,6 +867,17 @@ findings have not yet been read one by one as those of 2026-11-07 below were;
 until they are, this run counts for crashes, changed outcomes and overhead
 only, not for false positives.
 
+A first pass over MLflow's 245 `repeated-statement` and `relationship-load`
+findings, grouped by site rather than read one by one: 175 count statements
+across separate Sessions, since each store method opens its own (the message
+says so and points to `queryguard_scope = session`). Of the 70 within one
+Session, the largest group is `batch_get_trace_infos`, which lazy-loads each
+trace's tags, request metadata and assessments: a real N+1, with a fix
+proposed upstream ([mlflow#28458](https://github.com/mlflow/mlflow/pull/28458)).
+`list_scorers_across_experiments` loading each version's scorer is already
+changed on MLflow's `master`, and the skill deletion's are the ORM cascade
+loading each version's tags before it deletes them.
+
 ### Results of 2026-11-07
 
 Plugin `main` at 4e1a888 (0.8.0 plus the unreleased changes), runs
