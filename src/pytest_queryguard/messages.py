@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
@@ -90,6 +91,24 @@ def _is_aggregate(sql: str) -> bool:
     return bool(paren) and name.strip().lower() in _AGGREGATES
 
 
+# a statement whose only filter is one column against one parameter, as
+# session.get() or a hand-written lookup in a loop runs: the fix can name it
+_ONE_KEY = re.compile(
+    r"\bWHERE\s+((?:\"?\w+\"?\.)?\"?\w+\"?)\s*=\s*(?:\?|%s|%\(\w+\)s|:\w+|\$\d+)"
+    r"\s*(?:$|ORDER\s|LIMIT\s|OFFSET\s|FOR\s)",
+    re.IGNORECASE,
+)
+
+
+def _key_column(sql: str) -> str | None:
+    """The column of ``WHERE column = ?`` when it is the statement's only
+    filter, else None."""
+    match = _ONE_KEY.search(sql)
+    if match is None or sql.upper().count(" WHERE ") != 1:
+        return None
+    return match.group(1).replace('"', "")
+
+
 def _repeat_fix(sql: str, django: bool) -> list[str]:
     if _IN_LIST in sql:
         return list(_BATCHED_FIX)
@@ -97,7 +116,16 @@ def _repeat_fix(sql: str, django: bool) -> list[str]:
         if " WHERE " not in sql.upper():
             return list(_AGGREGATE_ONCE_FIX)
         return list(_AGGREGATE_FIX_DJANGO if django else _AGGREGATE_FIX)
-    return list(_REPEAT_FIX_DJANGO if django else _REPEAT_FIX)
+    if django:
+        return list(_REPEAT_FIX_DJANGO)
+    column = _key_column(sql)
+    if column is None:
+        return list(_REPEAT_FIX)
+    return [
+        *_REPEAT_FIX,
+        f"       here: WHERE {column} IN (...) with every value, then match",
+        f"       the rows on {column}",
+    ]
 
 
 def _across(finding: Detection, noun: str) -> str:

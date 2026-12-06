@@ -118,6 +118,8 @@ E     the same statement ran 3 times
 E     first at app/customers.py:9 in fetch_customers
 E     kind: repeated-statement  label: SELECT customer.id, customer.name FROM customer WHERE customer.id = ?
 E     fix: fetch all rows in one query (WHERE id IN (...)) instead of in a loop
+E            here: WHERE customer.id IN (...) with every value, then match
+E            the rows on customer.id
 =========================== short test summary info ============================
 FAILED tests/test_queries.py::test_fetch_customers - pytest_queryguard.NPlusO...
 ========================= 1 failed, 1 passed in 0.05s ==========================

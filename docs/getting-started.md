@@ -185,6 +185,8 @@ queryguard: N+1 detected
   kind: repeated-statement  label: SELECT customer.id, customer.name FROM customer WHERE customer.id = ?
   docs: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#repeated-statement
   fix: fetch all rows in one query (WHERE id IN (...)) instead of in a loop
+       here: WHERE customer.id IN (...) with every value, then match
+       the rows on customer.id
 ____________________________ test_rename_customers _____________________________
 queryguard: expected at most 2 queries, got 4
 

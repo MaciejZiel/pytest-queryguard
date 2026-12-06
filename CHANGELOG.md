@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The fix of a `repeated-statement` finding whose statement filters on one
+  column against one parameter (`WHERE customer.id = ?`, what `session.get()`
+  or a lookup in a loop runs) names that column: `here: WHERE customer.id IN
+  (...) with every value, then match the rows on customer.id`. Django findings
+  keep their `in_bulk()` / `filter(pk__in=...)` fix.
+
 ## [1.2.0rc3] - 2026-12-05
 
 Third release candidate for 1.2.0, with fixes from running rc2 on the test suites of sqladmin, starlette-admin and mealie. Each request a test sends through a Starlette, FastAPI, Litestar or Flask test client now counts on its own, so requests from separate lines or a loop are no longer reported as the application's N+1 when the app runs in another thread or task (`TestClient`, `def` endpoints, `BaseHTTPMiddleware`). The experimental `sync-in-async` check skips the lifespan and direct calls from async tests, and names and locates the async function that blocks. Install with `pip install --pre pytest-queryguard`.

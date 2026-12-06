@@ -63,6 +63,8 @@ tests/test_orders.py::test_fetch_customers
     kind: repeated-statement  label: SELECT customer.id, customer.name FROM customer WHERE customer.id = ?
     docs: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#repeated-statement
     fix: fetch all rows in one query (WHERE id IN (...)) instead of in a loop
+           here: WHERE customer.id IN (...) with every value, then match
+           the rows on customer.id
 
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
 2 passed, 1 deselected, 2 warnings in 0.05s
@@ -202,6 +204,8 @@ queryguard: N+1 detected
   kind: repeated-statement  label: SELECT customer.id FROM customer WHERE customer.name = ?
   docs: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#repeated-statement
   fix: fetch all rows in one query (WHERE id IN (...)) instead of in a loop
+       here: WHERE customer.name IN (...) with every value, then match
+       the rows on customer.name
 =========================== short test summary info ============================
 FAILED tests/test_new.py::test_customer_ids_by_name - Failed: queryguard: N+1...
 1 failed, 2 passed, 1 deselected in 0.09s
