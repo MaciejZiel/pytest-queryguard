@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
@@ -167,6 +168,17 @@ def _display_path(filename: str, cwd: Path | None) -> str:
         return path.relative_to(base).as_posix()
     except ValueError:
         return filename
+
+
+def shown_path(path: Path, root: Path | None) -> str:
+    """A path for the terminal: relative to the root when inside it, as in findings."""
+    return _display_path(os.path.normpath(path), root)
+
+
+def path_error(exc: Exception, path: Path, root: Path | None) -> str:
+    """The text of an error about ``path``, with the path as ``shown_path()`` prints it."""
+    # the messages are built with f"{path}", so this is the spelling to replace
+    return str(exc).replace(str(path), shown_path(path, root))
 
 
 def _location(site: CallSite, cwd: Path | None) -> str:
@@ -1052,6 +1064,34 @@ def format_stale_ignores(
 
 
 _STALE_BASELINE_SHOWN = 20
+
+
+def format_baseline_update(
+    path: str,
+    before: frozenset[tuple[str, str, str | None, str | None]],
+    after: frozenset[tuple[str, str, str | None, str | None]],
+    narrowed: bool,
+    kept: frozenset[tuple[str, str, str | None, str | None]],
+) -> str:
+    """The summary of a baseline update (``baseline.updated``) written to ``path``."""
+    noun = "entry" if len(after) == 1 else "entries"
+    text = (
+        f"{path}: {len(after)} {noun} "
+        f"({len(after - before)} added, {len(before - after)} removed)"
+    )
+    if narrowed and kept:
+        reason = "its test did not run" if len(kept) == 1 else "their tests did not run"
+        noun = "entry" if len(kept) == 1 else "entries"
+        text += (
+            f"\nthis run did not cover the whole suite: {len(kept)} {noun} kept "
+            f"because {reason}"
+        )
+    elif narrowed:
+        text += (
+            "\nthis run did not cover the whole suite, but no entry belonged to "
+            "a test that did not run"
+        )
+    return text
 
 
 def format_stale_baseline(

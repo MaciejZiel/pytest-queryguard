@@ -8,7 +8,9 @@ fix at once. A baseline file records them, so that:
 - an entry that no longer matches anything is listed, so the file can be
   pruned as the code gets fixed.
 
-The baseline applies to the pytest plugin and to every finding kind
+The baseline applies to the pytest plugin, to Django's own test runner
+(`manage.py test` with `QueryGuardRunner`, since 1.3.0, see
+[Django](django.md#without-pytest-managepy-test)), and to every finding kind
 (`relationship-load`, `repeated-statement`, `column-load`, `write-loop`,
 `unused-eager-load`, `unused-columns`, `cartesian-load`, `missing-index`,
 `queryset-len` and `sync-in-async`). `QueryLog.assert_no_nplusone()` does not read it.

@@ -432,8 +432,9 @@ command-line flags are marked `EXPERIMENTAL` in `pytest --help`.
   [MCP server](mcp.md).
 - The Django test runner for `manage.py test` (since 1.1.0),
   `pytest_queryguard.django`: `QueryGuardRunner`, `QueryGuardTestCase`, the
-  `QUERYGUARD` setting and its keys, `--queryguard-mode`, and the failures
-  and warnings it reports. It is used only when you set it as `TEST_RUNNER`
+  `QUERYGUARD` setting and its keys, `--queryguard-mode`,
+  `--queryguard-update-baseline` (since 1.3.0), and the failures and
+  warnings it reports. It is used only when you set it as `TEST_RUNNER`
   or mix it into a test case, so it changes nothing for a project that does
   not. See [Django](django.md#without-pytest-managepy-test).
 - Route budgets in pytest (since 1.1.0): `queryguard_route_budgets`,
@@ -449,7 +450,7 @@ each fix names (`select_related()`, `prefetch_related()`, `only()`) and the
 Django versions and databases CI tests, which follow the deprecation policy
 since 1.1.0; and, for the experimental runner,
 `pytest_queryguard.django.__all__`, `QueryGuardRunner`'s `--queryguard-mode`
-and its keyword argument, and the keys and defaults of `QUERYGUARD` (the ini
+and `--queryguard-update-baseline` and their keyword arguments, and the keys and defaults of `QUERYGUARD` (the ini
 options' names without the prefix). The wording around a fix is not public,
 as for SQLAlchemy.
 

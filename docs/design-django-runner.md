@@ -81,11 +81,13 @@ passing test's output.
 `settings.QUERYGUARD`, a dict with the ini options' names without the
 `queryguard_` prefix: `mode`, `relationship_threshold`, `repeat_threshold`,
 `small_repeat_threshold`, `column_load_threshold`, `write_loop_threshold`,
-`scope`, `test_code`, `fail_on`, `ignore`, `max_events`, `stack_depth`, with
-the plugin's defaults and checks. An unknown name is an error, so a typo or
-an option that needs pytest (baseline, JSON, SARIF, budget files, strict
-mode, index check) does not pass silently. `--queryguard-mode` on the command
-line wins over the settings. `pytest.ini` and `pyproject.toml` are not read:
+`scope`, `test_code`, `fail_on`, `ignore`, `max_events`, `stack_depth` and
+`baseline` (since 1.3.0), with the plugin's defaults and checks. An unknown
+name is an error, so a typo or an option that needs pytest (JSON, SARIF,
+budget files, strict mode, index check) does not pass silently.
+`--queryguard-mode` on the command line wins over the settings;
+`--queryguard-update-baseline` is a command-line option only, as under
+pytest, so that no settings file turns it on for everyone. `pytest.ini` and `pyproject.toml` are not read:
 one project may run both runners with different settings.
 
 Bad settings raise `ImproperlyConfigured` when the runner is created, before
@@ -99,6 +101,27 @@ modules; the rest is unchanged (`tests/` and `test/` folders below the
 working directory, which is the root, factories, `conftest.py`). Doctests'
 modules are not added.
 
+## Baseline (since 1.3.0)
+
+The file, its identities (`baseline.key`) and its matching are the plugin's
+(`baseline.load`, `baseline.split`, `baseline.write`), so one file works
+under both runners. The plugin's session-level parts are shared, not copied:
+`baseline.updated()` (which entries an update writes, and which a partial run
+keeps), `baseline.stale()` and the summary texts in `messages.py`. Paths are
+relative to the current directory, the runner's root for findings; pytest's
+are relative to the rootdir, the same directory in the usual layout.
+
+Each test records the identities of its findings after the ignore patterns
+(baselined or not) and its `(file, method)`, as the plugin's `seen` and
+`executed`; the baselined findings are then dropped, or all of them during an
+update. `run_suite()` lists the stale entries or writes the file after the
+suite ran, before the test databases are destroyed. The run is partial with
+test labels other than the default `.`, `--tag`, `--exclude-tag` or `-k`;
+an update refuses to write after `--failfast` stopped the run
+(`result.shouldStop`), after an internal error, or when the loader put a
+`_FailedTest` in the suite (a module that did not import, like the plugin's
+collection error).
+
 ## `--parallel`
 
 Django runs each subsuite in a worker with `RemoteTestRunner` and its
@@ -110,10 +133,20 @@ With `spawn` or `forkserver` the command-line options go to the workers
 through Django's `process_setup` hook. Failures travel back as ordinary
 `AssertionError`s; warnings are shown by the worker on its stderr.
 
+With a baseline, each worker loads the file and filters its own findings.
+After each subsuite, `QueryGuardRemoteTestRunner` appends one more event to
+the ones Django pickles back: the identities the subsuite saw, the tests that
+ran and whether measurement failed in the worker. The suite's
+`handle_event()` takes that event before Django's replay (which would look
+it up as a result method) and merges it into the main process, which then
+lists the stale entries or writes the file once, as for a serial run. A run
+whose pool Django terminated (`--failfast`) leaves `result.shouldStop` set,
+so a partial set of findings is never written.
+
 ## Not in this first version
 
 Budgets per test (the `max_queries()` context manager works, as
-anywhere), the baseline, JSON, SARIF, the summary at the end of the run,
-strict mode and the index check. Each needs a session-level part (merging
-the workers' results, writing files) that the pytest plugin has and the
-runner does not yet.
+anywhere), JSON, SARIF, the summary at the end of the run, strict mode and
+the index check. Each needs a session-level part (merging the workers'
+results, writing files) that the pytest plugin has; the runner has one for
+the baseline since 1.3.0, which the others can extend.

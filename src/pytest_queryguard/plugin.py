@@ -91,6 +91,7 @@ from .ignores import IgnoreRule, apply_rules, check_kind, parse_rules
 from .indexes import scan_key, select_findings, table_label
 from .messages import (
     _display_path,
+    format_baseline_update,
     format_budget,
     format_failure,
     format_findings,
@@ -106,6 +107,8 @@ from .messages import (
     make_finding,
     make_findings,
     make_index_finding,
+    path_error,
+    shown_path,
     swap_root,
 )
 from .warnings import (
@@ -1077,15 +1080,8 @@ def _patch_path(config: pytest.Config) -> Path | None:
     return _output_path(config, "queryguard_write_patch", "--queryguard-write-patch")
 
 
-def _shown(path: Path, root: Path | None) -> str:
-    """A path for the terminal: relative to the rootdir when inside it, as in findings."""
-    return _display_path(os.path.normpath(path), root)
-
-
-def _file_error(exc: Exception, path: Path, root: Path | None) -> str:
-    """The text of an error about ``path``, with the path as ``_shown()`` prints it."""
-    # the messages are built with f"{path}", so this is the spelling to replace
-    return str(exc).replace(str(path), _shown(path, root))
+_shown = shown_path
+_file_error = path_error
 
 
 def _read_settings(config: pytest.Config) -> _Settings:
@@ -2908,19 +2904,8 @@ def _update_baseline(
         settings.baseline_failed = "not updated: --collect-only runs no tests"
         return
     before = settings.baseline or frozenset()
-    after = frozenset(settings.seen)
     narrowed = _run_is_narrowed(session.config, settings.deselected)
-    kept: frozenset[Identity] = frozenset()
-    if narrowed:
-        # only tests that ran may replace their entries; an entry whose
-        # (file, function) is no test that ran stays, whether its test was
-        # left out or deleted (a full run prunes it)
-        kept = frozenset(
-            entry
-            for entry in before - after
-            if (entry[2], entry[3]) not in settings.executed
-        )
-        after = after | kept
+    after, kept = baselines.updated(before, settings.seen, settings.executed, narrowed)
     try:
         baselines.write(path, after)
     except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
@@ -2928,24 +2913,9 @@ def _update_baseline(
             f"could not write {_shown(path, settings.rootpath)}: {exc}"
         )
         return
-    noun = "entry" if len(after) == 1 else "entries"
-    text = (
-        f"{_shown(path, settings.rootpath)}: {len(after)} {noun} "
-        f"({len(after - before)} added, {len(before - after)} removed)"
+    settings.baseline_written = format_baseline_update(
+        _shown(path, settings.rootpath), before, after, narrowed, kept
     )
-    if narrowed and kept:
-        reason = "its test did not run" if len(kept) == 1 else "their tests did not run"
-        noun = "entry" if len(kept) == 1 else "entries"
-        text += (
-            f"\nthis run did not cover the whole suite: {len(kept)} {noun} kept "
-            f"because {reason}"
-        )
-    elif narrowed:
-        text += (
-            "\nthis run did not cover the whole suite, but no entry belonged to "
-            "a test that did not run"
-        )
-    settings.baseline_written = text
 
 
 def _write_baseline_summary(
@@ -2974,14 +2944,12 @@ def _write_baseline_summary(
         or settings.baseline_path is None
     ):
         return
-    unmatched = (settings.baseline or frozenset()) - settings.seen
-    if settings.run_partial:
-        # only an entry of a test that ran can be told stale, as in a partial
-        # update (an entry outside the tests is never)
-        unmatched = frozenset(
-            entry for entry in unmatched if (entry[2], entry[3]) in settings.executed
-        )
-    stale = baselines.sorted_identities(unmatched)
+    stale = baselines.stale(
+        settings.baseline or frozenset(),
+        settings.seen,
+        settings.executed,
+        settings.run_partial,
+    )
     lines = format_stale_baseline(
         stale, _shown(settings.baseline_path, settings.rootpath)
     )

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The baseline under Django's own test runner (`manage.py test` with `QueryGuardRunner`, experimental): `QUERYGUARD = {"baseline": "queryguard-baseline.json"}` and `python manage.py test --queryguard-update-baseline`. Baselined findings do not fail or warn, new ones do, and stale entries are listed after the run. The file and its matching are the plugin's, so one file works under pytest and `manage.py test`; with `--parallel` the workers send their findings to the main process, which writes the file once. Partial runs (test labels, `--tag`, `--exclude-tag`, `-k`) keep the entries of the tests that did not run, as under pytest.
+
 ## [1.2.0rc3] - 2026-12-05
 
 Third release candidate for 1.2.0, with fixes from running rc2 on the test suites of sqladmin, starlette-admin and mealie. Each request a test sends through a Starlette, FastAPI, Litestar or Flask test client now counts on its own, so requests from separate lines or a loop are no longer reported as the application's N+1 when the app runs in another thread or task (`TestClient`, `def` endpoints, `BaseHTTPMiddleware`). The experimental `sync-in-async` check skips the lifespan and direct calls from async tests, and names and locates the async function that blocks. Install with `pip install --pre pytest-queryguard`.

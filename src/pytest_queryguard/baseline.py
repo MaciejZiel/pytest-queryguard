@@ -346,6 +346,53 @@ def load(path: Path) -> frozenset[Identity]:
     return parse(text, path)
 
 
+# (file, function) of a test that ran, as an entry names its call site
+TestKey = tuple[str | None, str]
+
+
+def updated(
+    before: frozenset[Identity],
+    seen: Iterable[Identity],
+    executed: Iterable[TestKey],
+    narrowed: bool,
+) -> tuple[frozenset[Identity], frozenset[Identity]]:
+    """(the entries an update writes, those of them kept from ``before``).
+
+    A full run writes what it saw. After a run that did not aim at the whole
+    suite, only tests that ran may replace their entries: an entry whose
+    (file, function) is no test that ran stays, whether its test was left
+    out or deleted (a full run prunes it).
+    """
+    after = frozenset(seen)
+    if not narrowed:
+        return after, frozenset()
+    ran = frozenset(executed)
+    kept = frozenset(
+        entry for entry in before - after if (entry[2], entry[3]) not in ran
+    )
+    return after | kept, kept
+
+
+def stale(
+    baseline: frozenset[Identity],
+    seen: Iterable[Identity],
+    executed: Iterable[TestKey],
+    partial: bool,
+) -> list[Identity]:
+    """The entries no finding matched, sorted.
+
+    After a partial run, only an entry of a test that ran can be told stale,
+    as in a partial update (an entry outside the tests is never).
+    """
+    unmatched = baseline - frozenset(seen)
+    if partial:
+        ran = frozenset(executed)
+        unmatched = frozenset(
+            entry for entry in unmatched if (entry[2], entry[3]) in ran
+        )
+    return sorted_identities(unmatched)
+
+
 def split(
     findings: Iterable[Finding], baseline: frozenset[Identity]
 ) -> tuple[list[Finding], list[Finding]]:

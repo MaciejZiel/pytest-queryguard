@@ -187,7 +187,7 @@ same defaults and values: `mode` (`fail`, `warn`, `off`),
 `relationship_threshold`, `repeat_threshold`, `small_repeat_threshold`,
 `column_load_threshold`, `write_loop_threshold`, `scope`, `test_code`,
 `queryset_len` (since 1.2.0), `fail_on`, `ignore` (a list of [ignore patterns](ignoring.md)),
-`max_events` and `stack_depth`. `python manage.py test --queryguard-mode=warn`
+`max_events`, `stack_depth` and `baseline` (since 1.3.0, see below). `python manage.py test --queryguard-mode=warn`
 overrides `mode`; the command line wins over `QUERYGUARD`, which wins over
 the defaults. `pytest.ini` and `pyproject.toml` are not read. An unknown name
 or a bad value stops the run with `ImproperlyConfigured` before the test
@@ -208,16 +208,55 @@ under pytest: with the default `test_code = off` a loop in the test method or
 application run once per pass ([Loops of the test](how-detection-works.md#loops-of-the-test));
 a loop in a view, serializer or model method it calls is. `ignore()` blocks work as under pytest.
 
+**Baseline** (since 1.3.0). A [baseline](baseline.md) file lets a project
+that adopts the runner with many N+1s fail only on new ones. Name it in the
+settings and create it once:
+
+```text
+QUERYGUARD = {"baseline": "queryguard-baseline.json"}
+```
+
+```bash
+python manage.py test --queryguard-update-baseline
+```
+
+and commit the file. A finding whose entry is in the file then does not fail
+or warn, every other finding behaves as before, and an entry that no finding
+matched is listed after the run, as under pytest:
+
+```text
+queryguard: stale baseline entries
+1 baseline entry in queryguard-baseline.json matched no finding in this run:
+  relationship-load Book.publisher (library/listing.py, book_lines)
+They are fixed, or this run did not cover them. After a full run, prune them with --queryguard-update-baseline.
+```
+
+The file and its matching are the plugin's, so one file works under
+`manage.py test` and under pytest, when both run from the same directory:
+the path in `QUERYGUARD` and the `file` of each entry are relative to the
+current directory, which is pytest's rootdir in the usual layout
+(`manage.py` next to `pyproject.toml`). As under pytest, a run with test
+labels, `--tag`, `--exclude-tag` or `-k` is partial: an update replaces only
+the entries of the tests that ran, and the stale list shows only theirs. An
+update does not write the file after `--failfast` stopped the run, after a
+test module failed to import, or after an internal error, and says so. A
+missing or invalid file stops the run with `ImproperlyConfigured` before the
+test database is created; `--queryguard-update-baseline` replaces it. With
+the `QueryGuardTestCase` mixin under another runner the file is applied to
+the findings, but there is no stale list and no update.
+
 **`--parallel`** works, with `fork`, `spawn` and `forkserver` workers: each
 worker measures its tests and the failures come back as any test failure;
-warnings are printed by the worker. A `QueryGuardRunner` subclass with a
+warnings are printed by the worker. With a baseline, each worker filters its
+own findings and sends what it found to the main process, which lists the
+stale entries or writes the file once, as a serial run does. A `QueryGuardRunner` subclass with a
 `parallel_test_suite` of its own must subclass `QueryGuardParallelTestSuite`;
 otherwise the run stops with `ImproperlyConfigured`, as its workers would
 measure nothing.
 
 **Not available without pytest** (yet): the `max_queries` marker and the
-budget file (the `max_queries()` context manager works), the
-baseline, `--queryguard-json`, SARIF, the end-of-run summary, strict mode and
+budget file (the `max_queries()` context manager works),
+`--queryguard-json`, SARIF, the end-of-run summary, strict mode and
 the index check. They need pytest-django and the plugin. The runner (new in
 1.1.0) is [experimental](stability.md#experimental), unlike the rest of the
 Django support: its settings and reports may change in a minor release. See the [design note](design-django-runner.md).
@@ -501,7 +540,7 @@ SQLAlchemy in the same project they work for its code as usual.
 | Fix patches (`--queryguard-write-patch`, `--queryguard-show-patch`) | A patch adds a loader option at the line of the parents' query. In Django that query is often a class attribute (`queryset = Book.objects.all()` of a generic view), a manager method or a chain built over several lines, so a patch would be wrong as often as right. Each message names the code to add (`select_related("author")`). |
 | The static check (`python -m pytest_queryguard.lint`) | It reads SQLAlchemy relationships from the source. For Django it would have to resolve models, managers and querysets across files, which a test run sees directly. |
 
-`QueryGuardRunner` (`manage.py test`) has no baseline, JSON, SARIF, budget
+`QueryGuardRunner` (`manage.py test`) has no JSON, SARIF, budget
 files, strict mode or index check yet: that is a gap of the runner, not of
 the Django support, see
 [Without pytest](#without-pytest-managepy-test).
