@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - The baseline under Django's own test runner (`manage.py test` with `QueryGuardRunner`, experimental): `QUERYGUARD = {"baseline": "queryguard-baseline.json"}` and `python manage.py test --queryguard-update-baseline`. Baselined findings do not fail or warn, new ones do, and stale entries are listed after the run. The file and its matching are the plugin's, so one file works under pytest and `manage.py test`; with `--parallel` the workers send their findings to the main process, which writes the file once. Partial runs (test labels, `-p`, `--tag`, `--exclude-tag`, `-k`) keep the entries of the tests that did not run, as under pytest.
+- The per-test JSON report under Django's own test runner (`QueryGuardRunner`, experimental): `python manage.py test --queryguard-json=queryguard.json`, or `QUERYGUARD = {"json": "queryguard.json"}`. The format is pytest's `--queryguard-json`, read by `python -m pytest_queryguard.compare` and `trend`, and each test has the node id pytest gives it (`app/tests.py::BookTests::test_list`, relative to the current directory; unittest's dotted id for a test without such a file), so a `manage.py test` run compares with a pytest run. With `--parallel` the workers send their entries to the main process, which writes one file. `complete` is false after `--failfast`, Ctrl-C, a test module that failed to import or an internal error.
 
 ## [1.2.0rc3] - 2026-12-05
 

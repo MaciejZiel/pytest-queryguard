@@ -43,7 +43,7 @@ from django.test.runner import (
 )
 
 from . import baseline as baselines
-from . import blocks, queryset_len
+from . import blocks, queryset_len, testjson
 from .backends import install
 from .baseline import BaselineError, Identity, TestKey
 from .callsite import (
@@ -113,6 +113,9 @@ class Config:
     stack_depth: int = DEFAULT_STACK_DEPTH
     # the path of the baseline file, relative to the current directory
     baseline: str | None = None
+    # the path of the per-test JSON report, relative to the current directory;
+    # the one key that is no ini option: pytest has only --queryguard-json
+    json: str | None = None
 
     def fails(self, finding: Finding) -> bool:
         """True when the finding fails the test; else it is only a warning."""
@@ -180,8 +183,8 @@ def read_config(
     if unknown:
         raise ImproperlyConfigured(
             f"QUERYGUARD: unknown option(s) {', '.join(map(repr, unknown))}; "
-            f"known: {', '.join(sorted(_KNOWN))} (JSON, SARIF, budget files, "
-            "strict mode and the index check need pytest)"
+            f"known: {', '.join(sorted(_KNOWN))} (SARIF, budget files, strict "
+            "mode and the index check need pytest)"
         )
     values = {**raw, **{k: v for k, v in (overrides or {}).items() if v is not None}}
     kwargs: dict[str, Any] = {}
@@ -229,6 +232,8 @@ def read_config(
         kwargs["stack_depth"] = _integer("stack_depth", values["stack_depth"], 0)
     if "baseline" in values:
         kwargs["baseline"] = _path("baseline", values["baseline"])
+    if "json" in values:
+        kwargs["json"] = _path("json", values["json"])
     return Config(**kwargs)
 
 
@@ -261,11 +266,22 @@ class _State:
     baseline_previous_error: str | None = None
     # what the tests of this process found (baselined or not) and which ran,
     # for the stale entries and the update; a --parallel worker sends them
-    # to the main process after each subsuite (_BASELINE_EVENT)
+    # to the main process after each subsuite (_RESULTS_EVENT)
     seen: set[Identity] = field(default_factory=set)
     executed: set[TestKey] = field(default_factory=set)
-    # a worker could not measure (an internal error) or send its findings
-    baseline_incomplete: bool = False
+    # the JSON report: its path (None without one) and the entry of each
+    # test, by its pytest node id (_test_id); a worker sends its entries too
+    json_path: Path | None = None
+    tests: testjson.Tests = field(default_factory=dict)
+    # a worker could not measure (an internal error) or send its results
+    incomplete: bool = False
+
+    def collects(self) -> bool:
+        """Whether the run's results go to the main process: a baseline or a
+        JSON report needs them there."""
+        return self.config.mode != "off" and (
+            self.baseline is not None or self.json_path is not None
+        )
 
     def note_tests(self, tests: Iterable[Any]) -> None:
         """The files of these tests' modules are test code."""
@@ -298,6 +314,8 @@ def _get_state() -> _State:
         state = _State(config, root, test_code)
         # before the hooks: a bad file must leave nothing installed
         _read_baseline(state, update=bool(_overrides.get("update_baseline")))
+        if config.json is not None:
+            state.json_path = root / config.json
         if config.mode != "off" and not _plugin_active():
             # (under the pytest plugin, which measures, its own values stay)
             install()
@@ -436,6 +454,8 @@ def _finish(test: unittest.TestCase, measurement: _Measurement) -> None:
                 state.executed.add(key)
         except Exception as exc:  # noqa: BLE001  # a bug here must never break the suite
             record_error(exc, "baseline")
+    # a test that failed is counted too, as under pytest
+    _record_counts(test, collector, state)
     outcome = getattr(test, "_outcome", None)
     if outcome is not None and (
         not outcome.success or getattr(outcome, "expectedFailure", None)
@@ -479,7 +499,15 @@ def _end(test: Any) -> None:
     if measurement is None:
         return
     if not measurement.done:
-        _stop(measurement)
+        collector = _stop(measurement)
+        if (
+            collector is not None
+            and _state is not None
+            and not getattr(type(test), "__unittest_skip__", False)
+        ):
+            # skipped by its decorator: pytest's call phase runs it (and
+            # unittest skips it there); a skipped class it never calls
+            _record_counts(test, collector, _state)
         # a skip returns before the cleanups run: drop ours, which holds the test
         cleanups = getattr(test, "_cleanups", None)
         if isinstance(cleanups, list):
@@ -494,6 +522,24 @@ def _end(test: Any) -> None:
                 shown.message, shown.category, shown.filename, shown.lineno
             )
     measurement.shown = []
+
+
+def _record_counts(
+    test: unittest.TestCase, collector: QueryCollector, state: _State
+) -> None:
+    """The test's entry in the JSON report, as the plugin's ``_record``."""
+    # after an internal error the hooks stop recording: a count would be wrong
+    if state.json_path is None or internal_error() is not None:
+        return
+    try:
+        nodeid = _test_id(test, state.root)
+        if nodeid is None:
+            return
+        testjson.record_counts(state.tests, nodeid, collector)
+        # no marker under the runner: the max_queries() context manager only
+        state.tests[nodeid]["max_queries_marker"] = False
+    except Exception as exc:  # noqa: BLE001  # a bug here must never break the suite
+        record_error(exc, "JSON report")
 
 
 def _analyse(
@@ -534,6 +580,10 @@ def _analyse(
             findings = apply_rules(findings, config.ignore)[0]
             if left_out:
                 left_out = apply_rules(left_out, config.ignore)[0]
+        nodeid = _test_id(test, root) if state.json_path is not None else None
+        if nodeid is not None:
+            # after the ignores, before the baseline, as the plugin's _note_found
+            testjson.record_findings(state.tests, nodeid, findings, state.baseline)
         if state.baseline is not None:
             findings = _apply_baseline(state, findings, left_out)
         note = ""
@@ -567,16 +617,40 @@ def _apply_baseline(
     return baselines.split(findings, baseline)[0]
 
 
+def _relative_file(path: str, root: Path) -> str | None:
+    """``path`` relative to the root, with ``/``; None when outside it."""
+    try:
+        return Path(path).relative_to(root).as_posix()
+    except ValueError:
+        return None
+
+
 def _test_key(test: unittest.TestCase, root: Path) -> TestKey | None:
     """(root-relative file, method) of a test, as the plugin's ``_test_key``."""
     path = _module_file(test)
     if path is None:
         return None
-    try:
-        file = Path(path).relative_to(root).as_posix()
-    except ValueError:
-        file = path
-    return file, test._testMethodName
+    return _relative_file(path, root) or path, test._testMethodName
+
+
+def _test_id(test: unittest.TestCase, root: Path) -> str | None:
+    """The node id pytest gives the test: ``path/test_x.py::Class::method``.
+
+    The path is the module's file relative to the root (the current
+    directory, pytest's rootdir in the usual layout). unittest's dotted id
+    (``package.test_x.Class.method``) when there is no such file: a module
+    outside the root or without a file, a doctest, a class defined in a
+    function. None for the loader's stand-in of a module that did not
+    import, which pytest reports as a collection error, not a test.
+    """
+    if isinstance(test, unittest.loader._FailedTest):  # type: ignore[attr-defined]
+        return None
+    path = _module_file(test)
+    file = _relative_file(path, root) if path is not None else None
+    qualname = type(test).__qualname__
+    if file is None or "<" in qualname:
+        return test.id()
+    return "::".join((file, *qualname.split("."), test._testMethodName))
 
 
 def _detect(
@@ -716,8 +790,9 @@ def _own(err: Any) -> Any:
 
 
 # The event a --parallel worker adds after the events of a subsuite: what its
-# tests found and which ran, for the baseline of the main process
-_BASELINE_EVENT = "queryguard_baseline"
+# tests found and which ran, for the baseline of the main process, and their
+# entries of the JSON report
+_RESULTS_EVENT = "queryguard_results"
 
 
 class QueryGuardRemoteTestRunner(RemoteTestRunner):  # type: ignore[misc]
@@ -733,22 +808,24 @@ class QueryGuardRemoteTestRunner(RemoteTestRunner):  # type: ignore[misc]
             raise
         except Exception as exc:  # noqa: BLE001  # a bug here must never break the suite
             record_error(exc, "test modules")
-        if state is None or state.baseline is None or state.config.mode == "off":
+        if state is None or not state.collects():
             return super().run(test)
         # a worker runs several subsuites: each sends its own
         state.seen.clear()
         state.executed.clear()
+        state.tests.clear()
         result = super().run(test)
         try:
-            payload = (
-                frozenset(state.seen),
-                frozenset(state.executed),
-                internal_error() is not None,
-            )
+            payload = {
+                "seen": frozenset(state.seen),
+                "executed": frozenset(state.executed),
+                "tests": dict(state.tests),
+                "incomplete": internal_error() is not None,
+            }
         except Exception as exc:  # noqa: BLE001  # a bug here must never break the suite
-            record_error(exc, "sending the baseline findings")
-            payload = (frozenset(), frozenset(), True)
-        result.events.append((_BASELINE_EVENT, payload))
+            record_error(exc, "sending the results")
+            payload = {"incomplete": True}
+        result.events.append((_RESULTS_EVENT, payload))
         return result
 
 
@@ -762,26 +839,26 @@ class QueryGuardParallelTestSuite(ParallelTestSuite):  # type: ignore[misc]
     process_setup = _process_setup
 
     def handle_event(self, result: Any, tests: Any, event: Any) -> None:
-        if event and event[0] == _BASELINE_EVENT:
-            _merge_baseline(event[1])
+        if event and event[0] == _RESULTS_EVENT:
+            _merge_results(event[1])
             return
         super().handle_event(result, tests, event)
 
 
-def _merge_baseline(payload: Any) -> None:
+def _merge_results(payload: Any) -> None:
     """In the main process: what the tests of a worker's subsuite found."""
     state = _state
-    if state is None or state.baseline is None:
+    if state is None or not state.collects():
         return
     try:
-        seen, executed, incomplete = payload
-        state.seen.update(seen)
-        state.executed.update(executed)
-        if incomplete:
-            state.baseline_incomplete = True
+        state.seen.update(payload.get("seen", ()))
+        state.executed.update(payload.get("executed", ()))
+        testjson.merge(state.tests, payload.get("tests", {}))
+        if payload["incomplete"]:
+            state.incomplete = True
     except Exception as exc:  # noqa: BLE001  # a bug here must never break the suite
-        state.baseline_incomplete = True
-        record_error(exc, "merging the baseline findings of a --parallel worker")
+        state.incomplete = True
+        record_error(exc, "merging the results of a --parallel worker")
 
 
 _result_classes: dict[type, type] = {}
@@ -816,7 +893,8 @@ class QueryGuardRunner(DiscoverRunner):  # type: ignore[misc]
 
     ``TEST_RUNNER = "pytest_queryguard.django.QueryGuardRunner"``, configured
     by ``QUERYGUARD = {...}`` in the settings and ``--queryguard-mode``;
-    ``--queryguard-update-baseline`` writes ``QUERYGUARD["baseline"]``.
+    ``--queryguard-update-baseline`` writes ``QUERYGUARD["baseline"]``, and
+    ``--queryguard-json`` (or ``QUERYGUARD["json"]``) the per-test report.
     """
 
     parallel_test_suite = QueryGuardParallelTestSuite
@@ -826,6 +904,7 @@ class QueryGuardRunner(DiscoverRunner):  # type: ignore[misc]
         *args: Any,
         queryguard_mode: str | None = None,
         queryguard_update_baseline: bool = False,
+        queryguard_json: str | None = None,
         **kwargs: Any,
     ):
         super().__init__(*args, **kwargs)
@@ -839,10 +918,14 @@ class QueryGuardRunner(DiscoverRunner):  # type: ignore[misc]
             _overrides["mode"] = queryguard_mode
         if queryguard_update_baseline:
             _overrides["update_baseline"] = True
+        if queryguard_json is not None:
+            if isinstance(queryguard_json, str) and not queryguard_json.strip():
+                raise ImproperlyConfigured("--queryguard-json needs a path")
+            _overrides["json"] = queryguard_json
         self._queryguard_parallel = False
         self._queryguard_wrapped = False
         # whether the run aims at less than the whole suite, or a test module
-        # did not load: for the baseline (_finish_baseline)
+        # did not load: for the baseline and the JSON report (_finish_run)
         self._queryguard_narrowed = False
         self._queryguard_load_failed = False
         # bad settings stop the run here, before a database is created
@@ -864,11 +947,19 @@ class QueryGuardRunner(DiscoverRunner):  # type: ignore[misc]
             help="pytest-queryguard: write the findings of this run to the "
             "baseline file (QUERYGUARD['baseline']) instead of failing on them.",
         )
+        parser.add_argument(
+            "--queryguard-json",
+            default=None,
+            metavar="PATH",
+            help="pytest-queryguard: write each test's statement counts and "
+            "findings to PATH as JSON, to compare runs; overrides "
+            "QUERYGUARD['json'].",
+        )
 
     def build_suite(self, *args: Any, **kwargs: Any) -> Any:
         suite = super().build_suite(*args, **kwargs)
         state = _get_state()
-        if state.baseline is not None:
+        if state.baseline is not None or state.json_path is not None:
             labels = args[0] if args else kwargs.get("test_labels")
             self._queryguard_narrowed = bool(
                 (labels and list(labels) != ["."])
@@ -919,18 +1010,66 @@ class QueryGuardRunner(DiscoverRunner):  # type: ignore[misc]
         )
 
     def run_suite(self, suite: Any, **kwargs: Any) -> Any:
-        result = super().run_suite(suite, **kwargs)
+        try:
+            result = super().run_suite(suite, **kwargs)
+        except BaseException:
+            # Ctrl-C (or an error of the runner): the report of the tests so
+            # far, marked incomplete, as the plugin writes it
+            with contextlib.suppress(Exception):
+                self._finish_run(None)
+            raise
+        self._finish_run(result)
+        return result
+
+    def _finish_run(self, result: Any) -> None:
+        """After the suite (``result`` None when it was interrupted): the
+        baseline and the JSON report, and the lines that tell about them."""
         state = _state
-        if state is not None and state.baseline is not None:
+        if state is None or (state.baseline is None and state.json_path is None):
+            return
+        lines: list[str] = []
+        if state.baseline is not None and result is not None:
             try:
-                lines = self._finish_baseline(state, result)
+                lines += self._finish_baseline(state, result)
             except Exception as exc:  # noqa: BLE001  # a bug here must never break the suite
                 record_error(exc, "baseline")
-                lines = []
-            _report_internal_error(state)
-            if lines:
-                sys.stderr.write("\n" + "\n".join(lines) + "\n")
-        return result
+        if state.json_path is not None:
+            try:
+                lines += self._write_json(state, result)
+            except Exception as exc:  # noqa: BLE001  # a bug here must never break the suite
+                record_error(exc, "JSON report")
+        _report_internal_error(state)
+        if lines:
+            sys.stderr.write("\n" + "\n".join(lines) + "\n")
+
+    def _write_json(self, state: _State, result: Any) -> list[str]:
+        """Write the JSON report, as the plugin's ``_write_json``; the lines
+        to show at the end of the run."""
+        path = state.json_path
+        if path is None:
+            return []
+        shown = shown_path(path, state.root)
+        complete = not (
+            result is None
+            or getattr(result, "shouldStop", False)
+            or state.incomplete
+            or internal_error() is not None
+            or self._queryguard_load_failed
+        )
+        try:
+            testjson.write(
+                path, testjson.document(state.tests, testjson.tool_version(), complete)
+            )
+        except Exception as exc:  # noqa: BLE001  # a bug here must never break the suite
+            return [
+                "queryguard: JSON",
+                f"queryguard JSON could not write {shown}: {exc}",
+            ]
+        count = len(state.tests)
+        text = f"{shown}: {count} {'test' if count == 1 else 'tests'}"
+        if not complete:
+            text += " (incomplete: the run stopped early or measurement failed)"
+        return ["queryguard: JSON written", text]
 
     def _finish_baseline(self, state: _State, result: Any) -> list[str]:
         """Write the baseline (an update) or list its stale entries: the lines
@@ -938,7 +1077,7 @@ class QueryGuardRunner(DiscoverRunner):  # type: ignore[misc]
         path = state.root / (state.config.baseline or "")
         shown = shown_path(path, state.root)
         stopped = bool(getattr(result, "shouldStop", False))
-        incomplete = state.baseline_incomplete or internal_error() is not None
+        incomplete = state.incomplete or internal_error() is not None
         before = state.baseline or frozenset()
         if state.update_baseline:
             if self._queryguard_load_failed:
