@@ -143,9 +143,36 @@ def test_a_finding_from_several_tests_says_so_in_one_line() -> None:
     issues = _issues(_finding(count=3), _finding(count=4, line=20))
     (issue,) = issues
     assert issue["description"] == (
-        "Order.customer was lazy-loaded 3 times (in 2 tests, 7 times in total)"
+        "Order.customer was lazy-loaded 3 times "
+        "(one of 2 tests: 7 times in total, up to 4 in one test)"
     )
     assert issue["location"]["lines"]["begin"] == 12
+
+
+def test_a_description_without_the_label_names_it() -> None:
+    sql = "SELECT orders.id FROM orders WHERE orders.id = ?"
+    (issue,) = _issues(
+        _finding(
+            kind=KIND_REPEAT, label=sql, message="  the same statement ran 5 times"
+        )
+    )
+    assert issue["description"] == f"the same statement ran 5 times: {sql}"
+    (long,) = _issues(
+        _finding(kind=KIND_REPEAT, label="SELECT " + "x, " * 200, message="  ran")
+    )
+    assert len(long["description"]) == len("ran: ") + 200
+    assert long["description"].endswith("...")
+
+
+def test_the_prefix_is_part_of_the_fingerprint() -> None:
+    # GitLab merges the reports of all jobs: two subdirectories, two issues
+    (plain,) = _issues(_finding())
+    (a,) = _issues(_finding(), prefix="services/a")
+    (b,) = _issues(_finding(), prefix="services/b")
+    assert len({plain["fingerprint"], a["fingerprint"], b["fingerprint"]}) == 3
+    assert a["fingerprint"] == sarif.fingerprint(
+        (KIND_RELATIONSHIP, "Order.customer", "services/a/app/orders.py", "list_orders")
+    )
 
 
 @pytest.mark.parametrize("file", [None, "/abs/app.py", "C:\\abs\\app.py"])
@@ -327,6 +354,24 @@ def test_a_write_error_is_reported_not_raised(
     result.stdout.fnmatch_lines(
         ["*queryguard Code Quality could not write *gl.json: read-only*"]
     )
+
+
+def test_an_error_in_the_sarif_writer_does_not_stop_the_report(
+    project: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pytest_queryguard import plugin
+
+    def broken(settings: Any) -> None:
+        raise RuntimeError("SARIF broke")
+
+    monkeypatch.setattr(plugin, "_write_sarif", broken)
+    result = project.runpytest(
+        "--queryguard-sarif=qg.sarif", "--queryguard-codequality=gl.json"
+    )
+    result.assert_outcomes(failed=2)
+    assert len(_read(project.path / "gl.json")) == 2
+    result.stdout.fnmatch_lines(["*SARIF broke*"])
+    result.stdout.fnmatch_lines(["*gl.json: 2 issues"])
 
 
 def test_no_report_is_written_after_an_interrupted_run(

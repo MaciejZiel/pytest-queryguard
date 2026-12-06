@@ -439,15 +439,20 @@ new issues from old ones by the report of a pipeline there.
 - `fingerprint` is the SARIF fingerprint (`queryguardIdentity/v1`): a SHA-256
   of the finding's identity (kind, label, file, function), not of its line or
   count. A finding keeps its fingerprint when the code around it moves, so
-  GitLab does not report it as fixed and new again.
+  GitLab does not report it as resolved and new again. When pytest runs in a
+  subdirectory of the checkout (see `location.path` below), the file in the
+  hash is the path in the repository: GitLab merges the reports of all jobs
+  of a pipeline, and the same finding in two projects of a monorepo stays two
+  issues.
 - `severity` is `major` for a finding that fails its test (see
   `queryguard_mode` and `queryguard_fail_on`) and `minor` for one that only
   warns. A warning of `unused-eager-load` or `unused-columns`, which load
   more than the test reads rather than more queries per row, is `info`.
   `critical` and `blocker` are not used.
-- `description` is the first line of the finding's text, with the number of
-  tests and the total count when several tests found it. Like every message,
-  its wording is not stable.
+- `description` is the first line of the finding's text, with the label when
+  that line does not name it (the statement of a `repeated-statement`, cut at
+  200 characters), and the number of tests and the total count when several
+  tests found it. Like every message, its wording is not stable.
 - `location.path` is relative to the repository: when pytest runs in a
   subdirectory of the checkout, the plugin puts the rootdir's path below
   `CI_PROJECT_DIR` (set by GitLab) in front of it, as it does with
@@ -458,6 +463,10 @@ new issues from old ones by the report of a pipeline there.
   every run, `[]` when there is no finding. With pytest-xdist the controller
   writes it once. After an interrupted run or `--collect-only` it is not
   written and an existing file is left as it was, as for the SARIF file.
+
+Write the report from a run of the whole suite. A run narrowed with `-k`, a
+path or `--lf` reports the findings of the tests that ran, and GitLab lists
+those of the other tests as resolved.
 
 The report was checked against the format GitLab documents; it has not been
 run through a GitLab pipeline here.

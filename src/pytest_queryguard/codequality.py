@@ -34,24 +34,44 @@ def severity(kind: str, level: str) -> str:
     return SEVERITY_INFO if kind in _ADVICE_KINDS else SEVERITY_WARN
 
 
+# The longest label (a statement) the description shows in full.
+_LABEL_LIMIT = 200
+
+
 def _description(finding: Finding) -> str:
     # GitLab shows the description as one line in the merge request
     first = message_text(finding).splitlines()[0].strip() or finding.label
+    if finding.label not in first:
+        # "the same statement ran 5 times": which statement
+        label = finding.label
+        if len(label) > _LABEL_LIMIT:
+            label = label[: _LABEL_LIMIT - 3] + "..."
+        first = f"{first}: {label}"
     if finding.tests <= 1:
         return first
-    return f"{first} (in {finding.tests} tests, {finding.count} times in total)"
+    # the first line is the text of one test, the one with the earliest line
+    peak = finding.count if finding.peak is None else finding.peak
+    return (
+        f"{first} (one of {finding.tests} tests: {finding.count} times in total, "
+        f"up to {peak} in one test)"
+    )
 
 
 def _issue(finding: Finding, level: str, prefix: str) -> dict[str, Any] | None:
     path = sarif.rootdir_path(finding.file)
     if path is None:
         return None  # GitLab needs a file in the repository
+    identity = finding.identity
     if prefix:
         path = f"{prefix}/{path}"
+        # GitLab merges the reports of every job of a pipeline: the same
+        # identity under two subdirectories (a monorepo) is two issues
+        kind, label, file, function = identity
+        identity = (kind, label, f"{prefix}/{file}", function)
     return {
         "description": _description(finding),
         "check_name": sarif.rule_id(finding.kind),
-        "fingerprint": sarif.fingerprint(finding.identity),
+        "fingerprint": sarif.fingerprint(identity),
         "severity": severity(finding.kind, level),
         "location": {"path": path, "lines": {"begin": finding.line or 1}},
     }
@@ -60,8 +80,9 @@ def _issue(finding: Finding, level: str, prefix: str) -> dict[str, Any] | None:
 def build(store: sarif.Collected, prefix: str = "") -> tuple[list[dict[str, Any]], int]:
     """(the issues, number of findings left out for lack of a location).
 
-    ``prefix`` is put before every path (see ``sarif.workspace_prefix``); the
-    fingerprints are the SARIF ones, computed from the identity alone.
+    ``prefix`` is put before every path (see ``sarif.workspace_prefix``). The
+    fingerprints are the SARIF ones, of the identity alone, when the prefix is
+    empty; otherwise they hash the identity with the prefixed path.
     """
     issues: list[dict[str, Any]] = []
     omitted = 0

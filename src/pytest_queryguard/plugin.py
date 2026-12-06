@@ -2695,6 +2695,7 @@ def pytest_sessionfinish(
             output["queryguard_reported"] = []
         output["queryguard_incomplete"] = internal_error() is not None
         return
+    interrupted = True  # until known otherwise: no report from an unknown run
     try:
         if internal_error() is not None:
             settings.baseline_incomplete = True
@@ -2706,32 +2707,39 @@ def pytest_sessionfinish(
         )
         if settings.update_baseline:
             _update_baseline(session, settings, interrupted)
-        not_written = None
-        if session.config.getoption("collectonly", False):
-            # an empty report would close every alert or issue
-            not_written = (
-                "not written: --collect-only runs no tests; "
-                "an existing file is left as it was"
-            )
-        elif interrupted:
-            # a partial report would close those of the tests that never ran
-            not_written = (
-                "not written: the run was interrupted or did not finish "
-                "(collection error, Ctrl-C or internal error); "
-                "an existing file is left as it was"
-            )
-        if settings.sarif_path is not None:
+    except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
+        record_error(exc, "writing the baseline file")
+    not_written = None
+    if session.config.getoption("collectonly", False):
+        # an empty report would close every alert or issue
+        not_written = (
+            "not written: --collect-only runs no tests; "
+            "an existing file is left as it was"
+        )
+    elif interrupted:
+        # a partial report would close those of the tests that never ran
+        not_written = (
+            "not written: the run was interrupted or did not finish "
+            "(collection error, Ctrl-C or internal error); "
+            "an existing file is left as it was"
+        )
+    # each report in its own try: an error in one does not keep the other unwritten
+    if settings.sarif_path is not None:
+        try:
             if not_written is not None:
                 settings.sarif_failed = not_written
             else:
                 _write_sarif(settings)
-        if settings.codequality_path is not None:
+        except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
+            record_error(exc, "writing the SARIF file")
+    if settings.codequality_path is not None:
+        try:
             if not_written is not None:
                 settings.codequality_failed = not_written
             else:
                 _write_codequality(settings)
-    except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
-        record_error(exc, "writing the baseline, SARIF or Code Quality file")
+        except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
+            record_error(exc, "writing the Code Quality file")
 
 
 def _note_partial_run(
