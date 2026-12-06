@@ -1199,9 +1199,9 @@ def test_the_json_report_with_parallel(tmp_path: Path, start_method: str) -> Non
         pytest.skip("fork is the start method on Linux only")
     project = _project(tmp_path, PARALLEL_BASELINE, {"baseline": "qg-baseline.json"})
     baselines.write(project / "qg-baseline.json", [KNOWN])
-    # the start method, set as Python starts: a script of the project that
-    # set it (start.py) would be on the stack of the findings, in the serial
-    # run and in a forked worker, but not in a spawned one
+    # the start method, set as Python starts, so that serial and parallel
+    # runs both start with -m django (a script of the project would be on
+    # the findings' stack until the walk stops at unittest, #446)
     (tmp_path / "sitecustomize.py").write_text(
         "import multiprocessing\n"
         f"multiprocessing.set_start_method({start_method!r}, force=True)\n"
@@ -1235,7 +1235,11 @@ class Interrupted(TestCase):
 
 
 def test_the_json_report_of_a_run_that_stopped_is_incomplete(tmp_path: Path) -> None:
-    project = _project(tmp_path, JSON_CASES, {"json": "qg.json"})
+    project = _project(
+        tmp_path, JSON_CASES, {"json": "qg.json", "baseline": "qg-baseline.json"}
+    )
+    baselines.write(project / "qg-baseline.json", [KNOWN])
+    before = (project / "qg-baseline.json").read_bytes()
     path = project / "qg.json"
     incomplete = "(incomplete: the run stopped early or measurement failed)"
     stopped = _run(project, "--failfast")
@@ -1258,12 +1262,18 @@ def test_the_json_report_of_a_run_that_stopped_is_incomplete(tmp_path: Path) -> 
     path.unlink()
     interrupted = _run(
         project,
+        "--queryguard-update-baseline",
         "cases.test_books.Books.test_clean",
         "cases.test_interrupted",
     )
     assert interrupted.returncode != 0, interrupted.stderr
     assert "KeyboardInterrupt" in interrupted.stderr
     assert incomplete in interrupted.stderr, interrupted.stderr
+    # an update says it did not write the baseline
+    assert "queryguard baseline not updated: the run was interrupted" in (
+        interrupted.stderr
+    )
+    assert (project / "qg-baseline.json").read_bytes() == before
     doc = _json(path)
     assert doc["complete"] is False
     assert "cases/test_books.py::Books::test_clean" in doc["tests"]

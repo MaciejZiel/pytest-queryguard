@@ -152,7 +152,10 @@ the baseline. When there is no such file (a module outside the current
 directory or without a file, a doctest, a class defined in a function,
 whose `__qualname__` holds `<locals>`), the id is unittest's `test.id()`;
 the loader's `_FailedTest` has no entry, as a collection error has none
-under pytest. `tests/django_project/test_runner.py` runs one test file under
+under pytest. A class imported into another test module is not matched:
+Django's `reorder_tests()` drops the second copy (`TestCase` equality is the
+class and the method), so the runner has one entry, under the defining
+module, where pytest has one per module that collects it. `tests/django_project/test_runner.py` runs one test file under
 both and checks that the two documents are equal but the database times.
 
 Which tests have an entry follows pytest's call phase, which runs

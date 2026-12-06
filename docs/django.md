@@ -254,10 +254,16 @@ that pytest's `--queryguard-json` writes: the same format, read by
 Each test is keyed by the node id pytest gives it,
 `library/tests.py::BookTests::test_book_lines`, with the path relative to
 the current directory, so a file written by `manage.py test` compares with
-one written by pytest from the same directory (pytest's rootdir), and a
-project can switch runners without losing its history. A test without such
+one written by pytest from the same directory, and a project can switch
+runners without losing its history. pytest's ids are relative to its
+rootdir (the directory of `pyproject.toml` or `pytest.ini`): with
+`manage.py` in a subdirectory of it, run `manage.py test` from the rootdir
+(`python backend/manage.py test`) or the ids differ by that prefix. A test without such
 a file (a module outside the current directory, a doctest, a class defined
 in a function) keeps unittest's dotted id, `library.tests.BookTests.test_book_lines`.
+A test class imported into a second test module is one entry, under the
+module that defines it: Django runs it once, where pytest collects it in
+each module.
 As under pytest, the subtests of a test are one entry, a test skipped by its
 decorator has an entry and one of a skipped class has none, a test that fails
 is counted, and `complete` is false when the run stopped early

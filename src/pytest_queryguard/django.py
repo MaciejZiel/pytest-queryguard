@@ -1028,6 +1028,11 @@ class QueryGuardRunner(DiscoverRunner):  # type: ignore[misc]
         if state is None or (state.baseline is None and state.json_path is None):
             return
         lines: list[str] = []
+        if result is None and state.update_baseline:
+            lines += [
+                "queryguard: baseline",
+                "queryguard baseline not updated: the run was interrupted",
+            ]
         if state.baseline is not None and result is not None:
             try:
                 lines += self._finish_baseline(state, result)
