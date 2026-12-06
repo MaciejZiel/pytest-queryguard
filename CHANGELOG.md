@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `--queryguard-codequality=PATH` writes the findings of the run as a GitLab
+  Code Quality report, for `artifacts: reports: codequality:`, so they show in
+  merge requests as the SARIF file shows them in GitHub code scanning. It
+  holds the same findings as the SARIF file (no ignored or baselined ones),
+  one issue per finding identity, with the SARIF fingerprint, so an issue
+  keeps its identity when the code around it moves. `severity` is `major` for
+  a finding that fails its test and `minor` for one that warns (`info` for a
+  warning of `unused-eager-load` or `unused-columns`). Paths are relative to
+  `CI_PROJECT_DIR` when pytest runs in a subdirectory of the checkout. See
+  [CI](https://maciejziel.github.io/pytest-queryguard/ci.html#gitlab-code-quality).
+
 ## [1.2.0rc3] - 2026-12-05
 
 Third release candidate for 1.2.0, with fixes from running rc2 on the test suites of sqladmin, starlette-admin and mealie. Each request a test sends through a Starlette, FastAPI, Litestar or Flask test client now counts on its own, so requests from separate lines or a loop are no longer reported as the application's N+1 when the app runs in another thread or task (`TestClient`, `def` endpoints, `BaseHTTPMiddleware`). The experimental `sync-in-async` check skips the lifespan and direct calls from async tests, and names and locates the async function that blocks. Install with `pip install --pre pytest-queryguard`.

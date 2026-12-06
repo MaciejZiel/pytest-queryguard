@@ -158,6 +158,7 @@ EXPECTED_FLAGS = [
     "--no-queryguard-strict",
     "--queryguard-baseline",
     "--queryguard-budgets",
+    "--queryguard-codequality",
     "--queryguard-index-check",
     "--queryguard-json",
     "--queryguard-mode",

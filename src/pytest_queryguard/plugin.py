@@ -24,6 +24,7 @@ from . import baseline as baselines
 from . import (
     blocks,
     catalog,
+    codequality,
     fixpatch,
     hypopg,
     indexes,
@@ -201,7 +202,11 @@ class _Settings:
         self.sarif_path = sarif_path
         self.rootpath: Path | None = None  # for the SARIF location prefix
         # findings that count (not ignored, not baselined), for the SARIF file
+        # and the GitLab Code Quality report
         self.reported: sarif.Collected = {}
+        self.codequality_path: Path | None = None
+        self.codequality_result: str | None = None
+        self.codequality_failed: str | None = None
         # the same counted finding in several tests, for the terminal summary
         self.groups: finding_groups.Groups = {}
         self.cartesian = "warn"  # queryguard_cartesian_load
@@ -290,6 +295,11 @@ class _Settings:
     @property
     def baselining(self) -> bool:
         return self.baseline_path is not None
+
+    @property
+    def reporting(self) -> bool:
+        """Whether the findings that count are collected for a SARIF or Code Quality file."""
+        return self.sarif_path is not None or self.codequality_path is not None
 
     @property
     def fixing(self) -> bool:
@@ -417,6 +427,14 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         metavar="PATH",
         help="Write the findings of this run to PATH as SARIF 2.1.0 (GitHub "
         "code scanning). Findings in the baseline are left out.",
+    )
+    group.addoption(
+        "--queryguard-codequality",
+        dest="queryguard_codequality",
+        default=None,
+        metavar="PATH",
+        help="Write the findings of this run to PATH as a GitLab Code Quality "
+        "report. Findings in the baseline are left out.",
     )
     group.addoption(
         "--queryguard-show-patch",
@@ -1069,6 +1087,10 @@ def _sarif_path(config: pytest.Config) -> Path | None:
     return _output_path(config, "queryguard_sarif", "--queryguard-sarif")
 
 
+def _codequality_path(config: pytest.Config) -> Path | None:
+    return _output_path(config, "queryguard_codequality", "--queryguard-codequality")
+
+
 def _json_path(config: pytest.Config) -> Path | None:
     return _output_path(config, "queryguard_json", "--queryguard-json")
 
@@ -1144,6 +1166,7 @@ def _read_settings(config: pytest.Config) -> _Settings:
     settings.baseline_previous_error = previous_error
     settings.rootpath = config.rootpath
     settings.json_path = _json_path(config)
+    settings.codequality_path = _codequality_path(config)
     settings.show_patch = _flag(config, "queryguard_show_patch")
     settings.patch_path = _patch_path(config)
     settings.cartesian = _cartesian_mode(config)
@@ -1764,7 +1787,7 @@ def _apply_baseline(
         for finding in findings:
             if finding.fix is not None:
                 settings.fixes[finding.fix] = None
-    if settings.sarif_path is not None:
+    if settings.reporting:
         for finding in findings:
             level = (
                 sarif.LEVEL_ERROR if _fails(settings, finding) else sarif.LEVEL_WARNING
@@ -1852,7 +1875,7 @@ def _analyse_indexes(
                     if id(scan) not in blocked and any(f is finding for f in kept)
                 ]
         _note_found(settings, kept, item.nodeid)
-        if settings.baselining or settings.sarif_path:
+        if settings.baselining or settings.reporting:
             kept = _apply_baseline(settings, kept, item)
         if not kept:
             return None
@@ -2408,7 +2431,7 @@ def pytest_testnodedown(node: Any, error: object) -> None:
         finding_groups.merge_wire(settings.groups, output.get("queryguard_groups", []))
     except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
         record_error(exc, "merging the results of a pytest-xdist worker")
-    if not (settings.baselining or settings.sarif_path):
+    if not (settings.baselining or settings.reporting):
         return
     try:
         if error is not None or output.get("queryguard_incomplete", True):
@@ -2652,7 +2675,7 @@ def pytest_sessionfinish(
             _write_json(session, settings, exitstatus)
         if settings.update_budgets:
             _write_budgets(session, settings, exitstatus)
-    if settings is None or not (settings.baselining or settings.sarif_path):
+    if settings is None or not (settings.baselining or settings.reporting):
         return
     if _is_worker(config):
         # sent to the controller when the worker finishes
@@ -2683,24 +2706,32 @@ def pytest_sessionfinish(
         )
         if settings.update_baseline:
             _update_baseline(session, settings, interrupted)
+        not_written = None
+        if session.config.getoption("collectonly", False):
+            # an empty report would close every alert or issue
+            not_written = (
+                "not written: --collect-only runs no tests; "
+                "an existing file is left as it was"
+            )
+        elif interrupted:
+            # a partial report would close those of the tests that never ran
+            not_written = (
+                "not written: the run was interrupted or did not finish "
+                "(collection error, Ctrl-C or internal error); "
+                "an existing file is left as it was"
+            )
         if settings.sarif_path is not None:
-            if session.config.getoption("collectonly", False):
-                # an empty report would close every alert
-                settings.sarif_failed = (
-                    "not written: --collect-only runs no tests; "
-                    "an existing file is left as it was"
-                )
-            elif interrupted:
-                # a partial report would close the alerts of the tests that never ran
-                settings.sarif_failed = (
-                    "not written: the run was interrupted or did not finish "
-                    "(collection error, Ctrl-C or internal error); "
-                    "an existing file is left as it was"
-                )
+            if not_written is not None:
+                settings.sarif_failed = not_written
             else:
                 _write_sarif(settings)
+        if settings.codequality_path is not None:
+            if not_written is not None:
+                settings.codequality_failed = not_written
+            else:
+                _write_codequality(settings)
     except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
-        record_error(exc, "writing the baseline or SARIF file")
+        record_error(exc, "writing the baseline, SARIF or Code Quality file")
 
 
 def _note_partial_run(
@@ -2762,6 +2793,29 @@ def _write_sarif(settings: _Settings) -> None:
     if omitted:
         text += f" ({omitted} left out: no location inside the rootdir)"
     settings.sarif_result = text
+
+
+def _write_codequality(settings: _Settings) -> None:
+    path = settings.codequality_path
+    if path is None:
+        return
+    try:
+        # GitLab reads the paths relative to the repository, CI_PROJECT_DIR
+        prefix = sarif.workspace_prefix(
+            settings.rootpath, os.environ.get("CI_PROJECT_DIR")
+        )
+        issues, omitted = codequality.build(settings.reported, prefix)
+        codequality.write(path, issues)
+    except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
+        settings.codequality_failed = (
+            f"could not write {_shown(path, settings.rootpath)}: {exc}"
+        )
+        return
+    noun = "issue" if len(issues) == 1 else "issues"
+    text = f"{_shown(path, settings.rootpath)}: {len(issues)} {noun}"
+    if omitted:
+        text += f" ({omitted} left out: no location inside the rootdir)"
+    settings.codequality_result = text
 
 
 def _write_patch(settings: _Settings) -> None:
@@ -3045,6 +3099,24 @@ def _write_sarif_summary(
             )
 
 
+def _write_codequality_summary(
+    terminalreporter: pytest.TerminalReporter, settings: _Settings
+) -> None:
+    if settings.codequality_failed is not None:
+        terminalreporter.write_sep("=", "queryguard: Code Quality", red=True)
+        terminalreporter.write_line(
+            f"queryguard Code Quality {settings.codequality_failed}"
+        )
+    elif settings.codequality_result is not None:
+        terminalreporter.write_sep("=", "queryguard: Code Quality report written")
+        terminalreporter.write_line(settings.codequality_result)
+        if settings.baseline_incomplete:
+            terminalreporter.write_line(
+                "incomplete: measurement stopped in this process or in a "
+                "pytest-xdist worker, so findings may be missing"
+            )
+
+
 def _write_patch_summary(
     terminalreporter: pytest.TerminalReporter, settings: _Settings
 ) -> None:
@@ -3107,6 +3179,10 @@ def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
         _write_sarif_summary(terminalreporter, settings)
     except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
         record_error(exc, "SARIF summary")
+    try:
+        _write_codequality_summary(terminalreporter, settings)
+    except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
+        record_error(exc, "Code Quality summary")
     try:
         _write_patch_summary(terminalreporter, settings)
     except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite

@@ -2,8 +2,8 @@
 
 pytest-queryguard fails the pytest run, so every CI system that runs pytest
 enforces it. This page is about where the findings show up. For code scanning
-alerts with the GitHub Action and the SARIF file, see
-[CI and GitHub Action](ci.md).
+alerts with the GitHub Action and the SARIF file, and for GitLab's Code
+Quality report, see [CI and GitHub Action](ci.md).
 
 ## GitHub Actions
 
@@ -42,20 +42,24 @@ alert.
 
 ## GitLab CI
 
-GitLab shows JUnit failures in the merge request when the file is declared as
-a report:
+GitLab shows JUnit failures and Code Quality issues in the merge request when
+the files are declared as reports:
 
 ```yaml
 tests:
   image: python:3.12
   script:
     - pip install -e ".[test]"
-    - pytest --junitxml=report.xml
+    - pytest --junitxml=report.xml --queryguard-codequality=gl-code-quality.json
   artifacts:
     when: always
     reports:
       junit: report.xml
+      codequality: gl-code-quality.json
 ```
+
+The Code Quality report lists each finding with its file, line and severity;
+see [GitLab Code Quality](ci.md#gitlab-code-quality).
 
 The text of a finding is in the failure message of the test case in that
 file, so it appears in the merge request's test report. This is what the
@@ -76,9 +80,8 @@ hostname are replaced):
        select(Order).options(joinedload(Order.customer))</failure></testcase></testsuite></testsuites>
 ```
 
-GitLab's code quality and SAST report formats are not produced; the SARIF
-output is for GitHub code scanning. The GitLab snippet was written from
-GitLab's documentation and the JUnit file above was produced by running
+GitLab's SAST report format is not produced. The GitLab snippet was written
+from GitLab's documentation and the JUnit file above was produced by running
 pytest; the pipeline itself was not run on GitLab.
 
 ## pre-commit

@@ -105,6 +105,7 @@ Command-line options:
 | `--queryguard-report` | Prints the 10 tests with the most queries at the end of the session (tests with equal counts by node id). |
 | `--queryguard-baseline=PATH` | Baseline file for this run; overrides `queryguard_baseline`. |
 | `--queryguard-sarif=PATH` | Writes the findings of this run to `PATH` as SARIF 2.1.0. |
+| `--queryguard-codequality=PATH` | Since 1.3.0. Writes the findings of this run to `PATH` as a GitLab Code Quality report. See [CI](ci.md#gitlab-code-quality). |
 | `--queryguard-json=PATH` | Writes each test's statement counts (total and by verb), database time and findings to `PATH` as JSON, to compare runs. See [CI](ci.md#query-counts-as-json). |
 | `--queryguard-update-baseline` | Writes the findings of this run to the baseline file instead of reporting them. |
 | `--queryguard-strict` | Turns `queryguard_strict` on for this run. |

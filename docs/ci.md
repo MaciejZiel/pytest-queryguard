@@ -4,7 +4,8 @@ pytest-queryguard already fails the test run on a new N+1 query, so any CI
 that runs pytest enforces it. To also see the findings in the GitHub UI, as
 code scanning alerts with a file, a line and a fix hint, use the
 [pytest-queryguard action](https://github.com/MaciejZiel/pytest-queryguard-action)
-or upload the [SARIF file](sarif.md) yourself.
+or upload the [SARIF file](sarif.md) yourself. On GitLab, the findings show
+in merge requests from a [Code Quality report](#gitlab-code-quality).
 
 ## The action
 
@@ -394,6 +395,72 @@ alone.
 The upload step prints one warning per finding (`Calculated fingerprint ... but found
 existing inconsistent fingerprint value`). It is noise: the upload succeeds and alerts
 are matched correctly. See [SARIF output](sarif.md) for why.
+
+## GitLab Code Quality
+
+`pytest --queryguard-codequality=gl-code-quality.json` writes the findings of
+the run as a [GitLab Code Quality report](https://docs.gitlab.com/ci/testing/code_quality/#code-quality-report-format):
+a JSON array with one issue per finding. GitLab shows the issues that a merge
+request adds or resolves, compared with the report of a pipeline on its target
+branch, in the merge request's Reports tab; on Ultimate also next to the
+changed lines. The report holds the same findings as the
+[SARIF file](sarif.md): ignored and baselined findings are left out, and so
+are findings without a location inside the rootdir. A finding seen in several
+tests is one issue at its earliest line.
+
+```yaml
+pytest:
+  stage: test
+  script:
+    - pytest --queryguard-codequality=gl-code-quality.json
+  artifacts:
+    when: always
+    reports:
+      codequality: gl-code-quality.json
+```
+
+`when: always` keeps the report when tests fail, which is when it has
+something to show. Run the same job on the target branch too: GitLab tells
+new issues from old ones by the report of a pipeline there.
+
+```json
+[
+  {
+    "description": "Order.customer was lazy-loaded 3 times",
+    "check_name": "queryguard/relationship-load",
+    "fingerprint": "6f1c...",
+    "severity": "major",
+    "location": {"path": "app/orders.py", "lines": {"begin": 8}}
+  }
+]
+```
+
+- `check_name` is `queryguard/<kind>`, the rule id of the SARIF file.
+- `fingerprint` is the SARIF fingerprint (`queryguardIdentity/v1`): a SHA-256
+  of the finding's identity (kind, label, file, function), not of its line or
+  count. A finding keeps its fingerprint when the code around it moves, so
+  GitLab does not report it as fixed and new again.
+- `severity` is `major` for a finding that fails its test (see
+  `queryguard_mode` and `queryguard_fail_on`) and `minor` for one that only
+  warns. A warning of `unused-eager-load` or `unused-columns`, which load
+  more than the test reads rather than more queries per row, is `info`.
+  `critical` and `blocker` are not used.
+- `description` is the first line of the finding's text, with the number of
+  tests and the total count when several tests found it. Like every message,
+  its wording is not stable.
+- `location.path` is relative to the repository: when pytest runs in a
+  subdirectory of the checkout, the plugin puts the rootdir's path below
+  `CI_PROJECT_DIR` (set by GitLab) in front of it, as it does with
+  `GITHUB_WORKSPACE` for SARIF (see
+  [Paths and the repository root](sarif.md#paths-and-the-repository-root)).
+  Without the variable the path is relative to the rootdir.
+- The file is UTF-8 without a byte order mark and is written at the end of
+  every run, `[]` when there is no finding. With pytest-xdist the controller
+  writes it once. After an interrupted run or `--collect-only` it is not
+  written and an existing file is left as it was, as for the SARIF file.
+
+The report was checked against the format GitLab documents; it has not been
+run through a GitLab pipeline here.
 
 ## Query counts as JSON
 

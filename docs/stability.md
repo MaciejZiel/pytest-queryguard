@@ -95,6 +95,7 @@ release.
 | Budget file (`--queryguard-budgets`, see [Budgets](budgets.md#lock-todays-counts-the-budget-file)) | `"format": 1` | `budgets`: test node id to a number of queries | the order of the entries |
 | Query counts (`--queryguard-json`, see [CI](ci.md#query-counts-as-json)) | `"format": 1` | the keys documented there: `tool`, `complete`, and per test `statements`, `by_verb`, `db_time`, `truncated`, `max_queries_marker`, `findings` (`kind`, `label`, `count`, `file`, `function`, `line`, `stack`, `baselined`) | `tool.version`, the text of a finding's `message`, the order of tests and findings |
 | SARIF file (`--queryguard-sarif`, see [SARIF](sarif.md)) | SARIF 2.1.0 | the rule ids `queryguard/<kind>`, one per finding kind; the fingerprint key `queryguardIdentity/v1` in `partialFingerprints` and the identity it hashes, so code scanning alerts stay the same alerts after an upgrade; the result `properties` `count`, `label`, `tests` and `peakCount` | rule names, descriptions and help, message text, `primaryLocationLineHash`, `codeFlows`, `fixes` (experimental, see below) |
+| GitLab Code Quality report (`--queryguard-codequality`, since 1.3.0, see [CI](ci.md#gitlab-code-quality)) | none (a JSON array, GitLab's format) | the keys `description`, `check_name` (`queryguard/<kind>`), `fingerprint` (the same hash of the identity as the SARIF `queryguardIdentity/v1`), `severity` (`major`, `minor` or `info`, as documented there) and `location` (`path`, `lines.begin`) | the text of `description`, the order of the issues |
 | In-app panel's JSON (`<panel_path>/requests.json`, see [In-application mode](in-app.md#the-panel)) | `"format": 1` | `version`, `watched_engines` (the number of watched SQLAlchemy engines), `watched_django` (whether Django is watched), `internal_error` and `requests`, each request with the keys of `RequestReport.to_dict()`: `id`, `name`, `method`, `path`, `route`, `status`, `started`, `duration`, `statement_count`, `truncated`, `db_time`, `budget`, `over_budget`, `error`, `statements` (`sql`, `duration`, `relationship`, `file`, `line`, `function`) and `findings` (`kind`, `label`, `file`, `line`, `function`, `count`, `message`) | the value of `version` (the package version), the `message` text; the panel's own page is served by the same release and does not check `format` |
 
 A new fingerprint key (`queryguardIdentity/v2`) would close every open alert
@@ -140,7 +141,8 @@ follows them too:
   (`--no-queryguard-index-check`, `--no-queryguard-strict`,
   `--no-queryguard-show-patch`); of the two, the last one on the command line
   wins. Flags without an ini option (`--queryguard-report`,
-  `--queryguard-json`, `--queryguard-sarif`, `--queryguard-write-patch`, the
+  `--queryguard-json`, `--queryguard-sarif`, `--queryguard-codequality`,
+  `--queryguard-write-patch`, the
   two `--queryguard-update-*` flags) are about one run, not about the project.
 - Options with a fixed set of values ignore case and surrounding spaces.
   How strongly a check reports is always spelled `off`, `warn` or `fail`
@@ -291,7 +293,8 @@ cannot parse is skipped with a message.
   statement. Attributes that start with an underscore on public objects (for
   example on a `NPlusOneDetected` raised by strict mode) are internal too.
 - Environment variables. The plugin reads none of its own; it reads
-  `GITHUB_WORKSPACE` (to make SARIF paths relative to the repository) and
+  `GITHUB_WORKSPACE` (to make SARIF paths relative to the repository),
+  `CI_PROJECT_DIR` (the same for the GitLab Code Quality report) and
   `PYTEST_ADDOPTS` (to tell a partial run from a full one), as set by GitHub
   Actions and pytest. `PYTEST_QUERYGUARD_MCP_ROOTDIR` is set by the MCP server
   for the pytest it starts, and `-p pytest_queryguard.mcp` is how that pytest
