@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A migration that adds a column to a table no longer breaks the baseline. The label of a `repeated-statement` entry kept the column list of the SELECT, which the ORM writes with every column of the table, so after the migration the known N+1 failed as new and its entry was listed as stale. The baseline now keeps and compares the label without the list of each SELECT whose list names a table's column, a subquery's too: `SELECT customer.id, customer.name FROM customer WHERE customer.id = ?` is `SELECT ... FROM customer WHERE customer.id = ?`; a subquery in the list stays. A list such as `count(*)` or `1` is kept, and `INSERT`, `UPDATE` and `DELETE` are unchanged. Two statements in one function that differ only in their columns now share one entry. A file with the column lists still matches; the next `--queryguard-update-baseline` rewrites those entries once in the short form (counted as kept, not as removed and added), and pytest-queryguard 1.2 and older do not match the short form. The report, `--queryguard-json`, SARIF (and its fingerprints) and `queryguard_ignore` keep the full label. See [Baseline](docs/baseline.md#what-an-entry-is).
+
 ## [1.2.0rc3] - 2026-12-05
 
 Third release candidate for 1.2.0, with fixes from running rc2 on the test suites of sqladmin, starlette-admin and mealie. Each request a test sends through a Starlette, FastAPI, Litestar or Flask test client now counts on its own, so requests from separate lines or a loop are no longer reported as the application's N+1 when the app runs in another thread or task (`TestClient`, `def` endpoints, `BaseHTTPMiddleware`). The experimental `sync-in-async` check skips the lifespan and direct calls from async tests, and names and locates the async function that blocks. Install with `pip install --pre pytest-queryguard`.
