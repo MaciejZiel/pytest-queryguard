@@ -14,7 +14,7 @@ from pytest_queryguard.detectors import RelationshipFinding, RepeatFinding
 from pytest_queryguard.messages import make_finding
 
 from .helpers import detections, labels, measure
-from .library.models import Author, Book, Fussy, Place, Tag
+from .library.models import Author, Book, Fussy, Place, Publisher, Tag
 
 pytestmark = [pytest.mark.allow_nplusone, pytest.mark.usefixtures("seeded")]
 
@@ -279,6 +279,8 @@ SERVED = {
     "exists": lambda a: a.books.exists(),
     "index": lambda a: a.books.all()[0],
     "ordered-first": lambda a: a.books.first(),
+    # filter(pk=...).exists() without the cache, `in` the cache with it
+    "contains": lambda a: a.books.contains(Book(pk=1)),
 }
 OWN_QUERY = {
     "filter": lambda a: list(a.books.filter(pages__gte=0)),
@@ -334,6 +336,74 @@ def test_a_short_loop_of_related_manager_queries_is_reported() -> None:
         found = [author.books.filter(pk=pk).exists() for pk in (1, 2)]
     assert all(found)
     assert detections(collector) == []
+
+
+def _thin(author: Author) -> list[Book]:
+    return list(author.books.filter(pages__lt=50))
+
+
+def _thick(author: Author) -> list[Book]:
+    return list(author.books.filter(pages__lt=5000))
+
+
+def test_a_short_loop_reading_the_queryset_at_two_lines_is_reported() -> None:
+    # two parents, two lines (two SerializerMethodFields) each: 4 runs, below
+    # the repeat threshold, but a loop over the parents of one query
+    with measure() as collector:
+        sizes = [len(_thin(a)) + len(_thick(a)) for a in Author.objects.all()[:2]]
+    assert sizes == [3, 3]
+    (finding,) = detections(collector)
+    assert isinstance(finding, RepeatFinding)
+    assert finding.count == 4
+    assert finding.through == "Author.books"
+
+
+def test_straight_line_queries_of_parents_of_their_own_are_not_reported() -> None:
+    with measure() as collector:
+        first = Author.objects.get(pk=1)
+        second = Author.objects.get(pk=2)
+        _thick(first)
+        _thick(second)
+    assert detections(collector) == []
+
+
+def test_the_fix_goes_on_the_query_that_loaded_the_parents() -> None:
+    # pretalx: schedule.talks.select_related(...) for the schedules of an
+    # event; Prefetch("talks") on the Event query would raise
+    with measure() as collector:
+        for publisher in Publisher.objects.all():
+            for author in publisher.authors.all():
+                _thick(author)
+    found = [f for f in detections(collector) if isinstance(f, RepeatFinding)]
+    (finding,) = found
+    assert finding.through_lookup == ("Publisher", "authors__books")
+    message = make_finding(finding).message
+    assert "Publisher.objects.prefetch_related(" in message
+    assert 'Prefetch("authors__books", queryset=' in message
+
+
+def _keep_the_reviews(sender: object, **kwargs: object) -> None:
+    pass
+
+
+def test_the_reads_of_a_delete_through_a_related_manager_are_no_queries() -> None:
+    # a receiver makes the delete collect the books (a SELECT per author): the
+    # delete's bookkeeping, not a query to prefetch
+    models.signals.post_delete.connect(_keep_the_reviews, sender=Book)
+    try:
+        authors = list(Author.objects.all())
+        with measure() as collector:
+            for author in authors:
+                author.books.filter(pages__gt=150).delete()
+    finally:
+        models.signals.post_delete.disconnect(_keep_the_reviews, sender=Book)
+    assert any(
+        s.sql.lstrip().upper().startswith("SELECT") for s in collector.statements
+    )
+    assert all(s.through is None for s in collector.statements)
+    assert not any(
+        isinstance(f, RepeatFinding) and f.through for f in detections(collector)
+    )
 
 
 def test_updates_and_deletes_through_a_related_manager_are_no_loads() -> None:

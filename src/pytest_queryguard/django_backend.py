@@ -164,13 +164,15 @@ class _Through(_Frozen):
     """The mark of a queryset built from a related manager's
     (``author.books.filter(...)``, ``.select_related(...)``, ``.values()``):
     no read of the relation, which ``prefetch_related()`` could serve, but a
-    query of its own; ``label`` names the relation for the fix."""
+    query of its own; ``label`` names the relation and ``origin`` (the
+    _Load's) the query that loaded the parent, for the fix."""
 
-    __slots__ = ("key", "label")
+    __slots__ = ("key", "label", "origin")
 
-    def __init__(self, label: str, key: object) -> None:
+    def __init__(self, label: str, key: object, origin: _Origin | None) -> None:
         self.label = label
         self.key = key
+        self.origin = origin
 
 
 # The mark of the queryset whose statement is about to run in this context,
@@ -716,6 +718,9 @@ def _record(
     through = None if write else _through.get()
     if through is not None:
         stmt.through, stmt.through_parent = through.label, through.key
+        parent = _parent(through.origin)
+        stmt.through_from = None if parent is None else parent.callsite
+        stmt.through_lookup = _through_lookup(through.label, parent)
     for target in targets:
         target.add_statement(stmt)
     if full and not write:
@@ -1623,6 +1628,23 @@ def _mark(queryset: Any, manager: Any) -> None:
     )
 
 
+def _through_lookup(label: str, parent: ParentLoad | None) -> tuple[str, str]:
+    """(query class, lookup) of the parent query a Prefetch of the relation
+    ``label`` goes on: through the chain that loaded the parents when it is
+    known (``("Event", "schedules__talks")``), else the relation's own class."""
+    owner, _, name = label.partition(".")
+    if parent is None or parent.root is None:
+        return owner, name
+    steps = [label.partition(".")[2] for label, _ in parent.path]
+    return parent.root, "__".join([*steps, name])
+
+
+# The QuerySet methods that the relation's prefetch cache serves, though they
+# build a new queryset when there is none (``__getitem__``: indexing,
+# slicing, an ordered ``first()``; ``contains()``: ``filter(pk=...)``).
+_SERVED = frozenset({"__getitem__", "contains"})
+
+
 def _chain(original: Callable[[Any], Any]) -> Callable[[Any], Any]:
     """``QuerySet._chain``: the queryset that every method building a new
     one from it starts from (``filter()``, ``select_related()``,
@@ -1631,7 +1653,7 @@ def _chain(original: Callable[[Any], Any]) -> Callable[[Any], Any]:
     relation's prefetch cache cannot serve: the mark of a read of the
     relation (_Load, which ``Query.clone()`` copies) becomes _Through. Not
     for indexing and slicing (``author.books.all()[0]``, an ordered
-    ``first()``), which the cache serves."""
+    ``first()``) or ``contains()``, which the cache serves (_SERVED)."""
     filename = original.__code__.co_filename
 
     def chain(self: Any) -> Any:
@@ -1640,9 +1662,15 @@ def _chain(original: Callable[[Any], Any]) -> Callable[[Any], Any]:
             marks = clone._query.__dict__
             mark = marks.get(_MARK)
             if isinstance(mark, _Load):
-                caller = sys._getframe(1).f_code
-                if caller.co_name != "__getitem__" or caller.co_filename != filename:
-                    marks[_MARK] = _Through(mark.label, mark.key)
+                # the QuerySet methods on the way here (filter() calls
+                # _filter_or_exclude(), which calls _chain())
+                frame: FrameType | None = sys._getframe(1)
+                while frame is not None and frame.f_code.co_filename == filename:
+                    if frame.f_code.co_name in _SERVED:
+                        break
+                    frame = frame.f_back
+                else:
+                    marks[_MARK] = _Through(mark.label, mark.key, mark.origin)
         except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
             _fail(exc, "Django integration (queryset chain)")
         return clone
@@ -1657,7 +1685,16 @@ def _execute_sql(
         if not _measuring():
             return original(self, *args, **kwargs)
         mark = self.query.__dict__.get(_MARK)
-        if isinstance(mark, _Through) and not isinstance(self, writes):
+        if isinstance(mark, _Through):
+            # the SELECTs of a write (a delete's collector, a manager's
+            # set()) are the write's bookkeeping, as for _Load below
+            if (
+                isinstance(self, writes)
+                or _writing.get()
+                or _unit.get() is not None
+                or _failed()
+            ):
+                return original(self, *args, **kwargs)
             token = _through.set(mark)
             try:
                 return original(self, *args, **kwargs)

@@ -14,14 +14,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `.first()`) is no longer a `relationship-load` of the relation, whose fix
   `prefetch_related("talks")` cannot serve it (pretalx's `freeze_schedule()`:
   `Schedule.talks was lazy-loaded 18 times`). It is a query of its own: a
-  `repeated-statement` when it runs per item, from 2 items when each has a
-  parent of its own (as the relationship rule counted them), with a `Prefetch`
-  object with that queryset as the fix. What the prefetch cache serves stays a
-  `relationship-load`: iterating or indexing `.all()`, `len()`, `.count()`,
-  `.exists()`, an ordered `.first()`. Updates and deletes through the manager
-  were already no loads. A baseline entry or ignore pattern of
-  `relationship-load` for such a query no longer matches; the
-  `repeated-statement` label is the statement.
+  `repeated-statement` when it runs per item, from 2 parents of one query
+  line, at one line or several (as the relationship rule counted them), with
+  a `Prefetch` object with that queryset on the query that loaded the parents
+  as the fix. What the prefetch cache serves stays a `relationship-load`:
+  iterating or indexing `.all()`, `len()`, `.count()`, `.exists()`,
+  `.contains()`, an ordered `.first()`. `.aggregate()` and `.iterator()` on a
+  related manager, which bypass the cache too, are still reported as a
+  `relationship-load`. Updates and deletes through the manager were already
+  no loads, and the reads of a delete that collects its rows are no queries
+  of their own. A baseline entry or ignore pattern of `relationship-load` for
+  such a query no longer matches; the `repeated-statement` label is the
+  statement.
 
 ## [1.2.0rc3] - 2026-12-05
 

@@ -90,7 +90,12 @@ def _is_aggregate(sql: str) -> bool:
     return bool(paren) and name.strip().lower() in _AGGREGATES
 
 
-def _repeat_fix(sql: str, django: bool, through: str | None = None) -> list[str]:
+def _repeat_fix(
+    sql: str,
+    django: bool,
+    through: str | None = None,
+    lookup: tuple[str, str] | None = None,
+) -> list[str]:
     if _IN_LIST in sql:
         return list(_BATCHED_FIX)
     if _is_aggregate(sql):
@@ -98,20 +103,22 @@ def _repeat_fix(sql: str, django: bool, through: str | None = None) -> list[str]
             return list(_AGGREGATE_ONCE_FIX)
         return list(_AGGREGATE_FIX_DJANGO if django else _AGGREGATE_FIX)
     if django and through:
-        return _through_fix(through)
+        return _through_fix(through, lookup)
     return list(_REPEAT_FIX_DJANGO if django else _REPEAT_FIX)
 
 
-def _through_fix(through: str) -> list[str]:
+def _through_fix(through: str, lookup: tuple[str, str] | None) -> list[str]:
     """A filtered or chained queryset of a related manager per item: a plain
     prefetch_related() cannot serve it, a Prefetch object with that queryset
-    can, or one query for all the parents."""
-    name = through.rpartition(".")[2]
+    can, on the query that loads the parents (``lookup``: its class and the
+    lookup there), or one query for all the parents."""
+    root, name = lookup or (through.partition(".")[0], through.rpartition(".")[2])
     return [
         f"  fix: it queries {through} with a filter or other options for each",
         "       item, which prefetch_related() alone cannot serve: prefetch that",
-        f'       queryset, e.g. prefetch_related(Prefetch("{name}", queryset=...,',
-        '       to_attr="...")), or query the rows of every item at once',
+        f"       queryset with the parents, e.g. {root}.objects.prefetch_related(",
+        f'       Prefetch("{name}", queryset=..., to_attr="...")), or query the',
+        "       rows of every item at once",
     ]
 
 
@@ -363,7 +370,9 @@ def _block(finding: Detection, stack: Stack, cwd: Path | None) -> list[str]:
     where = _across(
         finding, _units(finding, "Sessions or connection checkouts")
     ) + _in_one(finding, _unit(finding, "Session or connection checkout"))
-    fix = _repeat_fix(finding.sql, _django(finding), finding.through)
+    fix = _repeat_fix(
+        finding.sql, _django(finding), finding.through, finding.through_lookup
+    )
     return [
         f"  the same statement ran {finding.count} times{how}{where}",
         *_first_at(finding.first, stack, cwd),
@@ -800,7 +809,9 @@ def _growth_fix(event: StatementEvent, fix: str) -> list[str]:
         verb = event.sql[start : start + 6].upper()
         fixes = _WRITE_FIX_DJANGO if django else _WRITE_FIX
         return list(fixes.get(verb, fixes["INSERT"]))
-    return _repeat_fix(normalize(event.sql), django)
+    return _repeat_fix(
+        normalize(event.sql), django, event.through, event.through_lookup
+    )
 
 
 def format_growth(

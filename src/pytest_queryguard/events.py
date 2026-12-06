@@ -123,6 +123,11 @@ class StatementEvent:
     through: str | None = field(default=None, compare=False)
     # The parent whose related manager it was (RelationshipLoadEvent.parent_key)
     through_parent: object = field(default=None, compare=False)
+    # (query class, lookup) of the parent query a Prefetch of the relation
+    # goes on: ("Event", "schedules__talks")
+    through_lookup: tuple[str, str] | None = field(default=None, compare=False)
+    # The query line that loaded that parent (ParentLoad.callsite), if known
+    through_from: CallSite | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True, slots=True)

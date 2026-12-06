@@ -167,6 +167,8 @@ class RepeatFinding:
     # Django: the relation every run was built from (StatementEvent.through),
     # a filtered or chained queryset of a related manager; None otherwise.
     through: str | None = None
+    # (query class, lookup) for its Prefetch (StatementEvent.through_lookup)
+    through_lookup: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1167,7 +1169,9 @@ def _small_repeat_findings(
     would not report them. Only a loop looks like this, so the rule asks for
     one call site and a different set of parameters (or literals) each time,
     and leaves pagination alone. ``through``: only statements built from one
-    related manager's queryset (StatementEvent.through).
+    related manager's queryset (StatementEvent.through) for ``small`` or more
+    parents, from any lines, as the relationship-load rule counts the loads
+    of a relation.
     """
     units = _units(collector, scoped)
     found: list[RepeatFinding] = []
@@ -1180,21 +1184,19 @@ def _small_repeat_findings(
         for stmts in _split(all_stmts, lambda s: s.scope, units):
             if not small <= len(stmts) < threshold or _batching(stmts):
                 continue
-            # a loop over the parents, not over items of one parent
-            if through and (
-                _through(stmts) is None
-                or len({s.through_parent for s in stmts}) < small
-            ):
-                continue
-            sites = {
-                (s.callsite.filename, s.callsite.lineno) if s.callsite else None
-                for s in stmts
-            }
-            if len(sites) != 1 or None in sites:
-                continue
-            runs = {(_WS.sub(" ", s.sql), repr(s.parameters)) for s in stmts}
-            if len(runs) != len(stmts):
-                continue
+            if through:
+                if _through(stmts) is None or not _through_loop(stmts, small):
+                    continue
+            else:
+                sites = {
+                    (s.callsite.filename, s.callsite.lineno) if s.callsite else None
+                    for s in stmts
+                }
+                if len(sites) != 1 or None in sites:
+                    continue
+                runs = {(_WS.sub(" ", s.sql), repr(s.parameters)) for s in stmts}
+                if len(runs) != len(stmts):
+                    continue
             if drive and _driven(stmts):
                 if (driven is None or len(stmts) > len(driven)) and not _hidden(
                     sieve, stmts, KIND_REPEAT, key, held
@@ -1221,6 +1223,7 @@ def _small_repeat_findings(
                     best[0].orm,
                     is_driven,
                     _through(best),
+                    _through_lookup(best),
                 )
             )
     return sorted(found, key=lambda f: -f.count)
@@ -1230,6 +1233,26 @@ def _through(stmts: Sequence[StatementEvent]) -> str | None:
     """The relation all of ``stmts`` were built from, or None."""
     labels = {s.through for s in stmts}
     return labels.pop() if len(labels) == 1 else None
+
+
+def _through_loop(stmts: Sequence[StatementEvent], small: int) -> bool:
+    """Whether ``stmts``, built from one relation's related managers, read
+    ``small`` or more parents of one query line, or, for parents whose query
+    is unknown, at one line: a loop over the parents, not a few lookups of
+    one parent, nor straight-line code with a parent of its own at each line
+    (as ``_n_plus_one_groups`` groups the loads of a relation)."""
+    groups: dict[object, set[object]] = {}
+    for stmt in stmts:
+        key = stmt.through_from or ("read", stmt.callsite)
+        groups.setdefault(key, set()).add(stmt.through_parent)
+    return any(len(parents) >= small for parents in groups.values())
+
+
+def _through_lookup(stmts: Sequence[StatementEvent]) -> tuple[str, str] | None:
+    """The parent query and lookup of the relation all of ``stmts`` were
+    built from, when they agree; else None."""
+    lookups = {s.through_lookup for s in stmts}
+    return lookups.pop() if len(lookups) == 1 else None
 
 
 def _repeat_findings(
@@ -1280,6 +1303,7 @@ def _repeat_findings(
                 best[0].orm,
                 is_driven,
                 _through(best),
+                _through_lookup(best),
             )
         )
     return sorted(found, key=lambda f: -f.count), hidden
