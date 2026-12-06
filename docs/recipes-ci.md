@@ -100,4 +100,7 @@ hook's environment).
 Run the full suite with `--queryguard-update-baseline` in a scheduled job and
 open a pull request when the file shrinks. Do not let that job commit to
 the main branch; the baseline should change only through review (see
-[Adopting on a legacy codebase](recipes-legacy.md)).
+[Adopting on a legacy codebase](recipes-legacy.md)). To fail a pull request
+that adds entries to it, run `python -m pytest_queryguard.baseline_diff`
+against the baseline of the base branch; see
+[Keep it from growing in CI](baseline.md#keep-it-from-growing-in-ci).

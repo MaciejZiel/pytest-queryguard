@@ -857,6 +857,7 @@ def _cli_arguments(main: Any, monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 EXPECTED_TOOL_ARGUMENTS = {
     # public
+    "baseline_diff": ["old", "new"],
     "compare": [
         "base",
         "head",

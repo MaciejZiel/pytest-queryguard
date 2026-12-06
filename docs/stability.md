@@ -110,6 +110,11 @@ The command-line tools:
   with the `--key` before `-->`), by which the action finds its own comment,
   are public. The rest of the Markdown report is written for people and is
   not.
+- `python -m pytest_queryguard.baseline_diff OLD NEW` (since 1.3.0, see
+  [Baseline](baseline.md#keep-it-from-growing-in-ci)): its arguments and its
+  exit status (0 when NEW adds no entry to OLD, 1 when it does, 2 when a file
+  cannot be read or the arguments are wrong) are public. What it prints is
+  written for people and is not.
 - `python -m pytest_queryguard.trend` and `python -m pytest_queryguard.lint`
   are experimental, see below.
 
@@ -269,7 +274,10 @@ replacement and the release that removes it:
 The plugin does not add exit codes of its own. A test it fails is a failed
 test (pytest exits with 1), and an invalid option value is a usage error
 (pytest exits with 4). The compare tool exits with 0, or 2 when a file
-cannot be read or the arguments are wrong. The experimental trend exits the
+cannot be read or the arguments are wrong. The baseline check
+(`baseline_diff`) exits with 1 when the new baseline has an entry the old
+one does not, 2 when a file cannot be read or the arguments are wrong, and
+0 otherwise. The experimental trend exits the
 same way (with `--skip-unreadable` it leaves out a file it cannot read and
 exits with 2 only when none could be read). The experimental static check
 exits with 2 when the `--models` modules cannot be imported (or define no

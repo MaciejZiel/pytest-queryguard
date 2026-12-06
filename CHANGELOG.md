@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `python -m pytest_queryguard.baseline_diff OLD NEW` fails (exit status 1)
+  when the baseline file NEW has entries that OLD does not, and lists them, so
+  CI can stop a change that makes a new N+1 pass by re-running
+  `--queryguard-update-baseline` instead of fixing it. Removed entries pass.
+  Both files are read as the plugin reads them, in the portable form, so a
+  file written before 1.1.0 compares with one written now. The baseline page
+  has a step for GitHub Actions and a job for GitLab CI that compare with the
+  base branch. See
+  [Baseline](https://maciejziel.github.io/pytest-queryguard/baseline.html#keep-it-from-growing-in-ci).
+
 ## [1.2.0rc3] - 2026-12-05
 
 Third release candidate for 1.2.0, with fixes from running rc2 on the test suites of sqladmin, starlette-admin and mealie. Each request a test sends through a Starlette, FastAPI, Litestar or Flask test client now counts on its own, so requests from separate lines or a loop are no longer reported as the application's N+1 when the app runs in another thread or task (`TestClient`, `def` endpoints, `BaseHTTPMiddleware`). The experimental `sync-in-async` check skips the lifespan and direct calls from async tests, and names and locates the async function that blocks. Install with `pip install --pre pytest-queryguard`.

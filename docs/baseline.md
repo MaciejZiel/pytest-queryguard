@@ -174,6 +174,85 @@ update would replace them; an entry of a function outside the tests that ran
 is not listed. The list is not shown when measurement is off, or after an
 internal error or a crashed worker.
 
+## Keep it from growing in CI
+
+A baseline is meant to shrink. Nothing stops a change from adding to it,
+though: a new N+1 fails the run, and `--queryguard-update-baseline` makes it
+pass again, with one more entry in a file that a reviewer may not read.
+Since 1.3.0 a command compares the baseline of a change with the one of its
+base and fails when the change added an entry:
+
+```console
+python -m pytest_queryguard.baseline_diff OLD NEW
+```
+
+OLD is the baseline of the base, NEW the one of the change. The command exits
+with 0 when NEW has no entry that OLD lacks (removed entries are fixed
+findings and pass), with 1 when it has, listing them, and with 2 when a file
+is missing or cannot be read. Both files are read as the plugin reads them,
+so labels are compared in their portable form and a file written before
+1.1.0 matches the same findings as one written now. It runs no test and needs
+no database.
+
+```console
+$ python -m pytest_queryguard.baseline_diff base-baseline.json queryguard-baseline.json
+the baseline grew: 1 entry added (no entry removed)
+  relationship-load  Order.customer
+    app/orders.py in list_orders
+Fix these findings instead of adding them to the baseline, or leave out one on purpose with the queryguard_ignore marker or option.
+```
+
+A finding left out with the `queryguard_ignore` marker or option is visible
+where it is left out, next to the test or in the configuration; an entry
+added to the baseline is not. When an entry really has to be added, the check
+fails as it should, and the change is merged with that failure reviewed.
+
+In GitHub Actions, on pull requests, the checkout is the merge of the pull
+request into its base branch, and its first parent is the base branch: the
+comparison is what merging adds.
+
+```yaml
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2   # the merge commit and the base branch under it
+      # ... install the project and pytest-queryguard ...
+      - name: The baseline does not grow
+        if: github.event_name == 'pull_request'
+        run: |
+          base=$(git rev-parse HEAD^1)   # fails when the base is not in the clone
+          if git cat-file -e "$base:queryguard-baseline.json" 2>/dev/null; then
+            git show "$base:queryguard-baseline.json" > "$RUNNER_TEMP/base-baseline.json"
+            python -m pytest_queryguard.baseline_diff "$RUNNER_TEMP/base-baseline.json" queryguard-baseline.json
+          fi
+```
+
+In GitLab CI, in merge request pipelines, the base is the merge base of the
+merge request (`CI_MERGE_REQUEST_DIFF_BASE_SHA`), or the target branch in a
+merged results pipeline, whose checkout already contains it:
+
+```yaml
+baseline-does-not-grow:
+  stage: test
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  variables:
+    GIT_DEPTH: 0   # the merge base must be in the clone
+  script:
+    - pip install pytest-queryguard
+    - BASE="${CI_MERGE_REQUEST_TARGET_BRANCH_SHA:-$CI_MERGE_REQUEST_DIFF_BASE_SHA}"
+    - git cat-file -e "$BASE^{commit}"   # fails when the base is not in the clone
+    - |
+      if git cat-file -e "$BASE:queryguard-baseline.json" 2>/dev/null; then
+        git show "$BASE:queryguard-baseline.json" > base-baseline.json
+        python -m pytest_queryguard.baseline_diff base-baseline.json queryguard-baseline.json
+      fi
+```
+
+Both skip the check when the base has no baseline yet, which is the change
+that adds the first one. Change `queryguard-baseline.json` to your file's path
+in the repository. The snippets were written from the GitHub and GitLab
+documentation; the command was run, the pipelines were not.
+
 ## Errors
 
 A missing file, invalid JSON, an unknown `version` or an entry with the wrong
