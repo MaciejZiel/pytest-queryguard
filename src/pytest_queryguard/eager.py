@@ -91,6 +91,9 @@ class Tracker:
     reads: set[tuple[type, str]] = field(default_factory=set)
     deleted: set[type] = field(default_factory=set)
     previous: Tracker | None = None
+    # set while the test's set-up or tear-down runs (unittest_setup.py): what
+    # it eager-loads is not tracked then, while what is read still counts
+    paused: bool = False
 
 
 _current: Tracker | None = None
@@ -162,7 +165,7 @@ def _elements(options: Any) -> list[EagerLoad]:
 
 def _on_orm_execute(state: Any) -> None:
     tracker = _current
-    if tracker is None or _broken:
+    if tracker is None or _broken or tracker.paused:
         return
     try:
         if not state.is_select or state.is_relationship_load or state.is_column_load:

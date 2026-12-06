@@ -109,9 +109,11 @@ python manage.py test
 ```
 
 `QueryGuardRunner` is Django's `DiscoverRunner` with each test measured as
-the pytest plugin measures it: `setUp()`, the test method, `tearDown()` and
-the cleanups. `setUpClass()`, `setUpTestData()` and Django's own database
-set-up are not measured, as pytest fixtures are not. With the models above,
+the pytest plugin measures it: the test method. `setUp()`, `tearDown()`, the
+cleanups, `setUpClass()`, `setUpTestData()` and Django's own database set-up
+are not measured, as pytest fixtures are not (since 1.3.0; before, `setUp()`,
+`tearDown()` and the cleanups were, which `"measure_unittest_setup": True`
+brings back). With the models above,
 a helper that reads the author of each book:
 
 ```python
@@ -187,7 +189,8 @@ same defaults and values: `mode` (`fail`, `warn`, `off`),
 `relationship_threshold`, `repeat_threshold`, `small_repeat_threshold`,
 `column_load_threshold`, `write_loop_threshold`, `scope`, `test_code`,
 `queryset_len` (since 1.2.0), `fail_on`, `ignore` (a list of [ignore patterns](ignoring.md)),
-`max_events` and `stack_depth`. `python manage.py test --queryguard-mode=warn`
+`max_events`, `stack_depth` and `measure_unittest_setup` (since 1.3.0, `True`
+or `False`). `python manage.py test --queryguard-mode=warn`
 overrides `mode`; the command line wins over `QUERYGUARD`, which wins over
 the defaults. `pytest.ini` and `pyproject.toml` are not read. An unknown name
 or a bad value stops the run with `ImproperlyConfigured` before the test

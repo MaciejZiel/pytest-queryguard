@@ -76,6 +76,9 @@ class Tracker:
     # id() of the queryset -> its evaluation, while no row has been read
     open: dict[int, Evaluation] = field(default_factory=dict)
     previous: Tracker | None = None
+    # set while the test's set-up or tear-down runs (unittest_setup.py): what
+    # len() or bool() evaluates is not tracked then, while what is read still counts
+    paused: bool = False
 
 
 # The tracker of the test body measured now; read by the Django backend's
@@ -175,7 +178,7 @@ def begin(queryset: Any, how: str, caller: FrameType | None) -> Evaluation | Non
 def finish(evaluation: Evaluation, queryset: Any, result: object) -> None:
     """The evaluation ran: track it until its rows are read; never raises."""
     tracker = current
-    if tracker is None:
+    if tracker is None or tracker.paused:
         return
     try:
         if evaluation.how == HOW_LEN and isinstance(result, int):

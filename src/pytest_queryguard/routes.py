@@ -284,6 +284,20 @@ def begin(budgets: RouteBudgets, max_events: int | None) -> None:
     _state = _State(budgets, max_events)
 
 
+def pause() -> object:
+    """Measure no request for a while (unittest's ``setUp()`` and
+    ``tearDown()``); give what this returns to ``resume()``."""
+    global _state
+    state, _state = _state, None
+    return state
+
+
+def resume(state: object) -> None:
+    global _state
+    if isinstance(state, _State):
+        _state = state
+
+
 def end(test: QueryCollector | None, root: Path | None) -> list[str]:
     """Stop measuring; the failure text of each route over its budget.
 

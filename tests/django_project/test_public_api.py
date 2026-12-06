@@ -64,6 +64,7 @@ EXPECTED_SETTINGS = {
     "ignore": (),
     "max_events": 10_000,
     "stack_depth": 3,
+    "measure_unittest_setup": False,
 }
 
 # Django and the databases the support is tested on (the "django" job of

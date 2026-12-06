@@ -98,6 +98,9 @@ class Tracker:
     # the classes whose new instances in this query were looked at
     run_fresh: set[type] = field(default_factory=set)
     previous: Tracker | None = None
+    # set while the test's set-up or tear-down runs (unittest_setup.py): what
+    # it loads is not tracked then, while what is read still counts
+    paused: bool = False
 
 
 class _Columns:
@@ -229,7 +232,7 @@ def _note_loaded(group: Group, state: Any, attrs: Any) -> None:
 
 def _note(state: Any, context: Any, attrs: Any, fresh: bool) -> None:
     tracker = _current
-    if tracker is None or _broken:
+    if tracker is None or _broken or tracker.paused:
         return
     try:
         # Session.merge() fires it without a query context

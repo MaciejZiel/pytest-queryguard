@@ -56,11 +56,20 @@ failure report, then `result.stopTest()`. Django's `_pre_setup()` and
 - `stopTest()` (or the end of the mixin's `run()`) ends a measurement whose
   cleanups never ran (a skipped test), drops the collector (the suite keeps
   every test case object until the end of the run), and shows the warnings.
+- Since 1.3.0 `setUp()`, `tearDown()`, `asyncSetUp()`, `asyncTearDown()`
+  and `doCleanups()` of the test case run with the collector off the stack
+  (`unittest_setup.SetUpPause`, shared with the plugin; `collector.suspend()`
+  keeps the start of the measurement) and the queryset-len check noting no
+  new evaluation, while reads still count: they are wrapped
+  as attributes of the instance when the measurement starts, and unwrapped
+  when it ends. The analysing cleanup runs inside the paused
+  `doCleanups()`; it ends the pause, so nothing is pushed again after it.
 
-This measures what pytest's call phase measures for a unittest test case:
-`setUp()`, the test, `tearDown()`. `setUpClass()` and `setUpTestData()` are
-not measured, like pytest fixtures. The same suite gives the same findings
-under either runner.
+This measures what the plugin measures for a unittest test case under
+pytest: the test method. `setUp()`, `tearDown()` and the cleanups
+(`QUERYGUARD["measure_unittest_setup"] = True` measures them too, as up to
+1.2), `setUpClass()` and `setUpTestData()` are not measured, like pytest
+fixtures. The same suite gives the same findings under either runner.
 
 A test that failed, errored, was skipped or failed as expected is not
 analysed (`_outcome.success`), as under pytest, where the test's own failure

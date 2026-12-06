@@ -257,7 +257,7 @@ Findings follow `queryguard_mode`. Exclude small lookup tables with `queryguard_
 - Test code is told from the application by file: application code kept in a test module or under `tests/` is taken for test code and left out by default (`queryguard_test_code = fail` reports it).
 - Code in `site-packages` counts as library code; a non-editable install of your app makes call sites point to the test file.
 - One measurement per process at a time. Under pytest-xdist detection, budgets, baselines and SARIF work (workers send what they saw to the controller), but the report and the index-check summary are not shown.
-- unittest `setUp`/`tearDown` queries are counted. A non-strict `xfail` test with an N+1 is reported as xfailed.
+- Of a unittest test case only the test method is measured (since 1.3.0; `queryguard_measure_unittest_setup = true` also measures `setUp`/`tearDown` and the cleanups). A non-strict `xfail` test with an N+1 is reported as xfailed.
 - The index check needs PostgreSQL 16 or newer and a sync engine or an async engine on asyncpg; other async drivers (such as psycopg async) are skipped with a notice. It reads index and column definitions from the catalog once per session and drops that cache on DDL it sees through SQLAlchemy; DDL run another way is not seen. It checks only `SELECT` and `WITH` statements and judges plans, not data. Join conditions alone are never reported.
 - Partitioned tables are reported under the partition's name.
 - The SQLite index check reads the plan SQLite chose, so it is less precise than the PostgreSQL one (see docs/index-check-sqlite.md).
