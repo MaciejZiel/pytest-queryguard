@@ -1,0 +1,26 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.MaciejZiel/pytest-queryguard",
+  "title": "pytest-queryguard",
+  "description": "Runs your pytest suite and reports N+1 queries (SQLAlchemy, Django) with fixes for coding agents.",
+  "repository": {
+    "url": "https://github.com/MaciejZiel/pytest-queryguard",
+    "source": "github"
+  },
+  "websiteUrl": "https://maciejziel.github.io/pytest-queryguard/mcp.html",
+  "version": "1.1.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "pytest-queryguard",
+      "version": "1.1.0",
+      "runtimeHint": "python",
+      "runtimeArguments": [
+        {"type": "positional", "value": "-m"},
+        {"type": "positional", "value": "pytest_queryguard.mcp"}
+      ],
+      "transport": {"type": "stdio"}
+    }
+  ]
+}
