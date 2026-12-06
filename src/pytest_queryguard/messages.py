@@ -90,14 +90,29 @@ def _is_aggregate(sql: str) -> bool:
     return bool(paren) and name.strip().lower() in _AGGREGATES
 
 
-def _repeat_fix(sql: str, django: bool) -> list[str]:
+def _repeat_fix(sql: str, django: bool, through: str | None = None) -> list[str]:
     if _IN_LIST in sql:
         return list(_BATCHED_FIX)
     if _is_aggregate(sql):
         if " WHERE " not in sql.upper():
             return list(_AGGREGATE_ONCE_FIX)
         return list(_AGGREGATE_FIX_DJANGO if django else _AGGREGATE_FIX)
+    if django and through:
+        return _through_fix(through)
     return list(_REPEAT_FIX_DJANGO if django else _REPEAT_FIX)
+
+
+def _through_fix(through: str) -> list[str]:
+    """A filtered or chained queryset of a related manager per item: a plain
+    prefetch_related() cannot serve it, a Prefetch object with that queryset
+    can, or one query for all the parents."""
+    name = through.rpartition(".")[2]
+    return [
+        f"  fix: it queries {through} with a filter or other options for each",
+        "       item, which prefetch_related() alone cannot serve: prefetch that",
+        f'       queryset, e.g. prefetch_related(Prefetch("{name}", queryset=...,',
+        '       to_attr="...")), or query the rows of every item at once',
+    ]
 
 
 def _across(finding: Detection, noun: str) -> str:
@@ -348,7 +363,7 @@ def _block(finding: Detection, stack: Stack, cwd: Path | None) -> list[str]:
     where = _across(
         finding, _units(finding, "Sessions or connection checkouts")
     ) + _in_one(finding, _unit(finding, "Session or connection checkout"))
-    fix = _repeat_fix(finding.sql, _django(finding))
+    fix = _repeat_fix(finding.sql, _django(finding), finding.through)
     return [
         f"  the same statement ran {finding.count} times{how}{where}",
         *_first_at(finding.first, stack, cwd),

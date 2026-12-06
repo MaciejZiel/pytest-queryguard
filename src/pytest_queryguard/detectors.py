@@ -164,6 +164,9 @@ class RepeatFinding:
     scoped: bool = False
     orm: str = ORM_SQLALCHEMY
     driven: bool = False  # see RelationshipFinding
+    # Django: the relation every run was built from (StatementEvent.through),
+    # a filtered or chained queryset of a related manager; None otherwise.
+    through: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1156,13 +1159,15 @@ def _small_repeat_findings(
     sieve: Sieve | None = None,
     test_code: bool | None = None,
     drive: bool = False,
+    through: bool = False,
 ) -> list[RepeatFinding]:
     """A few runs of one statement from one line, each with other parameters.
 
     Between ``small`` and ``threshold - 1`` runs: the repeat rule's threshold
     would not report them. Only a loop looks like this, so the rule asks for
     one call site and a different set of parameters (or literals) each time,
-    and leaves pagination alone.
+    and leaves pagination alone. ``through``: only statements built from one
+    related manager's queryset (StatementEvent.through).
     """
     units = _units(collector, scoped)
     found: list[RepeatFinding] = []
@@ -1174,6 +1179,12 @@ def _small_repeat_findings(
         held: list[IgnoreBlock] = []
         for stmts in _split(all_stmts, lambda s: s.scope, units):
             if not small <= len(stmts) < threshold or _batching(stmts):
+                continue
+            # a loop over the parents, not over items of one parent
+            if through and (
+                _through(stmts) is None
+                or len({s.through_parent for s in stmts}) < small
+            ):
                 continue
             sites = {
                 (s.callsite.filename, s.callsite.lineno) if s.callsite else None
@@ -1209,9 +1220,16 @@ def _small_repeat_findings(
                     scoped,
                     best[0].orm,
                     is_driven,
+                    _through(best),
                 )
             )
     return sorted(found, key=lambda f: -f.count)
+
+
+def _through(stmts: Sequence[StatementEvent]) -> str | None:
+    """The relation all of ``stmts`` were built from, or None."""
+    labels = {s.through for s in stmts}
+    return labels.pop() if len(labels) == 1 else None
 
 
 def _repeat_findings(
@@ -1261,6 +1279,7 @@ def _repeat_findings(
                 scoped,
                 best[0].orm,
                 is_driven,
+                _through(best),
             )
         )
     return sorted(found, key=lambda f: -f.count), hidden
@@ -1309,17 +1328,40 @@ def detect(
         collector, repeat_threshold, scoped, sieve, test_code, drive
     )
     findings.extend(repeats)
+    skip = frozenset(f.sql for f in repeats) | hidden
+    small: int | None = None
     if small_repeat_threshold is not None and small_repeat_threshold < repeat_threshold:
+        small = small_repeat_threshold
+        smalls = _small_repeat_findings(
+            collector,
+            small_repeat_threshold,
+            repeat_threshold,
+            scoped,
+            skip,
+            sieve,
+            test_code,
+            drive,
+        )
+        findings.extend(smalls)
+        skip |= {f.sql for f in smalls}
+    # A queryset built from a related manager's per item (Django:
+    # author.books.filter(...) in a loop) is a query of its own, no read of
+    # the relation, but a loop over the parents as a lazy load is: reported
+    # from the relationship threshold, as it was as a relationship-load
+    if relationship_threshold < repeat_threshold and (
+        small is None or small > relationship_threshold
+    ):
         findings.extend(
             _small_repeat_findings(
                 collector,
-                small_repeat_threshold,
-                repeat_threshold,
+                max(relationship_threshold, 2),
+                repeat_threshold if small is None else small,
                 scoped,
-                frozenset(f.sql for f in repeats) | hidden,
+                skip,
                 sieve,
                 test_code,
                 drive,
+                through=True,
             )
         )
     if write_loop_threshold is not None:

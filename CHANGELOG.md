@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Django: a queryset built from a related manager (`schedule.talks.filter(...)`,
+  `.select_related(...)`, `.order_by(...)`, `.values()`, `.get()`, an unordered
+  `.first()`) is no longer a `relationship-load` of the relation, whose fix
+  `prefetch_related("talks")` cannot serve it (pretalx's `freeze_schedule()`:
+  `Schedule.talks was lazy-loaded 18 times`). It is a query of its own: a
+  `repeated-statement` when it runs per item, from 2 items when each has a
+  parent of its own (as the relationship rule counted them), with a `Prefetch`
+  object with that queryset as the fix. What the prefetch cache serves stays a
+  `relationship-load`: iterating or indexing `.all()`, `len()`, `.count()`,
+  `.exists()`, an ordered `.first()`. Updates and deletes through the manager
+  were already no loads. A baseline entry or ignore pattern of
+  `relationship-load` for such a query no longer matches; the
+  `repeated-statement` label is the statement.
+
 ## [1.2.0rc3] - 2026-12-05
 
 Third release candidate for 1.2.0, with fixes from running rc2 on the test suites of sqladmin, starlette-admin and mealie. Each request a test sends through a Starlette, FastAPI, Litestar or Flask test client now counts on its own, so requests from separate lines or a loop are no longer reported as the application's N+1 when the app runs in another thread or task (`TestClient`, `def` endpoints, `BaseHTTPMiddleware`). The experimental `sync-in-async` check skips the lifespan and direct calls from async tests, and names and locates the async function that blocks. Install with `pip install --pre pytest-queryguard`.

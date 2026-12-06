@@ -226,9 +226,9 @@ Django support: its settings and reports may change in a minor release. See the 
 
 | Kind | Django code it reports | Fix the message names |
 |---|---|---|
-| `relationship-load` | a foreign key, a one-to-one relation (either side, multi-table inheritance included), a reverse foreign key, a many-to-many relation, a generic foreign key or a `GenericRelation` read for 2 or more objects of one query line; also `.filter()`, `.count()`, `.exists()` and `.values()` on such a relation | `select_related()` or `prefetch_related()` with the lookup, through a chain (`"author__publisher"`) |
+| `relationship-load` | a foreign key, a one-to-one relation (either side, multi-table inheritance included), a reverse foreign key, a many-to-many relation, a generic foreign key or a `GenericRelation` read for 2 or more objects of one query line; also `.count()`, `.exists()`, `len()` and indexing on a related manager: what `prefetch_related()` serves from its cache | `select_related()` or `prefetch_related()` with the lookup, through a chain (`"author__publisher"`) |
 | `column-load` | a field left out by `.only()` or `.defer()` read for 5 or more objects | name it in `.only()`, or leave it out of `.defer()` |
-| `repeated-statement` | one SELECT shape run 5 or more times: `get()`, `filter(...).exists()`, `refresh_from_db()` or a serializer method that queries, per item; also through one object's relation (`author.books.get(pk=pk)` per item) | `in_bulk(ids)` or `filter(pk__in=ids)`; for a `count()` or other aggregate per item, `annotate()` on the parent query (since 1.2.0) |
+| `repeated-statement` | one SELECT shape run 5 or more times: `get()`, `filter(...).exists()`, `refresh_from_db()` or a serializer method that queries, per item; also a queryset built from a related manager (`author.books.filter(...)`, `.select_related()`, `.order_by()`, `.values()`, `.get()`) per item, which `prefetch_related()` cannot serve: from 2 items when each has a parent of its own (since 1.3.0) | `in_bulk(ids)` or `filter(pk__in=ids)`; for a `count()` or other aggregate per item, `annotate()` on the parent query (since 1.2.0); for a related manager's queryset, a `Prefetch` object with that queryset (since 1.3.0) |
 | `missing-index` (off by default) | a SELECT that no index serves, on SQLite, PostgreSQL (psycopg 2 or 3) and MySQL; see [Index check](index-check.md) | the index to create |
 | `write-loop` (off by default) | one INSERT, UPDATE or DELETE per row: `save()`, `create()`, `delete()` in a loop | `bulk_create()`, `bulk_update()`, `queryset.update()`, `filter(pk__in=ids).delete()` |
 | `queryset-len` (off by default, experimental) | `len(qs)`, `bool(qs)` or `if qs:` that loads every row of a queryset, whose rows nothing reads afterwards; see [below](#queryset-len-experimental) | `.count()` for `len()`, `.exists()` for `bool()` |
@@ -522,16 +522,20 @@ test created, lookup helpers called from two lines, and requests of the test cli
 
 | Kind | Precision | Recall |
 |---|---|---|
-| `relationship-load` | 100 % (23 of 23) | 100 % |
+| `relationship-load` | 100 % (20 of 20) | 100 % |
 | `column-load` | 100 % (5 of 5) | 100 % |
-| `repeated-statement` | 100 % (8 of 8) | 100 % |
+| `repeated-statement` | 100 % (11 of 11) | 100 % |
 | `write-loop` (threshold 2) | 100 % (7 of 7) | 100 % |
 
 The same holds in the other four configurations (small repeats, a column-load
 threshold of 2, write loops, strict mode) and on PostgreSQL 17 and MySQL 8.4,
 except for two scenarios with two findings each in strict mode: the test stops at the
 first, before the second is complete. `scripts/django_accuracy_report.py`
-prints them.
+prints them. Since 1.3.0 three BUG scenarios that query a related manager's
+queryset per item (`bug_08` a `filter()` on a prefetched relation, `bug_21`
+`values_list()`, `bug_35` `order_by().first()`) expect a `repeated-statement`
+instead of a `relationship-load`: each is still reported, in every
+configuration, with a fix that fits (a `Prefetch` object, or one query).
 
 **These numbers are biased.** We wrote the corpus, together with the
 integration: it says that the cases it names work, not how often the rules

@@ -10,7 +10,7 @@ import pytest
 from django.db import models
 from django.db.models import Prefetch
 
-from pytest_queryguard.detectors import RelationshipFinding
+from pytest_queryguard.detectors import RelationshipFinding, RepeatFinding
 from pytest_queryguard.messages import make_finding
 
 from .helpers import detections, labels, measure
@@ -78,11 +78,18 @@ def test_prefetch_related_fixes_it_and_keeps_the_cache() -> None:
 
 
 def test_filter_on_a_prefetched_relation_queries_again() -> None:
+    # a query of its own per author, which the prefetch cannot serve: the
+    # repeated statement, with a Prefetch object as the fix
     with measure() as collector:
         authors = list(Author.objects.prefetch_related("books"))
         thick = [list(a.books.filter(pages__gt=100)) for a in authors]
     assert all(len(books) == 2 for books in thick)
-    assert labels(collector) == {(REL, "Author.books")}
+    (finding,) = detections(collector)
+    assert isinstance(finding, RepeatFinding)
+    assert finding.count == 6
+    message = make_finding(finding).message
+    assert 'Prefetch("books", queryset=' in message
+    assert "Author.books" in message
 
 
 def test_count_on_a_relation_in_a_loop() -> None:
@@ -250,14 +257,94 @@ def _long(author: Author) -> int:
     return author.books.filter(pages__lt=1000).count()
 
 
-def test_two_lines_reading_one_relation_are_loads_of_it() -> None:
-    # one statement, other values, but at two lines (two
-    # SerializerMethodFields): two reads of the relation per parent
+def test_two_lines_counting_a_filtered_relation_are_one_repeat() -> None:
+    # one statement, other values, at two lines (two SerializerMethodFields):
+    # a filtered count per parent is a query of its own, the aggregate's fix
     with measure() as collector:
         counts = [_short(a) + _long(a) for a in Author.objects.all()]
     assert counts == [3] * 6
+    (finding,) = detections(collector)
+    assert isinstance(finding, RepeatFinding)
+    assert finding.count == 12
+    assert "annotate(" in make_finding(finding).message
+
+
+# what the prefetch cache serves is a read of the relation (it runs nothing
+# with prefetch_related("books")); a queryset built from the related manager's
+# runs a query of its own, prefetched or not
+SERVED = {
+    "iteration": lambda a: [b.title for b in a.books.all()],
+    "len": lambda a: len(a.books.all()),
+    "count": lambda a: a.books.count(),
+    "exists": lambda a: a.books.exists(),
+    "index": lambda a: a.books.all()[0],
+    "ordered-first": lambda a: a.books.first(),
+}
+OWN_QUERY = {
+    "filter": lambda a: list(a.books.filter(pages__gte=0)),
+    "select-related": lambda a: list(a.books.select_related("author")),
+    "order-by": lambda a: list(a.books.order_by("-pk")),
+    "values-list": lambda a: list(a.books.values_list("title", flat=True)),
+    "get": lambda a: a.books.get(title__endswith=".0"),
+    "exclude-first": lambda a: a.books.exclude(pages__lt=0).first(),
+}
+
+
+@pytest.mark.parametrize("read", list(SERVED), ids=list(SERVED))
+def test_what_the_prefetch_cache_serves_is_a_relationship_load(read: str) -> None:
+    with measure() as collector:
+        for author in Author.objects.all():
+            SERVED[read](author)
     assert labels(collector) == {(REL, "Author.books")}
-    assert _one(collector).count == 12
+    with measure() as collector:
+        for author in Author.objects.prefetch_related("books"):
+            SERVED[read](author)
+    assert len(collector.statements) == 2
+
+
+@pytest.mark.parametrize("read", list(OWN_QUERY), ids=list(OWN_QUERY))
+def test_a_queryset_built_from_a_related_manager_is_a_query_of_its_own(
+    read: str,
+) -> None:
+    # pretalx: schedule.talks.select_related(...) per schedule was reported
+    # as "Schedule.talks was lazy-loaded" with prefetch_related("talks")
+    with measure() as collector:
+        for author in Author.objects.prefetch_related("books"):
+            OWN_QUERY[read](author)
+    assert collector.relationship_loads == []
+    (finding,) = detections(collector)
+    assert isinstance(finding, RepeatFinding)
+    assert finding.count == 6
+    assert 'Prefetch("books", queryset=' in make_finding(finding).message
+
+
+def test_a_short_loop_of_related_manager_queries_is_reported() -> None:
+    # three parents, below the repeat threshold of 5: reported from the
+    # relationship threshold, as when it was a relationship-load
+    with measure() as collector:
+        for author in Author.objects.all()[:3]:
+            list(author.books.order_by("-pk")[:1])
+    (finding,) = detections(collector)
+    assert isinstance(finding, RepeatFinding)
+    assert finding.count == 3
+    assert finding.through == "Author.books"
+    # a filter the test repeats on one line for one parent: no loop over parents
+    author = Author.objects.get(pk=1)
+    with measure() as collector:
+        found = [author.books.filter(pk=pk).exists() for pk in (1, 2)]
+    assert all(found)
+    assert detections(collector) == []
+
+
+def test_updates_and_deletes_through_a_related_manager_are_no_loads() -> None:
+    authors = list(Author.objects.all())
+    with measure() as collector:
+        for author in authors:
+            author.books.update(pages=200)
+            author.books.filter(pages__gt=1000).update(pages=0)
+            author.books.filter(pages__gt=1000).delete()
+    assert collector.relationship_loads == []
+    assert REL not in {kind for kind, _ in labels(collector)}
 
 
 def _count_the_authors_books(sender: object, instance: Book, **kwargs: object) -> None:

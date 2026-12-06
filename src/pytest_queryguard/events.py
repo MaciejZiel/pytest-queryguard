@@ -117,6 +117,12 @@ class StatementEvent:
     # Where a blocking statement ran, found when it ran; None when unknown
     # (a caller that only sets ``blocking``).
     loop_site: LoopSite | None = field(default=None, compare=False)
+    # The relation whose related manager the query was built from, when it is
+    # no read of the relation (Django: ``author.books.filter(...)``, label
+    # ``Author.books``): picks the fix of a repeated-statement finding.
+    through: str | None = field(default=None, compare=False)
+    # The parent whose related manager it was (RelationshipLoadEvent.parent_key)
+    through_parent: object = field(default=None, compare=False)
 
 
 @dataclass(frozen=True, slots=True)

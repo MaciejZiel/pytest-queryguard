@@ -25,8 +25,11 @@ process (and again for a new import of Django, as pytester sessions make):
   (``create_reverse_many_to_one_manager``, ``create_forward_many_to_many_manager``):
   their ``get_queryset()`` marks the query (``_Load`` on ``Query.__dict__``,
   which ``Query.clone()`` copies), and ``SQLCompiler.execute_sql`` reads the
-  mark when such a query runs: ``author.books.all()``, ``.filter()``,
-  ``.count()``; a prefetched relation answers from its cache and runs nothing;
+  mark when such a query runs: ``author.books.all()``, ``.count()``,
+  ``.exists()``; a prefetched relation answers from its cache and runs
+  nothing. ``QuerySet._chain`` turns the mark of a queryset built from it
+  (``.filter()``, ``.select_related()``, ``.values()``, ...) into
+  ``_Through``: a query of its own, which the cache cannot serve;
 - ``DeferredAttribute.__get__``: a field left out by ``.only()``/``.defer()``
   (a non-data descriptor: called only when the value is not loaded);
 - ``ModelIterable.__iter__``: which query line loaded each instance, so lazy
@@ -155,6 +158,26 @@ class _Load(_Frozen):
         self.label = label
         self.key = key
         self.origin = origin
+
+
+class _Through(_Frozen):
+    """The mark of a queryset built from a related manager's
+    (``author.books.filter(...)``, ``.select_related(...)``, ``.values()``):
+    no read of the relation, which ``prefetch_related()`` could serve, but a
+    query of its own; ``label`` names the relation for the fix."""
+
+    __slots__ = ("key", "label")
+
+    def __init__(self, label: str, key: object) -> None:
+        self.label = label
+        self.key = key
+
+
+# The mark of the queryset whose statement is about to run in this context,
+# when it was built from a related manager's (StatementEvent.through).
+_through: ContextVar[_Through | None] = ContextVar(
+    "queryguard_django_through", default=None
+)
 
 
 # The load whose SELECT is about to run in this context: (its event, the
@@ -366,6 +389,8 @@ def _install() -> None:
         queryset, "__bool__", lambda o: _counting(o, queryset, queryset_len.HOW_BOOL)
     )
     _patch(queryset, "count", _count)
+    # a queryset built from a related manager's is a query of its own
+    _patch(queryset, "_chain", _chain)
     # ... but the receivers of the signals such a write sends (post_save of
     # author.books.create(), post_delete of a queryset's delete()) are the
     # application's code: their reads are reads
@@ -688,6 +713,9 @@ def _record(
         orm=ORM_DJANGO,
         call=origin.call,
     )
+    through = None if write else _through.get()
+    if through is not None:
+        stmt.through, stmt.through_parent = through.label, through.key
     for target in targets:
         target.add_statement(stmt)
     if full and not write:
@@ -1595,6 +1623,33 @@ def _mark(queryset: Any, manager: Any) -> None:
     )
 
 
+def _chain(original: Callable[[Any], Any]) -> Callable[[Any], Any]:
+    """``QuerySet._chain``: the queryset that every method building a new
+    one from it starts from (``filter()``, ``select_related()``,
+    ``order_by()``, ``values()``, ``get()``, an unordered ``first()``, ...).
+    Built from a related manager's queryset, it runs a query that the
+    relation's prefetch cache cannot serve: the mark of a read of the
+    relation (_Load, which ``Query.clone()`` copies) becomes _Through. Not
+    for indexing and slicing (``author.books.all()[0]``, an ordered
+    ``first()``), which the cache serves."""
+    filename = original.__code__.co_filename
+
+    def chain(self: Any) -> Any:
+        clone = original(self)
+        try:
+            marks = clone._query.__dict__
+            mark = marks.get(_MARK)
+            if isinstance(mark, _Load):
+                caller = sys._getframe(1).f_code
+                if caller.co_name != "__getitem__" or caller.co_filename != filename:
+                    marks[_MARK] = _Through(mark.label, mark.key)
+        except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
+            _fail(exc, "Django integration (queryset chain)")
+        return clone
+
+    return chain
+
+
 def _execute_sql(
     original: Callable[..., Any], writes: tuple[type, ...]
 ) -> Callable[..., Any]:
@@ -1602,6 +1657,12 @@ def _execute_sql(
         if not _measuring():
             return original(self, *args, **kwargs)
         mark = self.query.__dict__.get(_MARK)
+        if isinstance(mark, _Through) and not isinstance(self, writes):
+            token = _through.set(mark)
+            try:
+                return original(self, *args, **kwargs)
+            finally:
+                _through.reset(token)
         if (
             mark is None
             or not isinstance(mark, _Load)
