@@ -324,6 +324,7 @@ def _note_read(statement: Any, site: CallSite | None) -> None:
             _reads[key] = (statement, site)
         _last_read = (statement, site)
     elif entry[1] == site:  # the same line, whichever line called it
+        _reads[key] = (statement, site)
         _last_read = (statement, site)
     else:
         _reads[key] = (statement, _AMBIGUOUS)

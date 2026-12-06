@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+from collections.abc import Iterator
 
 import pytest
 
@@ -122,6 +123,45 @@ def test_a_line_called_from_two_places_has_the_callers_of_each() -> None:
     assert first == second  # one location
     assert first.callers and second.callers
     assert second.callers[0].lineno == first.callers[0].lineno + 1
+
+
+def _through_helper() -> object:
+    return _where()
+
+
+def test_a_line_called_through_a_shared_helper_has_the_callers_of_each() -> None:
+    # both paths reach the line from the same helper's line: they differ
+    # further out, in a caller that is shown too
+    first = _through_helper()
+    second = _through_helper()
+    assert isinstance(first, CallSite) and isinstance(second, CallSite)
+    assert len(first.callers) >= 2 and len(second.callers) >= 2
+    assert first.callers[0] == second.callers[0]  # the helper's line
+    assert second.callers[1].lineno == first.callers[1].lineno + 1
+
+
+def _rows() -> Iterator[object]:
+    while True:
+        yield _where()
+
+
+def _resume(rows: Iterator[object]) -> object:
+    return next(rows)
+
+
+def _resume_again(rows: Iterator[object]) -> object:
+    return next(rows)
+
+
+def test_a_generator_resumed_from_two_places_has_the_callers_of_each() -> None:
+    # the generator's frame is the same object at the same instruction both
+    # times, but the frames above it are not
+    rows = _rows()
+    first = _resume(rows)
+    second = _resume_again(rows)
+    assert isinstance(first, CallSite) and isinstance(second, CallSite)
+    assert [c.function for c in first.callers[:2]] == ["_rows", "_resume"]
+    assert [c.function for c in second.callers[:2]] == ["_rows", "_resume_again"]
 
 
 def test_the_callers_shown_are_those_of_the_n_plus_one(

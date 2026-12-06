@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- The `called from` lines of a finding were those of the first time its line ran in the test, which could be another path: a `to_entity()` helper first run by `create()` in the test's setup, then once per row by `search()`, showed an N+1 in `search()` as called from `create()`. The callers of a line are now kept per calling line, so the finding shows the path of the N+1 itself.
+- The `called from` lines of a finding were those of the first time its line ran in the test, which could be another path: a `to_entity()` helper first run by `create()` in the test's setup, then once per row by `search()`, showed an N+1 in `search()` as called from `create()`. The callers of a line are now kept per path, so the finding shows the path of the N+1 itself, also when both paths go through a shared helper.
 
 ## [1.2.0rc3] - 2026-12-05
 
