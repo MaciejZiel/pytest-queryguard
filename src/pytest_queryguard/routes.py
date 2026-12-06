@@ -18,7 +18,9 @@ How a request is counted:
   has read or closed the body. The route is the Flask rule.
 * Django: the statements Django's request scope (``django_backend``) gives to
   the request, which already follows a request from ``request_started`` to
-  ``request_finished``. The route is ``resolver_match.route``.
+  ``request_finished``. The route is ``resolver_match.route``. A call of
+  django-ninja's test clients, which skip Django's handler, gets a scope of
+  its own too, but no route budget.
 
 The patches go in at the start of a measurement (``backends``), for route
 budgets and because each request of a Starlette, FastAPI, Litestar or Flask
@@ -682,6 +684,16 @@ def _patch_flask(module: Any) -> None:
         signals.request_started.connect(_on_flask_request, weak=False)
 
 
+def _patch_ninja(module: Any) -> None:
+    # Django's own: its statements take the scope from django_backend
+    from . import django_backend
+
+    for name in ("NinjaClientBase", "TestAsyncClient"):
+        owner = getattr(module, name, None)
+        if isinstance(owner, type):
+            _patch(owner, "_call", django_backend.ninja_call)
+
+
 def _patch_django(module: Any) -> None:
     _patch(module.BaseHandler, "resolve_request", _resolve_request)
 
@@ -692,6 +704,7 @@ _APPLICATIONS: tuple[tuple[str, Callable[[Any], None]], ...] = (
     ("starlette.applications", _patch_starlette),
     ("litestar.app", _patch_litestar),
     ("flask.app", _patch_flask),
+    ("ninja.testing.client", _patch_ninja),
 )
 _FRAMEWORKS = (*_APPLICATIONS, ("django.core.handlers.base", _patch_django))
 
