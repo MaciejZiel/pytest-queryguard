@@ -286,9 +286,13 @@ other requests. See
 The N+1s of test code are left out by default, as for SQLAlchemy
 (`queryguard_test_code`, see [Test code](how-detection-works.md#test-code)):
 a loop in the test function, a fixture or a factory is not reported, nor is
-a query that a loop of the test makes the application run once per pass
+a query that a loop of the test makes the application run once per pass, or
+once on each of a few lines per pass
 (objects created one by one whose `post_save` receiver reads a relation, a
-helper called per case; see [Loops of the test](how-detection-works.md#loops-of-the-test)).
+helper called per case; see [Loops of the test](how-detection-works.md#loops-of-the-test)),
+nor one that an installed library runs for the test (the receiver of an
+audit log fired by the test's `tags.add()`, a settings store the test reads;
+see [Test code](how-detection-works.md#test-code)).
 A loop in a view, serializer or model method the test calls is. So is a loop in a
 view that runs no line of your project, through the test client or called
 directly: a generic view with a class-level `queryset`, its nested serializer

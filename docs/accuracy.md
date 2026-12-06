@@ -133,6 +133,18 @@ strict mode, which reports `clean_142` as it reports `clean_140`;
 the `relationship-load` rows below are 53 TP (strict: 53 TP, 2 FP); the
 other rows do not change.
 
+`clean_144_two_reads_per_call_in_a_test_loop` was added on 2026-12-06,
+from pretalx's suite: a loop of the test calls a function that reads the
+orders of two customers, and looks each up, on lines of their own (a release
+that reads the talks of the new schedule and of the previous one). Before
+the rule for calls that run a statement on a few lines it was a
+`relationship-load` and `repeated-statement` false positive in every
+configuration but `queryguard_scope = session`; now it is clean in every
+configuration except strict mode, which reports it as it reports
+`clean_142`. The strict `relationship-load` row is then 53 TP, 3 FP; no
+other row and no other scenario changes, and the Django corpus does not
+change.
+
 ## Results, default configuration
 
 117 of the 121 BUG scenarios that the default rules can report are flagged
@@ -969,6 +981,22 @@ and with the branch, run
 the same findings in every project (MLflow 114, SQLAdmin 51, the others none),
 no finding of test code left out, no test outcome changed and no internal
 warning.
+
+### Loops of the test and installed libraries (pretalx, paperless-ngx), 2026-12-06
+
+Run locally on Linux with Python 3.12 and SQLite, warn mode, `-n 2`: the
+API tests of [paperless-ngx](https://github.com/paperless-ngx/paperless-ngx)
+(437 tests) and the `orga`, `api` and `agenda` tests of
+[pretalx](https://github.com/pretalx/pretalx) (2075 tests), with `main` at
+ce0c77f and with the rule for calls that run a statement on a few lines and
+the one for installed libraries.
+
+| project | findings, `main` | findings, after | left out |
+|---|---|---|---|
+| paperless-ngx | 108 | 105 | 3 `repeated-statement`: loops of the test that add tags or delete objects one by one, whose django-auditlog receivers run a query per call |
+| pretalx | 607 | 602 | 3 `Schedule.talks` and 1 `repeated-statement`: a loop of the test releases six schedules, each release reads the talks of two schedules on lines of their own; 1 `repeated-statement`: the test reads settings on several lines through hierarkey |
+
+No other finding changed, and no test outcome.
 
 ## Known limits
 

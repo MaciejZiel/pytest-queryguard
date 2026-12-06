@@ -377,21 +377,42 @@ def _driven(items: Sequence[Any], key: Callable[[Any], object] = id) -> bool:
     It does when each of them ran in a call that test code made into the
     application (``StatementEvent.call``: a pass of a loop in the test, a
     fixture or a factory making its objects one by one, a test helper called
-    per case), and each call ran one of them (distinct by ``key``): the
-    application does the work once per call, as it does in production for
-    each request or job. A call that ran two is a loop (or a repetition) of
-    the application itself, however short, and keeps the finding the
-    application's.
+    per case), more than one call took part, and no call ran them in a loop
+    of its own: within one call, each line of the application (``_line_of``)
+    ran one of them (distinct by ``key``). The application does a fixed
+    amount of work per call, once or once on each of a few lines (a release
+    that reads the talks of the new schedule and of the previous one), as it
+    does in production for each request or job. A call that ran two at one
+    line is a loop (or a repetition) of the application itself, however
+    short, and keeps the finding the application's; so does a call whose
+    lines part at a call of another function, a method per item
+    (``_dispatched``).
     """
-    calls: dict[int, object] = {}
+    calls: dict[int, dict[object, object]] = {}
     for item in items:
         call = item.call
         if call is None:
             return False
+        lines = calls.setdefault(call, {})
         value = key(item)
-        if calls.setdefault(call, value) != value:
+        if lines.setdefault(_line_of(item), value) != value:
             return False
-    return len(calls) > 1
+    if len(calls) < 2:
+        return False
+    if isinstance(items[0], StatementEvent):
+        for lines in calls.values():
+            if len(lines) > 1 and _dispatched({p for p in lines if p is not None}):
+                return False
+    return True
+
+
+def _line_of(item: Any) -> object:
+    """Where in one call of the application ``item`` ran (see _driven): the
+    call path of a statement; the line that read a lazy load or a column
+    load, with the call path to it when the integration records one."""
+    if isinstance(item, StatementEvent):
+        return item.path
+    return (item.callsite, getattr(item, "read_path", None))
 
 
 def _hidden(

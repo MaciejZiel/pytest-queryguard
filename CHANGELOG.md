@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- With the default `queryguard_test_code = off`, a loop of the test that calls
+  the application once per pass is the test code's repetition also when each
+  call runs the statement on a few lines of its own: a release that reads the
+  talks of the new schedule and of the previous one, called by a loop of the
+  test over six versions, was reported as `Schedule.talks was lazy-loaded 18
+  times` (pretalx; and a repeated-statement of 12 for a query run on two lines
+  per call). Only a call that runs the statement twice at one line of the
+  application (or on the lines of a method per item) keeps the finding the
+  application's, as before.
+- An installed package that is neither your project installed into
+  `site-packages` (a package of the same name in the rootdir or its `src`
+  folder) nor a framework that runs your project (the request handling of
+  Django, DRF, Starlette, FastAPI, Flask, Litestar and other web frameworks,
+  Django Ninja, admin sites, GraphQL) is now a library the code uses, as the
+  ORM is: what it runs for test code is the test code's. A test that read
+  settings on several lines through hierarkey (pretalx, a repeated-statement
+  of 14 "first at" the test) and a loop of the test that added a tag to each
+  document, whose django-auditlog receiver ran a query per call
+  (paperless-ngx, 50 at the test's line), were reported as the application's.
+  An application installed from elsewhere and called straight from the test
+  is now taken for such a library; `queryguard_test_code = fail` reports it.
+- A loop of the test that calls your project installed non-editable (tox)
+  once per pass is the test code's repetition, as when it is not installed: the
+  call that the test's line made was not recorded when no line of your code
+  ran between it and the statement.
+- The summary of the test code's findings names the libraries test code calls
+  and the calls that run a statement once per line.
+
 ## [1.2.0rc3] - 2026-12-05
 
 Third release candidate for 1.2.0, with fixes from running rc2 on the test suites of sqladmin, starlette-admin and mealie. Each request a test sends through a Starlette, FastAPI, Litestar or Flask test client now counts on its own, so requests from separate lines or a loop are no longer reported as the application's N+1 when the app runs in another thread or task (`TestClient`, `def` endpoints, `BaseHTTPMiddleware`). The experimental `sync-in-async` check skips the lifespan and direct calls from async tests, and names and locates the async function that blocks. Install with `pip install --pre pytest-queryguard`.

@@ -18,10 +18,12 @@
   `Session` (see [Calls on separate lines](how-detection-works.md#calls-on-separate-lines)),
   and a loop in the test that calls the application once per pass, where
   each call runs the statement once, is test code's repetition (see
-  [Loops of the test](how-detection-works.md#loops-of-the-test)). A loop in
-  the test whose calls each run the statement twice or more is reported as
-  the application's, also when the second run is no loop (a helper that
-  looks one row up twice). The other way round, a loop of the application
+  [Loops of the test](how-detection-works.md#loops-of-the-test)), also when
+  each call runs it once on each of a few lines. A loop in the test whose
+  calls each run the statement twice at one line is reported as the
+  application's, also when that is no loop over rows (a lookup helper that
+  a function of the application calls twice from one line, a retry). The
+  other way round, a loop of the application
   that the test's data gives one row per call (a customer with one order,
   in a loop of the test over customers) is taken for the test's repetition:
   give the test two rows, or set `queryguard_test_code = fail`. A generator
@@ -50,7 +52,13 @@
 - Everything in `site-packages` counts as library code. If your application
   is installed non-editable (for example `pip install .` in a Docker CI
   image), its frames are skipped too, and call sites point to the test file
-  instead of the application line.
+  instead of the application line. Such an application is still told from
+  test code when its source is in the rootdir (or its `src` folder) under
+  the same name; one installed from elsewhere (a wheel built in another
+  repository) that the test calls directly is taken for a library, as a
+  settings store or an audit log is, and its N+1s for the test code's (see
+  [Test code](how-detection-works.md#test-code)). Set
+  `queryguard_test_code = fail` to report them.
 - A call site is the first stack frame that is not SQLAlchemy, pytest, the
   standard library or `site-packages`. When a SQLAlchemy callable is handed to
   a worker thread directly, as in `await asyncio.to_thread(session.execute,
