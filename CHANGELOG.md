@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Under `python manage.py test` (and `python -m unittest`), the walk from a
+  statement out to the test went past the test case to the script that
+  started the run, so manage.py's `main()` counted as the application: a
+  loop in the test method was reported as the application's N+1, and every
+  finding's "called from" lines ended in manage.py. The walk now ends at
+  unittest's frame that calls the test, as it ends at pluggy's under pytest.
+  `python -m django test` was not affected.
+
 ## [1.2.0rc3] - 2026-12-05
 
 Third release candidate for 1.2.0, with fixes from running rc2 on the test suites of sqladmin, starlette-admin and mealie. Each request a test sends through a Starlette, FastAPI, Litestar or Flask test client now counts on its own, so requests from separate lines or a loop are no longer reported as the application's N+1 when the app runs in another thread or task (`TestClient`, `def` endpoints, `BaseHTTPMiddleware`). The experimental `sync-in-async` check skips the lifespan and direct calls from async tests, and names and locates the async function that blocks. Install with `pip install --pre pytest-queryguard`.

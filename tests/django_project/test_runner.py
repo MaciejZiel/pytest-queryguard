@@ -181,6 +181,33 @@ def test_fail_mode_fails_the_n_plus_ones_of_the_application(tmp_path: Path) -> N
     assert "queryguard" not in own
 
 
+MANAGE_PY = """
+import sys
+
+
+def main():
+    from django.core.management import execute_from_command_line
+
+    execute_from_command_line(sys.argv)
+
+
+if __name__ == "__main__":
+    main()
+"""
+
+
+def test_manage_py_is_not_the_application(tmp_path: Path) -> None:
+    # under manage.py test no pluggy frame ends the walk outwards from a
+    # test: it ends at unittest's, so manage.py's main() is not the code the
+    # test's loop calls into, and is not in the "called from" lines
+    project = _project(tmp_path, CASES, None)
+    (project / "manage.py").write_text(MANAGE_PY, encoding="utf-8")
+    result = _run(project, command=("manage.py",))
+    output = result.stderr
+    assert _outcomes(output)["test_loop_in_the_test"] == "ok", output
+    assert "manage.py" not in _failure(output, "test_n_plus_one")
+
+
 def test_warn_mode_warns_and_passes(tmp_path: Path) -> None:
     project = _project(tmp_path, CASES, {"mode": "warn"})
     result = _run(project, "cases.test_books.Books.test_n_plus_one")
