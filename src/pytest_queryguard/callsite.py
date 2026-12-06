@@ -952,7 +952,8 @@ def _installed_from(root: str) -> set[str]:
     names: set[str] = set()
     try:
         from importlib import metadata
-        from urllib.parse import unquote, urlparse
+        from urllib.parse import urlparse
+        from urllib.request import url2pathname
 
         for dist in metadata.distributions():
             text = dist.read_text("direct_url.json")
@@ -962,7 +963,11 @@ def _installed_from(root: str) -> set[str]:
             parsed = urlparse(url)
             if parsed.scheme != "file":
                 continue
-            path = os.path.normcase(os.path.realpath(unquote(parsed.path)))
+            # file:///C:/x on Windows, a UNC share as file://server/share
+            local = url2pathname(parsed.path)
+            if parsed.netloc and parsed.netloc != "localhost":
+                local = f"{os.sep}{os.sep}{parsed.netloc}{local}"
+            path = os.path.normcase(os.path.realpath(local))
             if not (path + os.sep).startswith(root):
                 continue
             top = dist.read_text("top_level.txt")
