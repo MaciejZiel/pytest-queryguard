@@ -48,11 +48,13 @@ EXPECTED_ALL = [
 EXPECTED_FUNCTIONS = {
     "assert_queries_do_not_grow": (
         "(fn: 'Callable[[Any], object]', sizes: 'Iterable[int]' = (1, 10), *, "
-        "setup: 'Callable[[int], object] | None' = None) -> 'dict[int, QueryLog]'"
+        "setup: 'Callable[[int], object] | None' = None, "
+        "allow_empty: 'bool | None' = None) -> 'dict[int, QueryLog]'"
     ),
     "assert_queries_do_not_grow_async": (
         "(fn: 'Callable[[Any], object]', sizes: 'Iterable[int]' = (1, 10), *, "
-        "setup: 'Callable[[int], object] | None' = None) -> 'dict[int, QueryLog]'"
+        "setup: 'Callable[[int], object] | None' = None, "
+        "allow_empty: 'bool | None' = None) -> 'dict[int, QueryLog]'"
     ),
     "ignore": (
         "(*kinds: 'str', label: 'str | list[str] | tuple[str, ...] | None' = None, "

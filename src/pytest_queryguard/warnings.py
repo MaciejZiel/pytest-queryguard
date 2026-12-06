@@ -15,7 +15,8 @@ class QueryGuardWarning(UserWarning):
     Every finding kind in ``warn`` mode, and in ``fail`` mode the kinds that do
     not fail: those outside ``queryguard_fail_on`` and the checks set to
     ``warn`` (``cartesian-load`` by default). The in-application mode's
-    ``report="warn"`` issues it too.
+    ``report="warn"`` issues it too, and so does
+    ``assert_queries_do_not_grow()`` when no statement ran at any size.
     """
 
 
@@ -79,12 +80,17 @@ def warn_deprecated(message: str) -> None:
     The warning then names the user's line (once per call site under the
     default filters), however many frames of the package lie in between.
     """
+    warn_at_caller(QueryGuardDeprecationWarning(message))
+
+
+def warn_at_caller(warning: Warning) -> None:
+    """Issue ``warning`` at the first caller outside the package."""
     level = 1
     frame: FrameType | None = sys._getframe(0)
     while frame is not None and _internal(str(frame.f_globals.get("__name__", ""))):
         frame = frame.f_back
         level += 1
-    warnings.warn(message, QueryGuardDeprecationWarning, stacklevel=level)
+    warnings.warn(warning, stacklevel=level)
 
 
 def _internal(module: str) -> bool:

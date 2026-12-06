@@ -831,6 +831,40 @@ def format_growth(
     return "\n".join(lines)
 
 
+def format_empty_growth(sizes: Iterable[int], *, fail: bool) -> str:
+    """``assert_queries_do_not_grow()`` when no statement ran at any size.
+
+    ``fail``: the text of the failure (``allow_empty=False``), not of the
+    warning that says how to make it one.
+    """
+    listed = ", ".join(str(size) for size in sizes)
+    lines = [
+        (
+            f"queryguard: no SQL statement ran at any size ({listed}): "
+            "there is nothing to compare"
+        ),
+        "",
+        "  The code sent no statement through SQLAlchemy or Django in this",
+        "  process, so a count that grows with the rows would not show. Usually:",
+        "  - a mock or a fake stands in for the database or the repository",
+        "  - a cache answered, filled before the first size or shared by all",
+        "  - the code talks to the database without SQLAlchemy or Django (a",
+        "    DB-API connection of its own) or in another process",
+        "  - fn returned a query that nothing ran: return its rows (.all())",
+        "",
+        "  Pass allow_empty=True when no statement is expected.",
+    ]
+    if not fail:
+        lines.append("  Pass allow_empty=False to fail the test instead of warning.")
+    lines.extend(
+        [
+            "",
+            f"  docs: {DOCS_URL}recipes-query-count-scaling.html#when-no-statement-runs",
+        ]
+    )
+    return "\n".join(lines)
+
+
 def _verification_line(verification: Verification) -> str:
     if verification.error is not None:
         return f"  hypopg: could not verify this index: {_truncate(verification.error)}"

@@ -253,6 +253,41 @@ The sizes matter:
   of the test, so a default budget (`queryguard_max_queries` or a budget
   file) counts them.
 
+### When no statement runs
+
+A scaling test compares what it records. When `fn` sends no statement at any
+size, there is nothing to compare, and the test passes whatever the code does
+with more rows. That happens when the test measures something other than the
+database:
+
+- a mock or a fake stands in for the database or the repository;
+- a cache answered, filled before the first size or shared by all sizes;
+- the code talks to the database without SQLAlchemy or Django (a DB-API
+  connection of its own) or in another process;
+- `fn` returned a query that nothing ran: a `select()` or a `Query` runs only
+  when it is executed, so return its rows (`.all()`). A generator, an iterator
+  or a Django `QuerySet` is iterated inside the block.
+
+Since 1.3.0 `assert_queries_do_not_grow()` then issues a `QueryGuardWarning`
+at the line of the test, with these causes. `allow_empty=False` makes it a
+failure (`QueryBudgetExceeded`); `allow_empty=True` lets it pass without a
+warning, for code that is expected to send nothing (a result served from a
+cache, on purpose):
+
+```python
+def test_cached_menu_does_not_grow(make_session):
+    assert_queries_do_not_grow(
+        cached_menu, sizes=SIZES, setup=make_session, allow_empty=True
+    )
+```
+
+A size at which some statement ran is enough: no statement at the larger
+sizes (a cache filled by the first run) is not reported. A later release may
+make the warning a failure (see the [stability policy](stability.md));
+`allow_empty=False` fails today, and `filterwarnings = ["error::pytest_queryguard.QueryGuardWarning"]`
+turns this and every other `QueryGuardWarning` into a failure (see
+[Configuration](configuration.md)).
+
 ## Django
 
 The same with pytest-django, on the `Author` and `Book` models of

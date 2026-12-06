@@ -2,7 +2,8 @@
 
 The same code runs once per size (a number of rows), each run in its own
 ``record_queries()`` block; the check fails when a larger size sends more
-statements than the smallest one, and names the statements that grew.
+statements than the smallest one, and names the statements that grew. When
+no statement ran at any size it warns, or fails with ``allow_empty=False``.
 """
 
 from __future__ import annotations
@@ -16,8 +17,9 @@ from typing import Any
 from .api import QueryBudgetExceeded, QueryLog, record_queries
 from .detectors import normalize
 from .events import StatementEvent
-from .messages import display_root, format_growth
+from .messages import display_root, format_empty_growth, format_growth
 from .sqltext import is_write
+from .warnings import QueryGuardWarning, warn_at_caller
 
 __all__ = ["assert_queries_do_not_grow", "assert_queries_do_not_grow_async"]
 
@@ -48,11 +50,13 @@ def _sizes(sizes: Iterable[int]) -> list[int]:
     return sorted(values)
 
 
-def _check_callables(fn: object, setup: object) -> None:
+def _check_arguments(fn: object, setup: object, allow_empty: object) -> None:
     if not callable(fn):
         raise TypeError(f"fn must be callable, got {fn!r}")
     if setup is not None and not callable(setup):
         raise TypeError(f"setup must be None or callable, got {setup!r}")
+    if allow_empty is not None and not isinstance(allow_empty, bool):
+        raise TypeError(f"allow_empty must be True, False or None, got {allow_empty!r}")
 
 
 @contextmanager
@@ -62,8 +66,12 @@ def _measured(logs: dict[int, QueryLog], size: int) -> Iterator[None]:
     logs[size] = log
 
 
-def _verdict(logs: dict[int, QueryLog]) -> None:
-    """Raise when a larger size ran more statements than the smallest one."""
+def _verdict(logs: dict[int, QueryLog], allow_empty: bool | None) -> None:
+    """Raise when a larger size ran more statements than the smallest one.
+
+    No statement at any size warns (``allow_empty`` None), raises (False) or
+    passes (True).
+    """
     __tracebackhide__ = True
     for log in logs.values():
         error = log._incomplete()
@@ -73,6 +81,13 @@ def _verdict(logs: dict[int, QueryLog]) -> None:
                 "compared: pytest-queryguard stopped recording after an "
                 f"internal error: {error!r}"
             )
+    if allow_empty is not True and all(log.count == 0 for log in logs.values()):
+        # A test that measures a mock, a cache or a connection the plugin
+        # does not see records nothing at every size and would pass for good.
+        if allow_empty is False:
+            raise QueryBudgetExceeded(format_empty_growth(logs, fail=True))
+        warn_at_caller(QueryGuardWarning(format_empty_growth(logs, fail=False)))
+        return
     # Each statement on its own, not only the total: a statement that runs
     # once per row must fail even when another one runs less often at a
     # larger size (a cache warmed by the first run).
@@ -128,6 +143,7 @@ def assert_queries_do_not_grow(
     sizes: Iterable[int] = (1, 10),
     *,
     setup: Callable[[int], object] | None = None,
+    allow_empty: bool | None = None,
 ) -> dict[int, QueryLog]:
     """Fail when ``fn`` sends more SQL statements for a larger size.
 
@@ -144,12 +160,18 @@ def assert_queries_do_not_grow(
     per size and a fix. Returns the ``QueryLog`` of each size, keyed by size,
     in ascending order.
 
+    When no statement ran at any size, nothing was compared: the code may
+    have measured a mock, a cache or a connection the plugin does not see.
+    That issues a ``QueryGuardWarning`` by default, raises
+    ``QueryBudgetExceeded`` with ``allow_empty=False`` and passes silently
+    with ``allow_empty=True``.
+
     Statements from any thread count, as in ``record_queries()``. For a
     coroutine function, use ``assert_queries_do_not_grow_async()``.
     """
     __tracebackhide__ = True
     order = _sizes(sizes)
-    _check_callables(fn, setup)
+    _check_arguments(fn, setup, allow_empty)
     logs: dict[int, QueryLog] = {}
     for size in order:
         arg = size if setup is None else setup(size)
@@ -166,7 +188,7 @@ def assert_queries_do_not_grow(
                     "fn returned an awaitable: use assert_queries_do_not_grow_async()"
                 )
             _consume(result)
-    _verdict(logs)
+    _verdict(logs, allow_empty)
     return logs
 
 
@@ -175,6 +197,7 @@ async def assert_queries_do_not_grow_async(
     sizes: Iterable[int] = (1, 10),
     *,
     setup: Callable[[int], object] | None = None,
+    allow_empty: bool | None = None,
 ) -> dict[int, QueryLog]:
     """``assert_queries_do_not_grow()`` for async code: await it.
 
@@ -183,13 +206,13 @@ async def assert_queries_do_not_grow_async(
     """
     __tracebackhide__ = True
     order = _sizes(sizes)
-    _check_callables(fn, setup)
+    _check_arguments(fn, setup, allow_empty)
     logs: dict[int, QueryLog] = {}
     for size in order:
         arg = size if setup is None else await _resolve(setup(size))
         with _measured(logs, size):
             _consume(await _resolve(fn(arg)))
-    _verdict(logs)
+    _verdict(logs, allow_empty)
     return logs
 
 
