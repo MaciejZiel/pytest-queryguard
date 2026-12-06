@@ -148,7 +148,8 @@ def test_a_budget_counts_the_test_method_only(project: pytest.Pytester) -> None:
     # with the old behaviour make_sync_session()'s statements count too
     result = project.runpytest("-o", "queryguard_measure_unittest_setup=true")
     result.assert_outcomes(failed=1)
-    result.stdout.fnmatch_lines(["*expected at most 1 query, got 9*"])
+    # the set-up statements differ per database: SQLite 9, MySQL 7
+    result.stdout.re_match_lines([r".*expected at most 1 query, got (?!1\b)\d+"])
 
 
 def test_a_failing_or_skipping_set_up_is_unchanged(project: pytest.Pytester) -> None:
