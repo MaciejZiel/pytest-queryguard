@@ -137,6 +137,7 @@ EXPECTED_INI = {
     "queryguard_unused_columns": "off",
     "queryguard_queryset_len": "off",
     "queryguard_cartesian_load": "warn",
+    "queryguard_empty_growth": "warn",
     "queryguard_sync_in_async": "off",
     "queryguard_test_code": "off",
     "queryguard_strict": "False",

@@ -200,10 +200,12 @@ def test_list_orders_does_not_grow(make_session):
   raises `TypeError` when `fn` or `setup` returns an awaitable.
 - `allow_empty` (since 1.3.0): what happens when no statement ran at any
   size, so nothing was compared (a mock, a cache, a connection the plugin does
-  not see). `None`, the default, issues a `QueryGuardWarning` at the caller's
-  line that names the likely causes; `False` raises `QueryBudgetExceeded`;
-  `True` passes without a warning. No statement at some sizes only is not
-  reported. See [When no statement runs](recipes-query-count-scaling.md#when-no-statement-runs).
+  not see; BEGIN, COMMIT and SAVEPOINT do not count). `None`, the default,
+  issues a `QueryGuardWarning` at the caller's line that names the likely
+  causes (under pytest, `queryguard_empty_growth = fail` or `off` changes
+  that for every call); `False` raises `QueryBudgetExceeded`; `True` passes
+  without a warning. No statement at some sizes only is not reported. See
+  [When no statement runs](recipes-query-count-scaling.md#when-no-statement-runs).
 - After an internal error it raises `RuntimeError` instead of comparing
   counts that may be incomplete, like `assert_no_nplusone()`.
 

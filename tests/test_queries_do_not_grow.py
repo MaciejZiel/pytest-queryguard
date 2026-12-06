@@ -385,6 +385,19 @@ def test_statements_at_some_size_are_not_empty(allow_empty: bool | None) -> None
     assert [log.count for log in logs.values()] == [1, 0]
 
 
+def test_only_transaction_control_at_every_size_is_empty() -> None:
+    engine = _engine()
+
+    def cached_in_a_savepoint(size: int) -> None:
+        with engine.connect() as conn, conn.begin(), conn.begin_nested():
+            pass  # SAVEPOINT and RELEASE, and the answer from a cache
+
+    with pytest.warns(QueryGuardWarning, match="no SQL statement ran") as record:
+        logs = assert_queries_do_not_grow(cached_in_a_savepoint)
+    assert record[0].filename == __file__
+    assert all(log.count > 0 for log in logs.values())
+
+
 def test_allow_empty_does_not_hide_growth() -> None:
     engine = _engine()
 
@@ -419,6 +432,15 @@ def test_async_no_statement_at_any_size() -> None:
             await assert_queries_do_not_grow_async(nothing, allow_empty=1)  # type: ignore[arg-type]
 
     asyncio.run(main())
+
+
+def test_async_run_by_the_event_loop_warns_at_the_line_that_runs_it() -> None:
+    async def nothing(size: int) -> None:
+        await asyncio.sleep(0)
+
+    with pytest.warns(QueryGuardWarning, match="no SQL statement ran") as record:
+        asyncio.run(assert_queries_do_not_grow_async(nothing))
+    assert record[0].filename == __file__
 
 
 _ASYNC_SESSIONS: list[AsyncSession] = []
@@ -565,3 +587,50 @@ def test_in_a_pytest_run_nothing_recorded_warns_at_the_test(
         "-p", "no:randomly", "-W", "error::pytest_queryguard.QueryGuardWarning"
     )
     result.assert_outcomes(failed=1)
+    output = result.stdout.str()
+    assert "warnings.py" not in output
+    assert "scaling.py" not in output
+
+
+@pytest.mark.parametrize(
+    ("mode", "allow_empty", "outcome"),
+    [
+        ("fail", "None", {"failed": 1}),
+        ("FAIL ", "None", {"failed": 1}),
+        ("off", "None", {"passed": 1}),
+        ("warn", "None", {"passed": 1, "warnings": 1}),
+        ("fail", "True", {"passed": 1}),
+        ("off", "False", {"failed": 1}),
+    ],
+)
+def test_queryguard_empty_growth_sets_the_default(
+    pytester: pytest.Pytester, mode: str, allow_empty: str, outcome: dict[str, int]
+) -> None:
+    pytester.makeini(f"[pytest]\nqueryguard_empty_growth = {mode}\n")
+    pytester.makepyfile(
+        test_cached=f"""
+        from pytest_queryguard import assert_queries_do_not_grow
+
+
+        def test_cached():
+            assert_queries_do_not_grow(lambda size: [], allow_empty={allow_empty})
+        """
+    )
+    result = pytester.runpytest("-p", "no:randomly")
+    result.assert_outcomes(**outcome)
+    if "failed" in outcome:
+        result.stdout.fnmatch_lines(
+            ["*QueryBudgetExceeded: queryguard: no SQL statement ran at any size*"]
+        )
+
+
+def test_queryguard_empty_growth_rejects_a_bad_value(
+    pytester: pytest.Pytester,
+) -> None:
+    pytester.makeini("[pytest]\nqueryguard_empty_growth = maybe\n")
+    pytester.makepyfile("def test_nothing():\n    pass\n")
+    result = pytester.runpytest("-p", "no:randomly")
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    result.stderr.fnmatch_lines(
+        ["*queryguard_empty_growth must be one of off, warn, fail, got 'maybe'*"]
+    )

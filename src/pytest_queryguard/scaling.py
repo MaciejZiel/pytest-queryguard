@@ -3,7 +3,8 @@
 The same code runs once per size (a number of rows), each run in its own
 ``record_queries()`` block; the check fails when a larger size sends more
 statements than the smallest one, and names the statements that grew. When
-no statement ran at any size it warns, or fails with ``allow_empty=False``.
+no statement ran at any size it warns, or fails with ``allow_empty=False``
+(``queryguard_empty_growth`` sets the default under pytest).
 """
 
 from __future__ import annotations
@@ -18,10 +19,21 @@ from .api import QueryBudgetExceeded, QueryLog, record_queries
 from .detectors import normalize
 from .events import StatementEvent
 from .messages import display_root, format_empty_growth, format_growth
-from .sqltext import is_write
+from .sqltext import is_transaction_control, is_write
 from .warnings import QueryGuardWarning, warn_at_caller
 
 __all__ = ["assert_queries_do_not_grow", "assert_queries_do_not_grow_async"]
+
+# What allow_empty=None does: queryguard_empty_growth, which the plugin sets
+# for its session; off, warn or fail.
+_empty_mode = "warn"
+
+
+def swap_empty_mode(mode: str) -> str:
+    """Set what no statement at any size does by default; return the previous mode."""
+    global _empty_mode
+    old, _empty_mode = _empty_mode, mode
+    return old
 
 
 def _sizes(sizes: Iterable[int]) -> list[int]:
@@ -69,8 +81,8 @@ def _measured(logs: dict[int, QueryLog], size: int) -> Iterator[None]:
 def _verdict(logs: dict[int, QueryLog], allow_empty: bool | None) -> None:
     """Raise when a larger size ran more statements than the smallest one.
 
-    No statement at any size warns (``allow_empty`` None), raises (False) or
-    passes (True).
+    No statement at any size passes with ``allow_empty`` True, raises with
+    False, and with None does what ``queryguard_empty_growth`` says.
     """
     __tracebackhide__ = True
     for log in logs.values():
@@ -81,10 +93,11 @@ def _verdict(logs: dict[int, QueryLog], allow_empty: bool | None) -> None:
                 "compared: pytest-queryguard stopped recording after an "
                 f"internal error: {error!r}"
             )
-    if allow_empty is not True and all(log.count == 0 for log in logs.values()):
+    mode = _empty_mode if allow_empty is None else ("off" if allow_empty else "fail")
+    if mode != "off" and _ran_nothing(logs):
         # A test that measures a mock, a cache or a connection the plugin
         # does not see records nothing at every size and would pass for good.
-        if allow_empty is False:
+        if mode == "fail":
             raise QueryBudgetExceeded(format_empty_growth(logs, fail=True))
         warn_at_caller(QueryGuardWarning(format_empty_growth(logs, fail=False)))
         return
@@ -96,6 +109,19 @@ def _verdict(logs: dict[int, QueryLog], allow_empty: bool | None) -> None:
         return
     counts = {size: log.count for size, log in logs.items()}
     raise QueryBudgetExceeded(format_growth(counts, grown, cwd=display_root()))
+
+
+def _ran_nothing(logs: dict[int, QueryLog]) -> bool:
+    """No statement at any size, or only BEGIN, COMMIT, SAVEPOINT and the like.
+
+    A cached function inside ``transaction.atomic()`` or ``begin_nested()``
+    still sends its SAVEPOINT and RELEASE, and measures no query either.
+    """
+    return all(
+        is_transaction_control(query.sql)
+        for log in logs.values()
+        for query in log.queries
+    )
 
 
 def _grown(
@@ -160,11 +186,12 @@ def assert_queries_do_not_grow(
     per size and a fix. Returns the ``QueryLog`` of each size, keyed by size,
     in ascending order.
 
-    When no statement ran at any size, nothing was compared: the code may
-    have measured a mock, a cache or a connection the plugin does not see.
-    That issues a ``QueryGuardWarning`` by default, raises
-    ``QueryBudgetExceeded`` with ``allow_empty=False`` and passes silently
-    with ``allow_empty=True``.
+    When no statement ran at any size (transaction control such as SAVEPOINT
+    aside), nothing was compared: the code may have measured a mock, a cache
+    or a connection the plugin does not see. That issues a
+    ``QueryGuardWarning`` by default (under pytest: as
+    ``queryguard_empty_growth`` says), raises ``QueryBudgetExceeded`` with
+    ``allow_empty=False`` and passes silently with ``allow_empty=True``.
 
     Statements from any thread count, as in ``record_queries()``. For a
     coroutine function, use ``assert_queries_do_not_grow_async()``.

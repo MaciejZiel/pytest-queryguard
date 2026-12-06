@@ -84,10 +84,17 @@ def warn_deprecated(message: str) -> None:
 
 
 def warn_at_caller(warning: Warning) -> None:
-    """Issue ``warning`` at the first caller outside the package."""
+    """Issue ``warning`` at the first caller outside the package.
+
+    Frames of asyncio are passed over too: a coroutine run by
+    ``asyncio.run()`` or in a task has the event loop as its caller, and the
+    line that ran the loop is the one to show.
+    """
+    # raised as an error (-W error), the failure shows the caller, not this
+    __tracebackhide__ = True
     level = 1
     frame: FrameType | None = sys._getframe(0)
-    while frame is not None and _internal(str(frame.f_globals.get("__name__", ""))):
+    while frame is not None and _skipped(str(frame.f_globals.get("__name__", ""))):
         frame = frame.f_back
         level += 1
     warnings.warn(warning, stacklevel=level)
@@ -95,6 +102,10 @@ def warn_at_caller(warning: Warning) -> None:
 
 def _internal(module: str) -> bool:
     return module == "pytest_queryguard" or module.startswith("pytest_queryguard.")
+
+
+def _skipped(module: str) -> bool:
+    return _internal(module) or module == "asyncio" or module.startswith("asyncio.")
 
 
 def renamed(new_name: str, new: Any, old_name: str, old: Any) -> Any:

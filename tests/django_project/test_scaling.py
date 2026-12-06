@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from django.db import transaction
 
 from pytest_queryguard import (
     QueryBudgetExceeded,
@@ -101,6 +102,16 @@ def test_a_cached_result_recorded_nothing() -> None:
         cached_lines, sizes=(1, 10), setup=make_books, allow_empty=True
     )
     assert [log.count for log in logs.values()] == [0, 0]
+
+
+@pytest.mark.django_db
+def test_a_cached_result_inside_atomic_recorded_nothing() -> None:
+    def cached_lines(_: None) -> list[str]:
+        with transaction.atomic():  # a SAVEPOINT and its RELEASE, no query
+            return []
+
+    with pytest.warns(QueryGuardWarning, match="no SQL statement ran at any size"):
+        assert_queries_do_not_grow(cached_lines, sizes=(1, 10), setup=make_books)
 
 
 @pytest.mark.django_db(transaction=True)

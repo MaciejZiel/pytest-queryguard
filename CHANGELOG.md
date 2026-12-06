@@ -9,19 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `assert_queries_do_not_grow()` and `assert_queries_do_not_grow_async()`
-  issue a `QueryGuardWarning` when no SQL statement ran at any size: nothing
-  was compared, so the test passed whatever the code does with more rows.
-  That happens when it measures a mock, a cache or a connection the plugin
-  does not see; the warning names these causes. A test that recorded nothing
-  now warns where it passed silently. The new keyword `allow_empty` chooses:
-  `allow_empty=True` passes without a warning (no statement is expected),
-  `allow_empty=False` fails with `QueryBudgetExceeded`. It is a warning first,
-  as the [stability policy](https://maciejziel.github.io/pytest-queryguard/stability.html)
-  requires for a stricter check; a later release may make it a failure, and
-  says so here first. Query budgets (`max_queries()`, the marker, the budget file) still
-  accept zero statements. See
+- The keyword `allow_empty` of `assert_queries_do_not_grow()` and
+  `assert_queries_do_not_grow_async()`, and the ini option
+  `queryguard_empty_growth` (`off`, `warn`, `fail`; default `warn`): what
+  happens when no SQL statement ran at any size (BEGIN, COMMIT and SAVEPOINT
+  do not count). `allow_empty=True` passes, `allow_empty=False` fails with
+  `QueryBudgetExceeded`; without it, the ini option decides. See
   [When no statement runs](https://maciejziel.github.io/pytest-queryguard/recipes-query-count-scaling.html#when-no-statement-runs).
+
+### Changed
+
+- `assert_queries_do_not_grow()` and `assert_queries_do_not_grow_async()`
+  issue a `QueryGuardWarning` when no SQL statement ran at any size. Such a
+  test compared zero with zero and passed whatever the code does with more
+  rows: it measured a mock, a cache or a connection the plugin does not see,
+  and the warning names these causes. A test that recorded nothing now warns
+  where it passed silently, and fails where warnings are errors
+  (`filterwarnings = error`). To turn it off, pass `allow_empty=True` to the
+  call (no statement is expected), or set `queryguard_empty_growth = off`
+  for every test. It is a warning first, as the
+  [stability policy](https://maciejziel.github.io/pytest-queryguard/stability.html)
+  requires for a stricter check; a later release may make `fail` the
+  default, and says so here first. Query budgets (`max_queries()`, the
+  marker, the budget file) still accept zero statements.
 
 ## [1.2.0rc3] - 2026-12-05
 

@@ -256,9 +256,9 @@ The sizes matter:
 ### When no statement runs
 
 A scaling test compares what it records. When `fn` sends no statement at any
-size, there is nothing to compare, and the test passes whatever the code does
-with more rows. That happens when the test measures something other than the
-database:
+size (BEGIN, COMMIT and SAVEPOINT do not count), there is nothing to compare,
+and the test passes whatever the code does with more rows. That happens when
+the test measures something other than the database:
 
 - a mock or a fake stands in for the database or the repository;
 - a cache answered, filled before the first size or shared by all sizes;
@@ -282,11 +282,11 @@ def test_cached_menu_does_not_grow(make_session):
 ```
 
 A size at which some statement ran is enough: no statement at the larger
-sizes (a cache filled by the first run) is not reported. A later release may
-make the warning a failure (see the [stability policy](stability.md));
-`allow_empty=False` fails today, and `filterwarnings = ["error::pytest_queryguard.QueryGuardWarning"]`
-turns this and every other `QueryGuardWarning` into a failure (see
-[Configuration](configuration.md)).
+sizes (a cache filled by the first run) is not reported. For every test at
+once, the ini option `queryguard_empty_growth` sets what a call without
+`allow_empty` does: `warn` (the default), `fail` or `off` (see
+[Configuration](configuration.md)). A later release may make `fail` the
+default (see the [stability policy](stability.md)).
 
 ## Django
 
