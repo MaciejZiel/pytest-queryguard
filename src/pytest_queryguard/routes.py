@@ -688,7 +688,7 @@ def _patch_ninja(module: Any) -> None:
     # Django's own: its statements take the scope from django_backend
     from . import django_backend
 
-    for name in ("NinjaClientBase", "TestAsyncClient"):
+    for name in ("TestClient", "TestAsyncClient"):
         owner = getattr(module, name, None)
         if isinstance(owner, type):
             _patch(owner, "_call", django_backend.ninja_call)

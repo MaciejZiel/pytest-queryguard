@@ -193,13 +193,12 @@ def _ninja_client(monkeypatch: pytest.MonkeyPatch) -> Any:
             self.view = view
 
         def get(self, pk: int) -> Any:
-            return self._call(self.view, RequestFactory().get("/"), {"pk": pk})
-
-        def _call(self, func: Any, request: Any, kwargs: dict[str, Any]) -> Any:
-            return func(request, **kwargs)
+            return self._call(self.view, RequestFactory().get("/"), {"pk": pk})  # type: ignore[attr-defined]
 
     class TestClient(NinjaClientBase):
-        pass
+        # on the subclass, as in django-ninja
+        def _call(self, func: Any, request: Any, kwargs: dict[str, Any]) -> Any:
+            return func(request, **kwargs)
 
     class TestAsyncClient(NinjaClientBase):
         async def get(self, pk: int) -> Any:
@@ -241,6 +240,10 @@ def test_ninja_async_test_client_requests_keep_their_scope(
         for pk in BOOKS:
             assert (await client.get(pk)).content
 
+    from .library.models import Author
+
     with measure() as collector:
         asyncio.run(requests())
+        Author.objects.count()
     _expect_one_scope_per_request(collector)
+    _expect_test_code_outside(collector)

@@ -1068,8 +1068,9 @@ def ninja_call(original: Callable[..., Any]) -> Callable[..., Any]:
 
     They call the operation directly, with no Django handler around it, so
     no ``request_started`` is sent: a test's loop over requests would count
-    as a loop of the application. A call inside a request keeps that
-    request's scope.
+    as a loop of the application. Always a new scope: one left set by an
+    earlier request (a streamed body never read to its end sends no
+    ``request_finished``) is not this call's.
     """
     if inspect.iscoroutinefunction(original):
 
@@ -1097,8 +1098,6 @@ def ninja_call(original: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def _begin_ninja_request() -> Any:
-    if _request.get() is not None:
-        return None
     try:
         return _request.set(collector.RequestScope(next(errors.scopes)))
     except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
