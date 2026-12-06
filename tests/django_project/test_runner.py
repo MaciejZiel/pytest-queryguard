@@ -724,6 +724,8 @@ def test_the_result_class_of_a_custom_test_runner_is_kept() -> None:
 # --- the baseline -------------------------------------------------------------
 
 BASELINE_CASES = """
+import unittest
+
 from django.test import TestCase
 
 from shop import authors_one_by_one, book_lines, book_lines_fixed
@@ -743,6 +745,10 @@ class Books(TestCase):
 
     def test_clean(self):
         self.assertEqual(len(book_lines_fixed()), 18)
+
+    @unittest.skip("skipped")
+    def test_skipped(self):
+        book_lines()
 """
 
 KNOWN = ("relationship-load", "Book.author", "shop.py", "book_lines")
@@ -763,6 +769,7 @@ def test_baselined_findings_pass_and_new_ones_fail(tmp_path: Path) -> None:
         "test_clean": "ok",
         "test_known": "ok",
         "test_new": "FAIL",
+        "test_skipped": "skipped",
     }, output
     assert "kind: repeated-statement" in _failure(output, "test_new")
     assert "Book.author was lazy-loaded" not in output
@@ -778,15 +785,21 @@ def test_baselined_findings_pass_and_new_ones_fail(tmp_path: Path) -> None:
     some = _run(project, "cases.test_books.Books.test_known")
     assert some.returncode == 0, some.stderr
     assert "stale" not in some.stderr
-    # an entry of a test that ran and found nothing is stale there too
+    # an entry of a test that ran and found nothing is stale there too; one
+    # of a skipped test is not: it did not run
     baselines.write(
         project / "qg-baseline.json",
         [
             KNOWN,
             ("repeated-statement", "SELECT 1", "cases/test_books.py", "test_clean"),
+            ("repeated-statement", "SELECT 1", "cases/test_books.py", "test_skipped"),
         ],
     )
-    clean = _run(project, "cases.test_books.Books.test_clean")
+    clean = _run(
+        project,
+        "cases.test_books.Books.test_clean",
+        "cases.test_books.Books.test_skipped",
+    )
     assert clean.returncode == 0, clean.stderr
     assert "1 baseline entry in qg-baseline.json matched no finding" in clean.stderr
     assert "(cases/test_books.py, test_clean)" in clean.stderr
@@ -798,7 +811,7 @@ def test_update_writes_the_baseline_and_the_next_run_passes(tmp_path: Path) -> N
     updated = _run(project, "--queryguard-update-baseline")
     output = updated.stderr
     assert updated.returncode == 0, output
-    assert set(_outcomes(output).values()) == {"ok"}, output
+    assert set(_outcomes(output).values()) == {"ok", "skipped"}, output
     assert "queryguard: baseline updated" in output
     assert "qg-baseline.json: 2 entries (2 added, 0 removed)" in output
     entries = _entries(path)
@@ -822,6 +835,11 @@ def test_update_writes_the_baseline_and_the_next_run_passes(tmp_path: Path) -> N
     assert some.returncode == 0, some.stderr
     assert "qg-baseline.json: 2 entries (0 added, 0 removed)" in some.stderr
     assert "this run did not cover the whole suite" in some.stderr
+    assert path.read_bytes() == first
+    # so does a run with a pattern of its own, which may leave out files
+    pattern = _run(project, "--queryguard-update-baseline", "-p", "test_none*.py")
+    assert pattern.returncode == 0, pattern.stderr
+    assert "this run did not cover the whole suite" in pattern.stderr
     assert path.read_bytes() == first
 
 

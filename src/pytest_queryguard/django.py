@@ -295,6 +295,9 @@ def _get_state() -> _State:
         config = read_config(getattr(settings, "QUERYGUARD", None), _overrides)
         root = Path.cwd()
         test_code = TestCode(str(root))
+        state = _State(config, root, test_code)
+        # before the hooks: a bad file must leave nothing installed
+        _read_baseline(state, update=bool(_overrides.get("update_baseline")))
         if config.mode != "off" and not _plugin_active():
             # (under the pytest plugin, which measures, its own values stay)
             install()
@@ -305,8 +308,6 @@ def _get_state() -> _State:
             if config.queryset_len != "off" and not _queryset_len_on:
                 queryset_len.enable()  # until _reset_state()
                 _queryset_len_on = True
-        state = _State(config, root, test_code)
-        _read_baseline(state, update=bool(_overrides.get("update_baseline")))
         _state = state
     return _state
 
@@ -406,10 +407,6 @@ def _begin(test: Any) -> None:
         return
     try:
         state.note_tests((test,))
-        if state.baseline is not None:
-            key = _test_key(test, state.root)
-            if key is not None:
-                state.executed.add(key)
         collector = QueryCollector(max_events=state.config.max_events)
         push(collector)
     except Exception as exc:  # noqa: BLE001  # a bug here must never break the suite
@@ -430,6 +427,15 @@ def _finish(test: unittest.TestCase, measurement: _Measurement) -> None:
     if collector is None:
         return
     state = _get_state()
+    if state.baseline is not None:
+        # here, not in _begin(): a skipped test never runs its cleanups, and
+        # counts as not run, as a test skipped before pytest's call phase
+        try:
+            key = _test_key(test, state.root)
+            if key is not None:
+                state.executed.add(key)
+        except Exception as exc:  # noqa: BLE001  # a bug here must never break the suite
+            record_error(exc, "baseline")
     outcome = getattr(test, "_outcome", None)
     if outcome is not None and (
         not outcome.success or getattr(outcome, "expectedFailure", None)
@@ -866,6 +872,7 @@ class QueryGuardRunner(DiscoverRunner):  # type: ignore[misc]
             labels = args[0] if args else kwargs.get("test_labels")
             self._queryguard_narrowed = bool(
                 (labels and list(labels) != ["."])
+                or self.pattern not in (None, "test*.py")
                 or self.tags
                 or self.exclude_tags
                 or self.test_name_patterns

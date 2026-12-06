@@ -236,8 +236,9 @@ The file and its matching are the plugin's, so one file works under
 the path in `QUERYGUARD` and the `file` of each entry are relative to the
 current directory, which is pytest's rootdir in the usual layout
 (`manage.py` next to `pyproject.toml`). As under pytest, a run with test
-labels, `--tag`, `--exclude-tag` or `-k` is partial: an update replaces only
-the entries of the tests that ran, and the stale list shows only theirs. An
+labels, `-p`/`--pattern`, `--tag`, `--exclude-tag` or `-k` is partial: an
+update replaces only the entries of the tests that ran (a skipped test did
+not run), and the stale list shows only theirs. An
 update does not write the file after `--failfast` stopped the run, after a
 test module failed to import, or after an internal error, and says so. A
 missing or invalid file stops the run with `ImproperlyConfigured` before the

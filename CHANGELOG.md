@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- The baseline under Django's own test runner (`manage.py test` with `QueryGuardRunner`, experimental): `QUERYGUARD = {"baseline": "queryguard-baseline.json"}` and `python manage.py test --queryguard-update-baseline`. Baselined findings do not fail or warn, new ones do, and stale entries are listed after the run. The file and its matching are the plugin's, so one file works under pytest and `manage.py test`; with `--parallel` the workers send their findings to the main process, which writes the file once. Partial runs (test labels, `--tag`, `--exclude-tag`, `-k`) keep the entries of the tests that did not run, as under pytest.
+- The baseline under Django's own test runner (`manage.py test` with `QueryGuardRunner`, experimental): `QUERYGUARD = {"baseline": "queryguard-baseline.json"}` and `python manage.py test --queryguard-update-baseline`. Baselined findings do not fail or warn, new ones do, and stale entries are listed after the run. The file and its matching are the plugin's, so one file works under pytest and `manage.py test`; with `--parallel` the workers send their findings to the main process, which writes the file once. Partial runs (test labels, `-p`, `--tag`, `--exclude-tag`, `-k`) keep the entries of the tests that did not run, as under pytest.
 
 ## [1.2.0rc3] - 2026-12-05
 

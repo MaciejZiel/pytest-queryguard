@@ -116,7 +116,9 @@ Each test records the identities of its findings after the ignore patterns
 `executed`; the baselined findings are then dropped, or all of them during an
 update. `run_suite()` lists the stale entries or writes the file after the
 suite ran, before the test databases are destroyed. The run is partial with
-test labels other than the default `.`, `--tag`, `--exclude-tag` or `-k`;
+test labels other than the default `.`, a `--pattern` other than
+`test*.py`, `--tag`, `--exclude-tag` or `-k`; a test counts as run when its
+cleanups ran (not when unittest skipped it before `setUp()`);
 an update refuses to write after `--failfast` stopped the run
 (`result.shouldStop`), after an internal error, or when the loader put a
 `_FailedTest` in the suite (a module that did not import, like the plugin's
