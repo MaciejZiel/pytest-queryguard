@@ -1062,6 +1062,49 @@ def _in_request(original: Callable[..., Any]) -> Callable[..., Any]:
     return method
 
 
+def ninja_call(original: Callable[..., Any]) -> Callable[..., Any]:
+    """One scope per call of django-ninja's test clients (``_call`` of
+    ``TestClient`` and ``TestAsyncClient``), as ``_on_request_started``.
+
+    They call the operation directly, with no Django handler around it, so
+    no ``request_started`` is sent: a test's loop over requests would count
+    as a loop of the application. Always a new scope: one left set by an
+    earlier request (a streamed body never read to its end sends no
+    ``request_finished``) is not this call's.
+    """
+    if inspect.iscoroutinefunction(original):
+
+        @functools.wraps(original)
+        async def call_async(self: Any, *args: Any, **kwargs: Any) -> Any:
+            token = _begin_ninja_request()
+            try:
+                return await original(self, *args, **kwargs)
+            finally:
+                if token is not None:
+                    _request.reset(token)
+
+        return call_async
+
+    @functools.wraps(original)
+    def call(self: Any, *args: Any, **kwargs: Any) -> Any:
+        token = _begin_ninja_request()
+        try:
+            return original(self, *args, **kwargs)
+        finally:
+            if token is not None:
+                _request.reset(token)
+
+    return call
+
+
+def _begin_ninja_request() -> Any:
+    try:
+        return _request.set(collector.RequestScope(next(errors.scopes)))
+    except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
+        _fail(exc, "Django integration (django-ninja test client)")
+        return None
+
+
 def _body_in_request(original: Callable[..., Any]) -> Callable[..., Any]:
     """A streamed body of the sync test client, read in its request's scope.
 

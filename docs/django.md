@@ -273,7 +273,9 @@ whole. With `queryguard_scope = session`, statements outside a request also
 count per database connection, as a Session does for SQLAlchemy. Requests of
 the `AsyncClient` (and of an ASGI handler) count on their own too, on every
 supported Django version, and so do the requests of the live server
-(`live_server`, `LiveServerTestCase`), each in a thread of the server. A
+(`live_server`, `LiveServerTestCase`), each in a thread of the server, and
+the calls of django-ninja's `TestClient` and `TestAsyncClient`, which call the
+operation without Django's handler. A
 thread that runs test code (its target is a function of the test: a helper
 that runs a function in five threads to test a race) is a unit of its own as
 well, on its connection; a thread whose target is a function of the
