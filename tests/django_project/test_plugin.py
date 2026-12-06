@@ -87,15 +87,15 @@ def test_rows(db):
 
 
 def test_loads_for_the_same_rows_are_put_together(project: pytest.Pytester) -> None:
-    # pretix: an order list ran 7 queries per order, shown as three findings
-    # of count 2; what tells a reviewer it matters is the cost per row
+    # pretix: one loop over an order list showed as four findings of count 2;
+    # put together, they tell a reviewer it matters
     project.makepyfile(test_rows=SAME_ROWS)
     result = _run(project, "test_rows.py")
     result.assert_outcomes(failed=1)
     out = result.stdout.str()
-    assert "3 of these load for the same rows, those loaded at test_rows.py:8:" in out
-    assert "  Book.author, Author.publisher, Book.tags" in out
-    result.stdout.fnmatch_lines(["  together * queries, * per row; *"])
+    assert "3 relationship loads below have their parents from one query," in out
+    assert "  at test_rows.py:8: Book.author, Author.publisher, Book.tags" in out
+    assert "  together 54 queries; one change to that query can load them all" in out
 
 
 def test_write_loops_when_switched_on(project: pytest.Pytester) -> None:

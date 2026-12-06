@@ -95,12 +95,14 @@ each) has a single parent per query line and is not reported; give the test
 two rows for one of the queries, as for any N+1 test.
 
 When two or more `relationship-load` findings of a test have their parents
-from the same single query line, the report puts a note above them: they load
-for the same rows (one loop over them reads `order.event`, `order.customer`
-and `order.event.organizer`), with their total and the queries per row. Each
-can have a small count in a test with two rows; together they are what a
-row costs, and one change to that query fixes them all. A finding whose
-parents came from more than one line is left out of the note.
+from the same single query line, the report puts a note above them with that
+line and their total: usually one loop over its rows reads `order.event`,
+`order.customer` and `order.event.organizer`. Each can have a small count in
+a test with two rows; together they are what that query costs, and one
+change to it fixes them all. A finding whose parents came from more than one
+line is left out of the note. The note gives no cost per row: a count is of
+the loads that ran, and the identity map and parents shared by several rows
+make those fewer than the rows.
 
 #### Refreshing an object with an eager relationship
 

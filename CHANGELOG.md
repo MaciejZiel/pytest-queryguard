@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- When two or more `relationship-load` findings of a test have their parents from the same query line, the report starts with a note that they load for the same rows, with their total and the queries per row (`3 of these load for the same rows, those loaded at app/views.py:12: ... together 6 queries, 3 per row`). On pretix's order list four findings of count 2, and on paperless-ngx's trash view four of count 3, were one loop over the rows each.
+- When two or more `relationship-load` findings of a test have their parents from the same query line, the report starts with a note that names that line and their total (`3 relationship loads below have their parents from one query, at app/views.py:12: ... together 6 queries`). On pretix's order list four findings of count 2, and on paperless-ngx's trash view four of count 3, were one loop over the rows each.
 
 ## [1.2.0rc3] - 2026-12-05
 

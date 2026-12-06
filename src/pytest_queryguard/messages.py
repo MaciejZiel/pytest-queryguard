@@ -584,11 +584,14 @@ def format_findings(
 
 def _same_rows(findings: Sequence[Finding]) -> list[str]:
     """A note for each set of two or more relationship loads whose parents
-    were all loaded at one line, the same for each: the loads of one loop
-    over those rows (``order.event``, ``order.event.organizer``). Each is
+    were all loaded at one query line, the same for each: usually one loop
+    over its rows (``order.event``, ``order.event.organizer``). Each is
     reported on its own, often with a small count; together they are what
-    each row costs, and one change to the query that loads the rows fixes
-    them all.
+    that query costs, and one change to it fixes them all.
+
+    Only the total is given, not a cost per row: a count is of the loads
+    that ran, which the identity map and shared parents make fewer than the
+    rows.
     """
     groups: dict[tuple[str, int], list[Finding]] = {}
     for finding in findings:
@@ -599,14 +602,11 @@ def _same_rows(findings: Sequence[Finding]) -> list[str]:
         if len(group) < 2:
             continue
         total = sum(f.count for f in group)
-        per_row = total / max(f.count for f in group)
-        each = f"{per_row:.0f}" if per_row.is_integer() else f"about {per_row:.1f}"
         lines += [
             "",
-            f"  {len(group)} of these load for the same rows, those loaded at {file}:{line}:",
-            f"  {', '.join(f.label for f in group)}",
-            f"  together {total} queries, {each} per row; one change to that query",
-            "  can load them all",
+            f"  {len(group)} relationship loads below have their parents from one query,",
+            f"  at {file}:{line}: {', '.join(f.label for f in group)}",
+            f"  together {total} queries; one change to that query can load them all",
         ]
     return lines
 

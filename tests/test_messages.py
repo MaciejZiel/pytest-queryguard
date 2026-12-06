@@ -542,9 +542,9 @@ def test_relationship_message_counts_other_parent_sites() -> None:
 
 
 def test_loads_for_the_same_rows_get_one_note() -> None:
-    # pretix: the order list's three lazy loads of count 2 were one loop
-    # over the orders; paperless: four, of count 3. The note gives the cost
-    # per row, which no single finding shows.
+    # pretix: the order list's four lazy loads of count 2 were one loop
+    # over the orders; paperless: four, of count 3. The note puts them
+    # together, which no single finding does.
     rows = CallSite(filename="/work/project/app/views.py", lineno=12, function="list")
     other = CallSite(filename="/work/project/app/views.py", lineno=40, function="get")
     findings = [
@@ -566,17 +566,16 @@ def test_loads_for_the_same_rows_get_one_note() -> None:
         RepeatFinding("SELECT 1", 4, None),
     ]
     lines = format_findings(findings, cwd=CWD).splitlines()
-    assert lines[:6] == [
+    assert lines[:5] == [
         "queryguard: N+1 detected",
         "",
-        "  3 of these load for the same rows, those loaded at app/views.py:12:",
-        "  Order.event, Event.organizer, Order.lines",
-        "  together 5 queries, about 2.5 per row; one change to that query",
-        "  can load them all",
+        "  3 relationship loads below have their parents from one query,",
+        "  at app/views.py:12: Order.event, Event.organizer, Order.lines",
+        "  together 5 queries; one change to that query can load them all",
     ]
-    assert sum("load for the same rows" in line for line in lines) == 1
+    assert sum("have their parents from one query" in line for line in lines) == 1
     one = format_findings(findings[:1], cwd=CWD)
-    assert "same rows" not in one
+    assert "from one query" not in one
 
 
 def _timed(sql: str, duration: float | None, line: int = 7) -> StatementEvent:
