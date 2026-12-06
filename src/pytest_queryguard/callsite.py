@@ -3,6 +3,7 @@ from __future__ import annotations
 import functools
 import inspect
 import itertools
+import json
 import os
 import sys
 import sysconfig
@@ -710,6 +711,12 @@ _FRAMEWORKS = frozenset(
         "aiohttp",
         "sanic",
         "tornado",
+        "bottle",
+        "cherrypy",
+        "connexion",
+        "blacksheep",
+        "emmett",
+        "robyn",
         "ninja",
         "ninja_extra",
         # admin sites built from the models
@@ -868,30 +875,25 @@ class TestCode:
         self._packages: frozenset[str] | None = None
 
     def packages(self) -> frozenset[str] | None:
-        """The names of the project's own top-level packages and modules:
-        the folders and ``.py`` files in the rootdir and in its ``src``
-        folder (in the project's root and its ``src`` when the rootdir is
-        its tests folder). An installed package of one of these names is
-        the project, installed non-editable (tox). None without a rootdir."""
+        """The names of the project's own top-level packages and modules: an
+        installed package of one of these names is the project, installed
+        non-editable (tox, ``pip install .``). They are the packages and
+        ``.py`` files in the rootdir and in its ``src`` folder (in the
+        project's root and its ``src`` when the rootdir is its tests
+        folder), and those of the installed distributions that were
+        installed from a path inside the project (PEP 610's
+        ``direct_url.json``: tox's wheel, a package of a monorepo). None
+        without a rootdir."""
         if self.root is None:
             return None
         if self._packages is None:
             root = self.root.rstrip(os.sep)
-            bases = [root]
             if self.root_is_tests:
-                bases.append(os.path.dirname(root))
+                root = os.path.dirname(root)
             names: set[str] = set()
-            for base in bases:
-                for folder in (base, os.path.join(base, "src")):
-                    try:
-                        entries = list(os.scandir(folder))
-                    except OSError:
-                        continue
-                    for item in entries:
-                        if item.name.endswith(".py"):
-                            names.add(item.name[:-3])
-                        elif item.is_dir():
-                            names.add(item.name)
+            for folder in (root, os.path.join(root, "src")):
+                names.update(_source_packages(folder))
+            names.update(_installed_from(root + os.sep))
             self._packages = frozenset(names)
         return self._packages
 
@@ -915,6 +917,71 @@ class TestCode:
             if any(folder in _TEST_FOLDERS for folder in folders):
                 return True
         return _defines_factory(frame.f_globals)
+
+
+def _source_packages(folder: str) -> set[str]:
+    """The modules and packages (a folder with ``.py`` files) in ``folder``."""
+    names: set[str] = set()
+    try:
+        entries = list(os.scandir(folder))
+    except OSError:
+        return names
+    for item in entries:
+        name = item.name
+        if name.startswith("."):
+            continue
+        if name.endswith(".py"):
+            names.add(name[:-3])
+        elif item.is_dir() and _has_python(item.path):
+            names.add(name)
+    return names
+
+
+def _has_python(folder: str) -> bool:
+    try:
+        return any(
+            entry.name.endswith(".py") or entry.is_dir() for entry in os.scandir(folder)
+        )
+    except OSError:
+        return False
+
+
+def _installed_from(root: str) -> set[str]:
+    """The top-level names of the distributions installed from a file or
+    folder inside ``root`` (normalised, ending in a separator)."""
+    names: set[str] = set()
+    try:
+        from importlib import metadata
+        from urllib.parse import unquote, urlparse
+
+        for dist in metadata.distributions():
+            text = dist.read_text("direct_url.json")
+            if not text or '"file:' not in text:
+                continue
+            url = json.loads(text).get("url", "")
+            parsed = urlparse(url)
+            if parsed.scheme != "file":
+                continue
+            path = os.path.normcase(os.path.realpath(unquote(parsed.path)))
+            if not (path + os.sep).startswith(root):
+                continue
+            top = dist.read_text("top_level.txt")
+            if top:
+                names.update(line.strip() for line in top.splitlines() if line.strip())
+                continue
+            for file in dist.files or ():
+                part = file.parts[0] if file.parts else ""
+                if part.endswith(".py"):
+                    names.add(part[:-3])
+                elif (
+                    len(file.parts) > 1
+                    and part not in ("..", "__pycache__")
+                    and not part.endswith((".dist-info", ".egg-info", ".data"))
+                ):
+                    names.add(part)
+    except Exception:  # noqa: BLE001  # odd metadata: the folders alone
+        return names
+    return names
 
 
 _TEST_FOLDERS = frozenset({"tests", "test"})

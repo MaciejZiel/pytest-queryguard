@@ -53,6 +53,21 @@ def lookup_twice(session, first, second):
     return lookup(session, second)
 
 
+def _customer_name(order):
+    return order.customer.name
+
+
+def _customer_label(order):
+    return "customer: " + order.customer.name
+
+
+HANDLERS = [_customer_name, _customer_label]
+
+
+def describe(session, order_ids):
+    return [HANDLERS[i % 2](session.get(Order, o)) for i, o in enumerate(order_ids)]
+
+
 def order_counts(session, first_id, second_id):
     first = len(session.get(Customer, first_id).orders)
     second = len(session.get(Customer, second_id).orders)
@@ -491,6 +506,25 @@ def test_a_loop_of_the_test_over_calls_on_separate_lines_is_the_test_codes(
     result.assert_outcomes(failed=1)
 
 
+def test_a_loop_of_the_application_that_calls_a_method_per_item(project: Any) -> None:
+    # each call reads the customer of two orders in two functions, called from
+    # one line of a loop of the application: its N+1, not two separate lines
+    project.makepyfile(
+        test_a="""
+        from qgmodels import make_sync_session
+        from shop import describe
+
+
+        def test_loop():
+            for ids in [(10, 20), (11, 21), (30, 20)]:
+                describe(make_sync_session(), ids)
+        """
+    )
+    result = project.runpytest()
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["*Order.customer was lazy-loaded*"])
+
+
 SETTINGS = """
 from sqlalchemy import select
 from qgmodels import Customer
@@ -620,6 +654,7 @@ def test_test_code_classifies_files(tmp_path: Path) -> None:
 def test_an_installed_package_may_be_the_application(tmp_path: Path) -> None:
     root = tmp_path / "project"
     (root / "src" / "shop").mkdir(parents=True)
+    (root / "src" / "shop" / "__init__.py").write_text("")
     (root / "tools.py").write_text("")
     installed = "/venv/lib/python3.13/site-packages/"
     old = callsite.swap_test_code(callsite.TestCode(str(root)))
@@ -637,12 +672,38 @@ def test_an_installed_package_may_be_the_application(tmp_path: Path) -> None:
         assert not callsite._may_be_the_application(installed + "auditlog/models.py")
     finally:
         callsite.swap_test_code(old)
+    # the folders of the rootdir that hold no Python are no packages
+    (root / "docs").mkdir()
+    (root / "docs" / "index.md").write_text("")
+    assert "docs" not in callsite.TestCode(str(root)).packages()  # type: ignore[operator]
     # without a rootdir, any installed package
     old = callsite.swap_test_code(callsite.TestCode())
     try:
         assert callsite._may_be_the_application(installed + "hierarkey/proxy.py")
     finally:
         callsite.swap_test_code(old)
+
+
+def test_a_distribution_installed_from_the_project_is_the_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # a package of a monorepo, installed non-editable from a folder of the
+    # project that is not its src (PEP 610's direct_url.json says where from)
+    root = tmp_path / "repo"
+    (root / "packages" / "shop").mkdir(parents=True)
+    site = tmp_path / "site-packages"
+    for name, origin in (("shop", root / "packages" / "shop"), ("other", tmp_path)):
+        info = site / f"{name}-1.0.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text(f"Name: {name}\nVersion: 1.0\n")
+        (info / "top_level.txt").write_text(f"{name}\n")
+        url = json.dumps({"url": origin.as_uri(), "dir_info": {}})
+        (info / "direct_url.json").write_text(url)
+    monkeypatch.syspath_prepend(str(site))
+    packages = callsite.TestCode(str(root)).packages()
+    assert packages is not None
+    assert "shop" in packages
+    assert "other" not in packages
 
 
 def test_a_factory_class_makes_its_module_test_code(

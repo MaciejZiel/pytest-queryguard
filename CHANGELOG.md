@@ -20,7 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   application's, as before.
 - An installed package that is neither your project installed into
   `site-packages` (a package of the same name in the rootdir or its `src`
-  folder) nor a framework that runs your project (the request handling of
+  folder, or a distribution installed from a path inside the project) nor a
+  framework that runs your project (the request handling of
   Django, DRF, Starlette, FastAPI, Flask, Litestar and other web frameworks,
   Django Ninja, admin sites, GraphQL) is now a library the code uses, as the
   ORM is: what it runs for test code is the test code's. A test that read

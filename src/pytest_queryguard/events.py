@@ -158,6 +158,11 @@ class RelationshipLoadEvent:
     # one lookup helper called from two lines is not either. None: grouped by
     # the lines alone (SQLAlchemy).
     read_path: tuple[tuple[str, int], ...] | None = field(default=None, compare=False)
+    # The whole call path of the load (callsite.Origin.path): which lines of
+    # one call of the application read it, see detectors._driven.
+    path: tuple[tuple[str, int, int, bool], ...] | None = field(
+        default=None, compare=False
+    )
 
 
 def query_line(load: RelationshipLoadEvent) -> object:
@@ -208,6 +213,10 @@ class ColumnLoadEvent:
     test_code: bool = False  # as StatementEvent.test_code
     orm: str = "sqlalchemy"  # see StatementEvent.orm
     call: int | None = field(default=None, compare=False)  # as StatementEvent.call
+    # as RelationshipLoadEvent.path
+    path: tuple[tuple[str, int, int, bool], ...] | None = field(
+        default=None, compare=False
+    )
 
 
 @dataclass(frozen=True, slots=True)

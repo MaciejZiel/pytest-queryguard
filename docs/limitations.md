@@ -54,11 +54,13 @@
   image), its frames are skipped too, and call sites point to the test file
   instead of the application line. Such an application is still told from
   test code when its source is in the rootdir (or its `src` folder) under
-  the same name; one installed from elsewhere (a wheel built in another
-  repository) that the test calls directly is taken for a library, as a
-  settings store or an audit log is, and its N+1s for the test code's (see
-  [Test code](how-detection-works.md#test-code)). Set
-  `queryguard_test_code = fail` to report them.
+  the same name, or when it was installed from a path inside the project;
+  one installed from elsewhere (a wheel built in another repository, an
+  image built without the source) that the test calls directly is taken
+  for a library, as a settings store or an audit log is, and its N+1s for
+  the test code's (see [Test code](how-detection-works.md#test-code)). So is
+  a framework that runs your project's declarations and is not in the list
+  there. Set `queryguard_test_code = fail` to report them.
 - A call site is the first stack frame that is not SQLAlchemy, pytest, the
   standard library or `site-packages`. When a SQLAlchemy callable is handed to
   a worker thread directly, as in `await asyncio.to_thread(session.execute,

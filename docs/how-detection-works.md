@@ -429,7 +429,9 @@ package may be the application when it is:
 - your project installed into `site-packages` (`pip install .`, tox): a
   package or module of the same name is in pytest's rootdir or in its `src`
   folder (in the project's root and its `src` when the rootdir is its tests
-  folder);
+  folder), or its distribution was installed from a path inside the project
+  (the `direct_url.json` that pip and uv write: tox's wheel, a package of a
+  monorepo under `packages/`);
 - a framework that runs your project's declarations with no line of your
   code on the stack: the request handling of Django, Django REST framework,
   Starlette, FastAPI, Flask, Litestar and other web frameworks, Django

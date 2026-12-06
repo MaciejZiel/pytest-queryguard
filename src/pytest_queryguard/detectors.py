@@ -399,20 +399,16 @@ def _driven(items: Sequence[Any], key: Callable[[Any], object] = id) -> bool:
             return False
     if len(calls) < 2:
         return False
-    if isinstance(items[0], StatementEvent):
-        for lines in calls.values():
-            if len(lines) > 1 and _dispatched({p for p in lines if p is not None}):
-                return False
+    for lines in calls.values():
+        if len(lines) > 1 and _dispatched({p for p in lines if p is not None}):
+            return False
     return True
 
 
 def _line_of(item: Any) -> object:
-    """Where in one call of the application ``item`` ran (see _driven): the
-    call path of a statement; the line that read a lazy load or a column
-    load, with the call path to it when the integration records one."""
-    if isinstance(item, StatementEvent):
-        return item.path
-    return (item.callsite, getattr(item, "read_path", None))
+    """Where in one call of the application ``item`` ran (see _driven): its
+    call path (``StatementEvent.path``, ``RelationshipLoadEvent.path``)."""
+    return item.path
 
 
 def _hidden(

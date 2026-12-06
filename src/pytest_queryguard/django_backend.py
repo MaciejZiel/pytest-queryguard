@@ -1272,6 +1272,7 @@ def _relationship_event(
         orm=ORM_DJANGO,
         call=path.call,
         read_path=_read_path(),
+        path=path.path,
     ), path
 
 
@@ -1459,6 +1460,7 @@ def _deferred_get(original: Callable[..., Any]) -> Callable[..., Any]:
                 test_code=path.test_code,
                 orm=ORM_DJANGO,
                 call=path.call,
+                path=path.path,
             )
             pending: _Pending | None = (event, None, path, outer_frame_id())
         except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
@@ -1626,6 +1628,7 @@ def _execute_sql(
                 orm=ORM_DJANGO,
                 call=path.call,
                 read_path=_read_path(),
+                path=path.path,
             )
             pending: _Pending | None = (
                 event,

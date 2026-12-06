@@ -638,6 +638,7 @@ def column_load_of(
         entry=origin.entry,
         test_code=origin.test_code,
         call=origin.call,
+        path=origin.path,
     )
     return instance, load
 
@@ -721,6 +722,7 @@ def _relationship_load(
         origin.entry,
         origin.test_code,
         call=origin.call,
+        path=origin.path,
     )
 
 
