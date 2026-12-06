@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- In `warn` mode, a `QueryGuardWarning` that a warnings filter turns into an error (`filterwarnings = error`) fails the test with the finding alone, prefixed `QueryGuardWarning:`, and a hint to add `-W default::pytest_queryguard.QueryGuardWarning`. Before, the failure's traceback could end in another plugin's hook wrapper (for example `pytest_playwright.py`), which looked like a bug in that plugin.
+
 ## [1.2.0rc3] - 2026-12-05
 
 Third release candidate for 1.2.0, with fixes from running rc2 on the test suites of sqladmin, starlette-admin and mealie. Each request a test sends through a Starlette, FastAPI, Litestar or Flask test client now counts on its own, so requests from separate lines or a loop are no longer reported as the application's N+1 when the app runs in another thread or task (`TestClient`, `def` endpoints, `BaseHTTPMiddleware`). The experimental `sync-in-async` check skips the lifespan and direct calls from async tests, and names and locates the async function that blocks. Install with `pip install --pre pytest-queryguard`.

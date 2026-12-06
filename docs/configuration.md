@@ -88,8 +88,11 @@ filterwarnings = ["error::pytest_queryguard.QueryGuardWarning"]
 ```
 
 A blanket `filterwarnings = error` has the same effect: in `warn` mode it makes
-every finding fail its test, like `fail` mode. The failure shows the finding
-without the plugin's own source.
+every finding fail its test, like `fail` mode. The failure shows the finding,
+prefixed `QueryGuardWarning:`, without a traceback (not the plugin's source and
+not another plugin's hook wrapper), and ends with a hint: to keep warn mode's
+findings as warnings under such a filter, add
+`-W default::pytest_queryguard.QueryGuardWarning`.
 
 An "error" filter never applies to `QueryGuardInternalWarning`: a bug in the
 plugin must not fail a test, so with `-W error` or `filterwarnings = error`

@@ -3384,6 +3384,12 @@ def _hide_escalated_warning(
     )
 
 
+_ESCALATED = (
+    "(a warnings filter turned this QueryGuardWarning into an error; to keep "
+    "it a warning, add -W default::pytest_queryguard.QueryGuardWarning)"
+)
+
+
 def _emit_warnings(item: pytest.Item, texts: list[str]) -> None:
     """Emit each finding as a ``QueryGuardWarning`` located at the test."""
     __tracebackhide__ = _hide_escalated_warning
@@ -3391,12 +3397,25 @@ def _emit_warnings(item: pytest.Item, texts: list[str]) -> None:
         return  # reportinfo() is not free: once per test, for nothing
     path, line, _ = item.reportinfo()
     for text in texts:
-        std_warnings.warn_explicit(
-            QueryGuardWarning(text),
-            QueryGuardWarning,
-            str(path),
-            (line or 0) + 1,
-        )
+        escalated: str | None = None
+        try:
+            std_warnings.warn_explicit(
+                QueryGuardWarning(text),
+                QueryGuardWarning,
+                str(path),
+                (line or 0) + 1,
+            )
+        except QueryGuardWarning as exc:
+            escalated = str(exc)
+        if escalated is not None:
+            # a warnings filter made it an error: fail with the message alone
+            # (outside the except, so no "during handling" chain). Raised as
+            # is, its traceback would end in whichever plugin's hook wrapper
+            # it passed last (a conftest, pytest-playwright), which reads as
+            # if that code had failed.
+            pytest.fail(
+                f"QueryGuardWarning: {escalated}\n\n{_ESCALATED}", pytrace=False
+            )
 
 
 @dataclass(frozen=True, slots=True)
