@@ -220,7 +220,9 @@ comparison is what merging adds.
         if: github.event_name == 'pull_request'
         run: |
           base=$(git rev-parse HEAD^1)   # fails when the base is not in the clone
-          if git cat-file -e "$base:queryguard-baseline.json" 2>/dev/null; then
+          if [ ! -e queryguard-baseline.json ]; then
+            echo "no baseline in this change: nothing can have grown"
+          elif git cat-file -e "$base:queryguard-baseline.json" 2>/dev/null; then
             git show "$base:queryguard-baseline.json" > "$RUNNER_TEMP/base-baseline.json"
             python -m pytest_queryguard.baseline_diff "$RUNNER_TEMP/base-baseline.json" queryguard-baseline.json
           fi
@@ -238,20 +240,32 @@ baseline-does-not-grow:
   variables:
     GIT_DEPTH: 0   # the merge base must be in the clone
   script:
-    - pip install pytest-queryguard
+    - pip install "pytest-queryguard>=1.3"   # or your project's pinned version
     - BASE="${CI_MERGE_REQUEST_TARGET_BRANCH_SHA:-$CI_MERGE_REQUEST_DIFF_BASE_SHA}"
     - git cat-file -e "$BASE^{commit}"   # fails when the base is not in the clone
     - |
-      if git cat-file -e "$BASE:queryguard-baseline.json" 2>/dev/null; then
+      if [ ! -e queryguard-baseline.json ]; then
+        echo "no baseline in this change: nothing can have grown"
+      elif git cat-file -e "$BASE:queryguard-baseline.json" 2>/dev/null; then
         git show "$BASE:queryguard-baseline.json" > base-baseline.json
         python -m pytest_queryguard.baseline_diff base-baseline.json queryguard-baseline.json
       fi
 ```
 
 Both skip the check when the base has no baseline yet, which is the change
-that adds the first one. Change `queryguard-baseline.json` to your file's path
-in the repository. The snippets were written from the GitHub and GitLab
-documentation; the command was run, the pipelines were not.
+that adds the first one, and when the change deleted the baseline. The image
+of the GitLab job needs Python and git. Change `queryguard-baseline.json` to
+your file's path in the repository. In a GitLab merge train the checkout can also
+holds the merge requests ahead in the train, so an entry one of them added
+counts as added by this one too. The snippets were written from the GitHub and
+GitLab documentation; the GitHub step was run in a local repository, the
+pipelines were not.
+
+An entry's identity includes the file and the function (see
+[What an entry is](#what-an-entry-is)), so renaming or moving a function that
+has a baselined finding shows as one entry removed and one added, and fails
+the check. That failure is expected: the output lists the new identity, and
+the review can confirm it is the old finding under a new name.
 
 ## Errors
 

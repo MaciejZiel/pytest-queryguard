@@ -64,17 +64,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("old", type=Path, help="the baseline of the base branch")
     parser.add_argument("new", type=Path, help="the baseline of the change")
     args = parser.parse_args(argv)
-    # not load()'s message, which tells the plugin's user to create the file
-    for path, hint in ((args.old, _NO_OLD), (args.new, "")):
-        if not path.exists():
-            print(f"{_PROG}: {path} does not exist{hint}", file=sys.stderr)
+    loaded = []
+    for path, which, hint in ((args.old, "base", _NO_OLD), (args.new, "new", "")):
+        try:
+            # not load()'s message, which tells the plugin's user to create it
+            if not path.exists():
+                print(f"{_PROG}: {path} does not exist{hint}", file=sys.stderr)
+                return 2
+            loaded.append(load(path))
+        except (BaselineError, OSError) as exc:
+            # exists() raises for a directory that cannot be searched
+            print(f"{_PROG}: the {which} baseline: {exc}", file=sys.stderr)
             return 2
-    try:
-        old = load(args.old)
-        new = load(args.new)
-    except BaselineError as exc:
-        print(f"{_PROG}: {exc}", file=sys.stderr)
-        return 2
+    old, new = loaded
     text, grew = report(old, new)
     # a label may hold any character; a console that cannot print it gets an
     # escape instead of a UnicodeEncodeError

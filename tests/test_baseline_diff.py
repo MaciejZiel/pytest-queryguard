@@ -149,8 +149,26 @@ def test_an_unreadable_file_is_an_error(
     for old, new in ((bad, good), (good, bad)):
         code, out, err = _run(capsys, old, new)
         assert (code, out) == (2, "")
-        assert err.startswith("pytest-queryguard baseline_diff: ")
+        side = "base" if old is bad else "new"
+        assert err.startswith(f"pytest-queryguard baseline_diff: the {side} baseline: ")
         assert "bad.json" in err
+
+
+def test_an_os_error_exits_with_2_not_1(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1 means "the baseline grew"; a file that cannot be reached is not that
+    old = _write(tmp_path / "old.json", REL)
+
+    def denied(self: Path) -> bool:
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "exists", denied)
+    code, out, err = _run(capsys, old, old)
+    assert (code, out) == (2, "")
+    assert "the base baseline: " in err and "Permission denied" in err
 
 
 def test_wrong_arguments_exit_with_2(capsys: pytest.CaptureFixture[str]) -> None:
