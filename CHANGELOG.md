@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.2.0] - 2026-12-06
+## [1.2.0] - 2026-12-11
 
 1.2.0 is the code of 1.2.0rc3, with no reports of problems since; see the
 three release-candidate entries below for what is new since 1.1.0.
