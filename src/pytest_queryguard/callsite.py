@@ -3,6 +3,7 @@ from __future__ import annotations
 import functools
 import inspect
 import itertools
+import json
 import os
 import sys
 import sysconfig
@@ -69,9 +70,10 @@ def _classify(filename: str) -> bool:
 def reset_internal() -> None:
     """Classify the files again: a library of ``_INTERNAL_PACKAGES`` was
     imported after the first classification (the Django integration)."""
-    global _prefixes, _application_prefixes
+    global _prefixes, _application_prefixes, _last_back
     _prefixes = None
     _application_prefixes = None
+    _last_back = None
     _internal.clear()
     _kinds.clear()
     _origins.clear()
@@ -175,15 +177,16 @@ def _greenlet_frames(parent: Any) -> Iterator[FrameType]:
         return
 
 
-# (filename, line, function) -> CallSite.  A suite runs the same few hundred
-# lines over and over, and CallSite is immutable, so one object per location
-# is shared instead of building a new one for every statement. Bounded, so
-# generated code cannot grow it without limit. Emptied when a measurement
-# starts (new_measurement()), so that the first statement of each line in it
-# builds a new CallSite with that run's callers. The in-app mode passes a cache
-# of each unit's own instead (find_callsite(sites)): its units overlap.
-Sites = dict[tuple[str, int, str], CallSite]
-_sites: dict[tuple[str, int, str], CallSite] = {}
+# (filename, line, function, (file, line, ...) of the callers shown) -> CallSite.
+# A suite runs the same few hundred lines over and over, and CallSite is
+# immutable, so one object per location and callers is shared instead of
+# building a new one for every statement. Bounded, so generated code cannot
+# grow it without limit. Emptied when a measurement starts
+# (new_measurement()), so that the sites of each measurement are its own.
+# The in-app mode passes a cache of each unit's own instead
+# (find_callsite(sites)): its units overlap.
+Sites = dict[tuple[str, int, str, tuple[object, ...]], CallSite]
+_sites: Sites = {}
 _MAX_SITES = 4096
 DEFAULT_STACK_DEPTH = 3
 _stack_depth = DEFAULT_STACK_DEPTH
@@ -195,8 +198,9 @@ def new_measurement() -> None:
     The CallSite objects already handed out keep their callers: an outer
     measurement's events are not changed by an inner one starting.
     """
-    global _last_view
+    global _last_view, _last_back
     _sites.clear()
+    _last_back = None
     _view_sites.clear()
     _last_view = None
     _calls.clear()
@@ -209,8 +213,9 @@ def end_measurement() -> None:
     """Let go of the frames kept for the measurement that ended (_last_view):
     a frame keeps its locals alive, and the test may check that they are
     collected."""
-    global _last_view
+    global _last_view, _last_back
     _last_view = None
+    _last_back = None
     _calls.clear()
 
 
@@ -221,14 +226,29 @@ def swap_stack_depth(depth: int) -> int:
     return old
 
 
-_hook_prefix: str | None = None
+_hook_prefix: tuple[str, ...] | None = None
+# unittest's files that call a test method, setUp() and tearDown(): the walk
+# stops there as at pluggy's, also when no pluggy frame is above them
+# (``manage.py test``, ``python -m unittest``), so the script that started the
+# run (manage.py's main()) is never taken for the application.
+_TEST_CALLERS = ("case.py", "async_case.py")
 
 
-def _hook_caller() -> str:
-    """The directory of pluggy, which calls the test function and the fixtures."""
+def _hook_caller() -> tuple[str, ...]:
+    """The directory of pluggy, which calls the test function and the fixtures,
+    and the files of unittest that call a test case's methods."""
     global _hook_prefix
     if _hook_prefix is None:
-        _hook_prefix = os.path.normcase(_package_dir(_HOOK_PACKAGE) or "")
+        prefixes = [_package_dir(_HOOK_PACKAGE) or ""]
+        # from the standard library's folder: unittest need not be imported
+        # yet, and importing it here would import asyncio
+        unittest_dir = Path(sysconfig.get_paths()["stdlib"]) / "unittest"
+        for name in _TEST_CALLERS:
+            file = unittest_dir / name
+            prefixes += [str(file), str(file.resolve())]
+        _hook_prefix = tuple(
+            dict.fromkeys(os.path.normcase(prefix) for prefix in prefixes if prefix)
+        )
     return _hook_prefix
 
 
@@ -411,18 +431,22 @@ def _site_origin(
             site = _site(frame, sites)
         if not walking:
             return site, NO_ORIGIN  # found above the test: no call path
-        return site, _origin(frame, library, parents)
+        return site, _origin(frame, library, parents, first)
     if skipped is not None and sites is not None:
         return _site(skipped, sites), NO_ORIGIN
     return None, NO_ORIGIN
 
 
 def _origin(
-    start: FrameType, library: bool, parents: Iterator[FrameType] | None
+    start: FrameType,
+    library: bool,
+    parents: Iterator[FrameType] | None,
+    first: FrameType | None = None,
 ) -> Origin:
     """The origin of the frames from ``start``, the first application frame,
     up to the hook call that ran the test; ``library`` tells whether a
-    _LIBRARY frame lies between it and the statement.
+    _LIBRARY frame lies between it and the statement, ``first`` is the
+    frame the walk began at (see _callee).
 
     The origin depends on nothing but the code objects of those frames and
     the instruction each one is at (and ``library``), so it is looked up by
@@ -465,7 +489,48 @@ def _origin(
         _origins[signature] = (tuple(f.f_code for f in frames), origin, call)
     if call is None or not _track_calls:
         return origin
+    if call == _CALLEE:
+        callee = _callee(first, start)
+        if callee is None:
+            return origin
+        return origin._replace(call=_call_number(callee))
     return origin._replace(call=_call_number(frames[call]))
+
+
+# Origin.call of a test line that called an installed application (or a
+# framework that runs it) directly: the frame it called is inward of the
+# first application frame, see _callee.
+_CALLEE = -1
+
+
+def _callee(first: FrameType | None, start: FrameType) -> FrameType | None:
+    """The frame of the call that ``start``, a line of test code, made on the
+    way to ``first``: the outermost frame between them that is not of a test
+    tool (_TEST_LIBRARIES). None when ``start`` is in another greenlet, or
+    the frame is a generator or coroutine (see _classify_frames)."""
+    found: FrameType | None = None
+    frame = first
+    while frame is not None and frame is not start:
+        if not _test_tool(frame.f_code.co_filename):
+            found = frame
+        frame = frame.f_back
+    if frame is None or found is None or found.f_code.co_flags & _SUSPENDABLE:
+        return None
+    return found
+
+
+# filename -> is it a file of a test tool (_TEST_LIBRARIES)?
+_test_tools: dict[str, bool] = {}
+
+
+def _test_tool(filename: str) -> bool:
+    try:
+        return _test_tools[filename]
+    except KeyError:
+        if len(_test_tools) >= _MAX_KINDS:
+            _test_tools.clear()
+        result = _test_tools[filename] = _installed_top(filename) in _TEST_LIBRARIES
+        return result
 
 
 # Whether statements record the call that test code made into the
@@ -516,7 +581,8 @@ def _classify_frames(
     index in ``frames`` of the frame of the call that test code made into the
     application: the frame the innermost line of ``entry`` called, past the
     frames of test tools (factory_boy's ``create_batch()`` makes a call per
-    object). None when there is no ``entry``."""
+    object). _CALLEE when that frame is inward of ``frames`` (the test's
+    line called an installed package), None when there is no ``entry``."""
     lines: list[tuple[str, int, int, bool]] = []
     entry: list[tuple[str, int, int, bool]] = []  # the test lines since the last other
     first_entry = 0  # the index of the innermost frame of ``entry``
@@ -562,6 +628,10 @@ def _classify_frames(
         return NO_ORIGIN, None
     if test or not entry:
         return Origin(_intern(tuple(lines)), None, test), None
+    if first_entry == 0:
+        # the test's line called the installed package between it and the
+        # statement directly: that call is inward of these frames
+        return Origin(_intern(tuple(lines)), _intern(tuple(entry)), False), _CALLEE
     call = next(
         (
             i
@@ -606,15 +676,20 @@ _MAX_ORIGINS = 4096
 
 
 # filename -> _APP, _INTERNAL, _HOOK for pluggy's, where the walk for the
-# origin stops (as _app_frames does), or _LIBRARY for an installed package that
-# may be the application itself (installed non-editable): one lookup per frame
-# of the walk. A statement that test code reaches through a _LIBRARY frame is
-# not the test code's own. The packages of _TEST_LIBRARIES (factories, fake
-# data) are test tools, plain _INTERNAL. The parts of Django and DRF that run
-# the project's declarative code (_RUNS_THE_APPLICATION) are _LIBRARY too.
+# origin stops (as _app_frames does), _LIBRARY for an installed package that
+# may be the application itself, or _PACKAGE for any other installed package:
+# one lookup per frame of the walk. A statement that test code reaches through
+# a _LIBRARY frame is not the test code's own. An installed package is
+# _LIBRARY when it is the project's own package installed non-editable (tox;
+# see _may_be_the_application) or a framework that runs the project's
+# declarative code (_FRAMEWORKS, and the parts of Django and DRF in
+# _RUNS_THE_APPLICATION). Any other one (a settings store, an audit log's
+# signal receivers) is a library the code uses, as the ORM is: _PACKAGE,
+# which tells the test code apart as _INTERNAL does. The packages of
+# _TEST_LIBRARIES (factories, fake data) are test tools, plain _INTERNAL.
 _kinds: dict[str, int] = {}
 _MAX_KINDS = 4096
-_APP, _INTERNAL, _HOOK, _LIBRARY = 0, 1, 2, 3
+_APP, _INTERNAL, _HOOK, _LIBRARY, _PACKAGE = 0, 1, 2, 3, 4
 # A flag on the kind of an internal file that holds a function of _special:
 # its frames are looked up there, the others' need not be.
 _SPECIAL = 8
@@ -636,6 +711,48 @@ _TEST_LIBRARIES = frozenset(
     }
 )
 _INSTALLED = ("site-packages", "dist-packages")
+# Installed frameworks that run the project's code from declarations, with
+# no line of the project on the stack: a request through a test client (a
+# response model serialized after the endpoint returned, an admin page of a
+# model), a GraphQL query whose fields resolve with the default resolvers.
+# Their frames are _LIBRARY, as those of an installed application.
+_FRAMEWORKS = frozenset(
+    {
+        # requests (the test clients of these run the application)
+        "starlette",
+        "fastapi",
+        "flask",
+        "werkzeug",
+        "quart",
+        "litestar",
+        "falcon",
+        "pyramid",
+        "aiohttp",
+        "sanic",
+        "tornado",
+        "bottle",
+        "cherrypy",
+        "connexion",
+        "blacksheep",
+        "emmett",
+        "robyn",
+        "ninja",
+        "ninja_extra",
+        # admin sites built from the models
+        "sqladmin",
+        "starlette_admin",
+        "flask_admin",
+        "flask_appbuilder",
+        # GraphQL: graphql-core runs the resolvers of graphene, strawberry
+        # and ariadne
+        "graphql",
+        "graphene",
+        "graphene_django",
+        "strawberry",
+        "strawberry_django",
+        "ariadne",
+    }
+)
 # The modules of Django and DRF that serve a request or call a view: request
 # handling, views (generic ones included), the admin, DRF's views. A generic
 # view with a class-level queryset, its nested serializer or its template runs
@@ -692,16 +809,28 @@ def _kind(filename: str) -> int:
         stop = _hook_caller()
         if stop and os.path.normcase(filename).startswith(stop):
             kind = _HOOK
+        elif _known_library(filename):
+            kind = _LIBRARY if _runs_the_application(filename) else _INTERNAL
         else:
-            kind = _INTERNAL if _known_library(filename) else _LIBRARY
-            if kind == _INTERNAL and _runs_the_application(filename):
-                kind = _LIBRARY
+            kind = _LIBRARY if _may_be_the_application(filename) else _PACKAGE
         if filename in _special_files:
             kind |= _SPECIAL
     if len(_kinds) >= _MAX_KINDS:
         _kinds.clear()
     _kinds[filename] = kind
     return kind
+
+
+def _may_be_the_application(filename: str) -> bool:
+    """Whether an installed file that is no known library may be the
+    application: a framework that runs it (_FRAMEWORKS), or the project's
+    own package, installed into site-packages from the source in pytest's
+    rootdir (TestCode.packages). Without a rootdir, any installed package."""
+    top = _installed_top(filename)
+    if top is None or top in _FRAMEWORKS:
+        return True
+    packages = _test_code.packages()
+    return packages is None or top in packages
 
 
 def _known_library(filename: str) -> bool:
@@ -762,6 +891,30 @@ class TestCode:
         self.root_is_tests = self.root is not None and _tests_rootdir(self.root)
         self.files: set[str] = set()
         self.known: dict[str, bool] = {}  # filename -> test code?
+        self._packages: frozenset[str] | None = None
+
+    def packages(self) -> frozenset[str] | None:
+        """The names of the project's own top-level packages and modules: an
+        installed package of one of these names is the project, installed
+        non-editable (tox, ``pip install .``). They are the packages and
+        ``.py`` files in the rootdir and in its ``src`` folder (in the
+        project's root and its ``src`` when the rootdir is its tests
+        folder), and those of the installed distributions that were
+        installed from a path inside the project (PEP 610's
+        ``direct_url.json``: tox's wheel, a package of a monorepo). None
+        without a rootdir."""
+        if self.root is None:
+            return None
+        if self._packages is None:
+            root = self.root.rstrip(os.sep)
+            if self.root_is_tests:
+                root = os.path.dirname(root)
+            names: set[str] = set()
+            for folder in (root, os.path.join(root, "src")):
+                names.update(_source_packages(folder))
+            names.update(_installed_from(root + os.sep))
+            self._packages = frozenset(names)
+        return self._packages
 
     def add_files(self, paths: Iterable[str]) -> None:
         """Add the collected test modules (absolute paths)."""
@@ -783,6 +936,76 @@ class TestCode:
             if any(folder in _TEST_FOLDERS for folder in folders):
                 return True
         return _defines_factory(frame.f_globals)
+
+
+def _source_packages(folder: str) -> set[str]:
+    """The modules and packages (a folder with ``.py`` files) in ``folder``."""
+    names: set[str] = set()
+    try:
+        entries = list(os.scandir(folder))
+    except OSError:
+        return names
+    for item in entries:
+        name = item.name
+        if name.startswith("."):
+            continue
+        if name.endswith(".py"):
+            names.add(name[:-3])
+        elif item.is_dir() and _has_python(item.path):
+            names.add(name)
+    return names
+
+
+def _has_python(folder: str) -> bool:
+    try:
+        return any(
+            entry.name.endswith(".py") or entry.is_dir() for entry in os.scandir(folder)
+        )
+    except OSError:
+        return False
+
+
+def _installed_from(root: str) -> set[str]:
+    """The top-level names of the distributions installed from a file or
+    folder inside ``root`` (normalised, ending in a separator)."""
+    names: set[str] = set()
+    try:
+        from importlib import metadata
+        from urllib.parse import urlparse
+        from urllib.request import url2pathname
+
+        for dist in metadata.distributions():
+            text = dist.read_text("direct_url.json")
+            if not text or '"file:' not in text:
+                continue
+            url = json.loads(text).get("url", "")
+            parsed = urlparse(url)
+            if parsed.scheme != "file":
+                continue
+            # file:///C:/x on Windows, a UNC share as file://server/share
+            local = url2pathname(parsed.path)
+            if parsed.netloc and parsed.netloc != "localhost":
+                local = f"{os.sep}{os.sep}{parsed.netloc}{local}"
+            path = os.path.normcase(os.path.realpath(local))
+            if not (path + os.sep).startswith(root):
+                continue
+            top = dist.read_text("top_level.txt")
+            if top:
+                names.update(line.strip() for line in top.splitlines() if line.strip())
+                continue
+            for file in dist.files or ():
+                part = file.parts[0] if file.parts else ""
+                if part.endswith(".py"):
+                    names.add(part[:-3])
+                elif (
+                    len(file.parts) > 1
+                    and part not in ("..", "__pycache__")
+                    and not part.endswith((".dist-info", ".egg-info", ".data"))
+                ):
+                    names.add(part)
+    except Exception:  # noqa: BLE001  # odd metadata: the folders alone
+        return names
+    return names
 
 
 _TEST_FOLDERS = frozenset({"tests", "test"})
@@ -848,6 +1071,7 @@ def swap_test_code(new: TestCode) -> TestCode:
     global _test_code
     old, _test_code = _test_code, new
     _origins.clear()
+    _kinds.clear()  # the project's packages are the rootdir's (_LIBRARY)
     return old
 
 
@@ -934,21 +1158,88 @@ def read_path() -> tuple[tuple[str, int], ...]:
     return path[-_MAX_READ_PATH:]
 
 
+# The calling frame of the last _site() call, its instruction, the stack
+# depth and the callers' part of the key. A frame that is not a generator's or
+# a coroutine's runs once, so while it is at the same instruction the frames
+# above it are those it had: a loop's statements skip the walk. Kept until
+# the measurement ends (end_measurement()), as _last_view; not for the in-app
+# mode's caches, which no measurement end lets go of.
+_last_back: tuple[FrameType, int, int, tuple[object, ...]] | None = None
+
+
 def _site(frame: FrameType, sites: Sites) -> CallSite:
+    global _last_back
     code = frame.f_code
-    key = (code.co_filename, frame.f_lineno, code.co_name)
+    name = code.co_name
+    outer = _outer(frame) if name in _INLINED else frame
+    # keyed by the callers shown too: a line reached along two paths (a
+    # to_entity() helper called by create() and by a search loop, directly or
+    # through a shared helper) gets the callers of each, not those of
+    # whichever ran first
+    back = outer.f_back
+    apps: list[FrameType] | None = None
+    last = _last_back
+    if (
+        last is not None
+        and last[0] is back
+        and back is not None
+        and last[1] == back.f_lasti
+        and last[2] == _stack_depth
+    ):
+        callers = last[3]
+    else:
+        apps = _caller_frames(back, _stack_depth)
+        found: list[object] = []
+        for app in apps:
+            found.append(app.f_code.co_filename)
+            found.append(app.f_lineno)
+        callers = tuple(found)
+        if (
+            sites is _sites
+            and back is not None
+            and not back.f_code.co_flags & _SUSPENDABLE
+        ):
+            _last_back = (back, back.f_lasti, _stack_depth, callers)
+    key = (code.co_filename, frame.f_lineno, name, callers)
     site = sites.get(key)
     if site is None:
+        if apps is None:
+            apps = _caller_frames(back, _stack_depth)
         if len(sites) >= _MAX_SITES:
             sites.clear()
-        outer = _outer(frame) if key[2] in _INLINED else frame
         site = sites[key] = CallSite(
-            filename=key[0],
-            lineno=key[1],
+            filename=code.co_filename,
+            lineno=frame.f_lineno,
             function=outer.f_code.co_name,
-            callers=_callers(outer.f_back, _stack_depth),
+            callers=tuple(_frame_site(app) for app in apps),
         )
     return site
+
+
+def _caller_frames(frame: FrameType | None, depth: int) -> list[FrameType]:
+    """``list(islice(_app_frames(frame), depth))``, walked inline: it runs for
+    every statement (_site)."""
+    found: list[FrameType] = []
+    if depth <= 0:
+        return found
+    kinds = _kinds
+    while frame is not None:
+        code = frame.f_code
+        try:
+            kind = kinds[code.co_filename]
+        except KeyError:
+            kind = _kind(code.co_filename)
+        kind &= ~_SPECIAL
+        if kind == _HOOK:
+            break
+        if kind == _APP and not _is_session_method(frame):
+            if code.co_name in _INLINED:
+                frame = _outer(frame)
+            found.append(frame)
+            if len(found) == depth:
+                break
+        frame = frame.f_back
+    return found
 
 
 # A request that reaches the database with no line of the project between
@@ -1286,7 +1577,7 @@ def find_loop_site() -> LoopSite | None:
                     return None
                 scope = found
                 deciding = False
-            elif library is None and kind == _LIBRARY:
+            elif library is None and kind in (_LIBRARY, _PACKAGE):
                 library = frame
         if not deciding and len(callers) >= depth:
             break

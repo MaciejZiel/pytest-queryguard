@@ -102,7 +102,7 @@ class Finding:
     ``kind`` and ``label`` say what was found: for ``relationship-load`` the
     relationship (``Order.customer``), for ``repeated-statement`` the
     normalized statement, for ``column-load`` the class and the deferred
-    attributes (``Child.blob``) or its cause (``Parent (expired)``), for ``write-loop`` the normalized
+    attributes (``Child.blob``) or its cause (``Parent (expired)``, ``Parent (deferred or expired)``), for ``write-loop`` the normalized
     INSERT, UPDATE or DELETE, for ``unused-eager-load`` the relationship
     (``Order.customer``), for ``unused-columns`` the class (``Customer``), for ``queryset-len``
     the call and the model (``len(Book)``, ``bool(Book)``), for
@@ -157,6 +157,11 @@ class Finding:
     # module, conftest.py, a factory or a helper under tests/), not in the
     # application; see queryguard_test_code. Not part of the identity.
     test_code: bool = field(default=False, compare=False)
+    # For ``relationship-load`` findings whose parents were all loaded at one
+    # line: that line, as (file, line) with ``file`` shown like ``file``
+    # above. The report puts together the findings that load for the same
+    # rows (messages.format_findings). Not part of the identity.
+    parents: tuple[str, int] | None = field(default=None, compare=False)
 
     @property
     def identity(self) -> tuple[str, str, str | None, str | None]:

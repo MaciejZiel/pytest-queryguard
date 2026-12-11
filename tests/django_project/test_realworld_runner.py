@@ -80,8 +80,9 @@ def test_the_runners_leave_what_the_summary_reads(tmp_path: Path) -> None:
     assert stats["baseline"]["failed"] == stats["plugin"]["failed"] == 1
     assert stats["baseline"]["skipped"] == stats["plugin"]["skipped"] == 1
     assert stats["baseline"]["passed"] == stats["plugin"]["passed"] == 5
-    # test_n_plus_one, and test_fails_on_its_own, whose own failure comes first
-    assert stats["findings"] == {"relationship-load": 2, "repeated-statement": 1}
+    # test_n_plus_one and test_repeated; test_fails_on_its_own is reported for
+    # its own failure and not analysed, as under pytest
+    assert stats["findings"] == {"relationship-load": 1, "repeated-statement": 1}
     counts = json.loads((out / "queryguard.json").read_text())
     findings = counts["tests"]["cases.test_books.Books::test_n_plus_one"]["findings"]
     assert [(f["kind"], f["label"], f["file"]) for f in findings] == [
