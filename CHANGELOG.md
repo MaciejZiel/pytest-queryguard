@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- With pytest 7, which returns an empty string for an ini option that is not set, the plugin stopped the run with "queryguard_scope must be one of test, session, got ''" (and the same for `queryguard_repeat_scope`, which also warned that it is deprecated). An empty `queryguard_scope` or `queryguard_repeat_scope` now reads as unset. pytest 8 or newer is still the requirement.
+
 ## [1.2.0] - 2026-12-11
 
 1.2.0 is the code of 1.2.0rc3, with no reports of problems since; see the
