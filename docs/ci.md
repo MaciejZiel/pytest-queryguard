@@ -441,7 +441,9 @@ tests started running more queries before anything fails.
   whether or not the baseline is being updated. `message` (since 0.8.0) is the finding's
   text as the terminal report shows it, without the indent; like every
   message, its wording is not stable. `db_time` is null when no
-  statement was timed.
+  statement was timed. A test that failed on its own is not checked for
+  N+1s, so its `findings` list is empty even when it repeats queries, unless
+  strict mode raised in it ([Limitations](limitations.md)).
 - `complete` is false when the run stopped early (`-x`, Ctrl-C, a collection
   error, a crashed pytest-xdist worker) or measurement failed: tests missing
   from such a file did not run, they did not stop querying.

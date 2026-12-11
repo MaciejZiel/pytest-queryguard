@@ -27,7 +27,10 @@ it saw.
    application is on the stack is the session method the call site.
 4. After the test, the stored events are checked against the budget and the
    rules below. A test stores at most `queryguard_max_events` statements;
-   past that they are only counted, and the report says so.
+   past that they are only counted, and the report says so. A test that
+   already failed on its own is not checked: its failure is reported alone
+   (see [Limitations](limitations.md) for strict mode, which still records
+   the N+1 it raised).
 
 The findings are then filtered by the `queryguard_ignore` option, the
 `queryguard_ignore` marker and the [baseline](baseline.md), and reported as a
