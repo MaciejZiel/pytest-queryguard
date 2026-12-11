@@ -470,6 +470,16 @@ def test_the_scope_is_case_insensitive_and_validated(project: pytest.Pytester) -
     result.stderr.fnmatch_lines(["*queryguard_scope must be one of test, session*"])
 
 
+def test_an_empty_scope_reads_as_unset(project: pytest.Pytester) -> None:
+    # pytest 7 returns '' for an ini option without a default, the same value
+    # pytest 8 returns for one left empty in the ini file
+    project.makepyfile(test_cases=CASES)
+    project.makeini("[pytest]\nqueryguard_scope =\nqueryguard_repeat_scope =\n")
+    failed, result = _outcomes(project)
+    assert failed == FAILING_BY_DEFAULT
+    assert "QueryGuardDeprecationWarning" not in result.stdout.str()
+
+
 DEPRECATED_INI = (
     "*QueryGuardDeprecationWarning: queryguard_repeat_scope is deprecated and "
     "will be removed in pytest-queryguard 2.0; rename it to queryguard_scope*"

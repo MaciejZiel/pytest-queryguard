@@ -9,13 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.2.1] - 2026-12-11
 
-Two fixes for `manage.py test`: a test that fails, raises or skips on its own
-is reported for its own outcome alone, and a loop in a test method is no
-longer reported as the application's N+1 under `python manage.py test`.
+Fixes for `manage.py test`: a test that fails, raises or skips on its own is
+reported for its own outcome alone, and a loop in a test method is no longer
+reported as the application's N+1 under `python manage.py test`. Empty ini
+values under pytest 7 no longer stop the run, and a `column-load` finding for
+partly expired instances is labelled `(deferred or expired)`.
+
+### Changed
+
+- A `column-load` finding for columns that are marked expired while the rest of the instance is loaded is labelled `Model (deferred or expired)` instead of `Model (expired)`, with a hint that names both fixes. SQLAlchemy marks the columns the same way after `session.expire(obj, ["name"])` and after a query whose rows did not have them (`from_statement()` with fewer columns, an entity aliased to a subquery), so `(expired)` and its `expire_on_commit=False` hint were misleading for the second case. Whole instances expired by `commit()`, `expire(obj)` or `expire_all()` keep the `(expired)` label. Reloads of both kinds of one class still count together towards `queryguard_column_load_threshold`. An ignore pattern or baseline entry written for the old label of such a finding needs the new one.
 
 ### Fixed
 
 - Under `manage.py test` (`QueryGuardRunner` and `QueryGuardTestCase`), a test that failed, raised or called `skipTest()` in its body, failed in `setUp()`, `tearDown()` or a cleanup, or had a failing subtest also got its N+1 report as an extra failure, so a skipped test failed and a failing one was reported twice. unittest sets `_outcome.success` back to true for each cleanup, and the analysis runs as one, so it saw every test as passed. It now reads the test's failures, errors and skips from the result (its events in a `--parallel` worker; on Python 3.10, from the outcome), as the docs always said: such a test is reported for its own outcome alone. `@expectedFailure` and `@skip` were not affected.
+- With pytest 7, which returns an empty string for an ini option that is not set, the plugin stopped the run with "queryguard_scope must be one of test, session, got ''" (and the same for `queryguard_repeat_scope`, which also warned that it is deprecated). An empty `queryguard_scope` or `queryguard_repeat_scope` now reads as unset. pytest 8 or newer is still the requirement.
 
 - Under `python manage.py test` (and `python -m unittest`), the walk from a
   statement out to the test went past the test case to the script that
