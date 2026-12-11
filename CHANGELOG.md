@@ -7,6 +7,100 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The `sync-in-async` check runs in the in-application mode: `sync_in_async="on"` (a new `Settings` field, `"off"` by default, experimental) reports a sync SQLAlchemy `Session` or `Engine` used inside a running event loop on every request of `QueryGuardASGI` and in `track()` units, one finding per application function, labelled and located as in tests (the nearest `async def` of the application), in the log, warnings, report callables, the panel and the page. The marked statements stay in each request's own collector, so concurrent requests keep their own findings ([In-application mode](docs/in-app.md#a-sync-session-in-async-code)).
+- The keyword `allow_empty` of `assert_queries_do_not_grow()` and
+  `assert_queries_do_not_grow_async()`, and the ini option
+  `queryguard_empty_growth` (`off`, `warn`, `fail`; default `warn`): what
+  happens when no SQL statement ran at any size (BEGIN, COMMIT and SAVEPOINT
+  do not count). `allow_empty=True` passes, `allow_empty=False` fails with
+  `QueryBudgetExceeded`; without it, the ini option decides. See
+  [When no statement runs](https://maciejziel.github.io/pytest-queryguard/recipes-query-count-scaling.html#when-no-statement-runs).
+- `--queryguard-codequality=PATH` writes the findings of the run as a GitLab
+  Code Quality report, for `artifacts: reports: codequality:`, so they show in
+  merge requests as the SARIF file shows them in GitHub code scanning. It
+  holds the same findings as the SARIF file (no ignored or baselined ones),
+  one issue per finding identity, with the SARIF fingerprint, so an issue
+  keeps its identity when the code around it moves. `severity` is `major` for
+  a finding that fails its test and `minor` for one that warns (`info` for a
+  warning of `unused-eager-load` or `unused-columns`). Paths are relative to
+  `CI_PROJECT_DIR` when pytest runs in a subdirectory of the checkout. See
+  [CI](https://maciejziel.github.io/pytest-queryguard/ci.html#gitlab-code-quality).
+- `python -m pytest_queryguard.baseline_diff OLD NEW` fails (exit status 1)
+  when the baseline file NEW has entries that OLD does not, and lists them, so
+  CI can stop a change that makes a new N+1 pass by re-running
+  `--queryguard-update-baseline` instead of fixing it. Removed entries pass.
+  Both files are read as the plugin reads them, in the portable form, so a
+  file written before 1.1.0 compares with one written now. The baseline page
+  has a step for GitHub Actions and a job for GitLab CI that compare with the
+  base branch. See
+  [Baseline](https://maciejziel.github.io/pytest-queryguard/baseline.html#keep-it-from-growing-in-ci).
+- The static check reads Django code (experimental): `python -m pytest_queryguard.lint --django-settings mysite.settings PATHS` sets Django up, reads the relations of every installed model from `_meta`, and reports a loop over a queryset (`Book.objects.filter(...)`, a slice, a variable assigned from one) that reads a foreign key or one-to-one (`book.author.name`) or calls `all()`, `count()` or `exists()` of a related manager (`book.tags.all()`) without a matching `select_related()` or `prefetch_related()` lookup. Chains and nested loops over `author.books.all()` are followed; `__` lookups, `Prefetch()` and the querysets of custom managers count. The output formats, rule id and exit statuses are the SQLAlchemy check's, with the plugin's Django fix (`Book.objects.select_related("author")`). `--models` is no longer required when `--django-settings` is given.
+- The baseline under Django's own test runner (`manage.py test` with `QueryGuardRunner`, experimental): `QUERYGUARD = {"baseline": "queryguard-baseline.json"}` and `python manage.py test --queryguard-update-baseline`. Baselined findings do not fail or warn, new ones do, and stale entries are listed after the run. The file and its matching are the plugin's, so one file works under pytest and `manage.py test`; with `--parallel` the workers send their findings to the main process, which writes the file once. Partial runs (test labels, `-p`, `--tag`, `--exclude-tag`, `-k`) keep the entries of the tests that did not run, as under pytest.
+- The per-test JSON report under Django's own test runner (`QueryGuardRunner`, experimental): `python manage.py test --queryguard-json=queryguard.json`, or `QUERYGUARD = {"json": "queryguard.json"}`. The format is pytest's `--queryguard-json`, read by `python -m pytest_queryguard.compare` and `trend`, and each test has the node id pytest gives it (`app/tests.py::BookTests::test_list`, relative to the current directory; unittest's dotted id for a test without such a file), so a `manage.py test` run compares with a pytest run. With `--parallel` the workers send their entries to the main process, which writes one file. `complete` is false after `--failfast`, Ctrl-C, a test module that failed to import or an internal error.
+- `server.json` describes the MCP server for the official MCP Registry
+  (`io.github.MaciejZiel/pytest-queryguard`); the release gate checks that it
+  names the newest final release. See [MCP server](docs/mcp.md#setup).
+- When two or more `relationship-load` findings of a test have their parents from the same query line, the report starts with a note that names that line and their total (`3 relationship loads below have their parents from one query, at app/views.py:12: ... together 6 queries`). On pretix's order list four findings of count 2, and on paperless-ngx's trash view four of count 3, were one loop over the rows each.
+
+### Changed
+
+- `assert_queries_do_not_grow()` and `assert_queries_do_not_grow_async()`
+  issue a `QueryGuardWarning` when no SQL statement ran at any size. Such a
+  test compared zero with zero and passed whatever the code does with more
+  rows: it measured a mock, a cache or a connection the plugin does not see,
+  and the warning names these causes. A test that recorded nothing now warns
+  where it passed silently, and fails where warnings are errors
+  (`filterwarnings = error`). To turn it off, pass `allow_empty=True` to the
+  call (no statement is expected), or set `queryguard_empty_growth = off`
+  for every test. It is a warning first, as the
+  [stability policy](https://maciejziel.github.io/pytest-queryguard/stability.html)
+  requires for a stricter check; a later release may make `fail` the
+  default, and says so here first. Query budgets (`max_queries()`, the
+  marker, the budget file) still accept zero statements.
+- The fix of a `repeated-statement` finding whose statement filters on one
+  column against one parameter (`WHERE customer.id = ?`, what `session.get()`
+  or a lookup in a loop runs) names that column: `here: WHERE customer.id IN
+  (...) with every value, then match the rows on customer.id`. Django findings
+  keep their `in_bulk()` / `filter(pk__in=...)` fix.
+
+### Fixed
+
+- With SQLAlchemy older than 2.0.13 (possible with `pip install --no-deps`, a conda environment or a vendored copy), the plugin stopped measuring at the first query with an internal error and asked for a bug report. It now checks the version before installing its listeners and says which version it needs and which it found, also in the warnings and errors of `record_queries()`, `assert_no_nplusone()`, `assert_queries_do_not_grow()`, the `queryguard` fixture and `--queryguard-report`.
+- The `called from` lines of a finding were those of the first time its line ran in the test, which could be another path: a `to_entity()` helper first run by `create()` in the test's setup, then once per row by `search()`, showed an N+1 in `search()` as called from `create()`. The callers of a line are now kept per path, so the finding shows the path of the N+1 itself, also when both paths go through a shared helper.
+- Each call of django-ninja's `TestClient` and `TestAsyncClient` now counts as a request of its own, as one of Django's test client does. They call the operation without Django's handler, so a test sending several paginated requests was reported as an N+1 of the application (the `COUNT(*)` of each page); seen on django-ninja's own test suite.
+- A migration that adds a column to a table no longer breaks the baseline. The label of a `repeated-statement` entry kept the column list of the SELECT, which the ORM writes with every column of the table, so after the migration the known N+1 failed as new and its entry was listed as stale. The baseline now keeps and compares the label without the list of each SELECT whose list names a table's column, a subquery's too: `SELECT customer.id, customer.name FROM customer WHERE customer.id = ?` is `SELECT ... FROM customer WHERE customer.id = ?`; a subquery in the list stays. A list such as `count(*)` or `1` is kept, and `INSERT`, `UPDATE` and `DELETE` are unchanged. Two statements in one function that differ only in their columns now share one entry. A file with the column lists still matches; the next `--queryguard-update-baseline` rewrites those entries once in the short form (counted as kept, not as removed and added), and pytest-queryguard 1.2 and older do not match the short form. The report, `--queryguard-json`, SARIF (and its fingerprints) and `queryguard_ignore` keep the full label. See [Baseline](docs/baseline.md#what-an-entry-is).
+- In `warn` mode, a `QueryGuardWarning` that a warnings filter turns into an error (`filterwarnings = error`) fails the test with the finding alone, prefixed `QueryGuardWarning:`, and a hint to add `-W default::pytest_queryguard.QueryGuardWarning`. Before, the failure's traceback could end in another plugin's hook wrapper (for example `pytest_playwright.py`), which looked like a bug in that plugin.
+- With the default `queryguard_test_code = off`, a loop of the test that calls
+  the application once per pass is the test code's repetition also when each
+  call runs the statement on a few lines of its own: a release that reads the
+  talks of the new schedule and of the previous one, called by a loop of the
+  test over six versions, was reported as `Schedule.talks was lazy-loaded 18
+  times` (pretalx; and a repeated-statement of 12 for a query run on two lines
+  per call). Only a call that runs the statement twice at one line of the
+  application (or on the lines of a method per item) keeps the finding the
+  application's, as before.
+- An installed package that is neither your project installed into
+  `site-packages` (a package of the same name in the rootdir or its `src`
+  folder, or a distribution installed from a path inside the project) nor a
+  framework that runs your project (the request handling of
+  Django, DRF, Starlette, FastAPI, Flask, Litestar and other web frameworks,
+  Django Ninja, admin sites, GraphQL) is now a library the code uses, as the
+  ORM is: what it runs for test code is the test code's. A test that read
+  settings on several lines through hierarkey (pretalx, a repeated-statement
+  of 14 "first at" the test) and a loop of the test that added a tag to each
+  document, whose django-auditlog receiver ran a query per call
+  (paperless-ngx, 50 at the test's line), were reported as the application's.
+  An application installed from elsewhere and called straight from the test
+  is now taken for such a library; `queryguard_test_code = fail` reports it.
+- A loop of the test that calls your project installed non-editable (tox)
+  once per pass is the test code's repetition, as when it is not installed: the
+  call that the test's line made was not recorded when no line of your code
+  ran between it and the statement.
+- The summary of the test code's findings names the libraries test code calls
+  and the calls that run a statement once per line.
+
 ## [1.2.1] - 2026-12-11
 
 Fixes for `manage.py test`: a test that fails, raises or skips on its own is

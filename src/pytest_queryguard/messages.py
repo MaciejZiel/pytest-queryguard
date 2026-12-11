@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
@@ -10,7 +12,7 @@ from .detectors import (
     WriteLoopFinding,
     normalize,
 )
-from .errors import Failure
+from .errors import Failure, UnsupportedVersion
 from .events import (
     CAUSE_DEFERRED,
     CAUSE_POLYMORPHIC,
@@ -91,6 +93,24 @@ def _is_aggregate(sql: str) -> bool:
     return bool(paren) and name.strip().lower() in _AGGREGATES
 
 
+# a statement whose only filter is one column against one parameter, as
+# session.get() or a hand-written lookup in a loop runs: the fix can name it
+_ONE_KEY = re.compile(
+    r"\bWHERE\s+((?:\"?\w+\"?\.)?\"?\w+\"?)\s*=\s*(?:\?|%s|%\(\w+\)s|:\w+|\$\d+)"
+    r"\s*(?:$|ORDER\s|LIMIT\s|OFFSET\s|FOR\s)",
+    re.IGNORECASE,
+)
+
+
+def _key_column(sql: str) -> str | None:
+    """The column of ``WHERE column = ?`` when it is the statement's only
+    filter, else None."""
+    match = _ONE_KEY.search(sql)
+    if match is None or sql.upper().count(" WHERE ") != 1:
+        return None
+    return match.group(1).replace('"', "")
+
+
 def _repeat_fix(sql: str, django: bool) -> list[str]:
     if _IN_LIST in sql:
         return list(_BATCHED_FIX)
@@ -98,7 +118,16 @@ def _repeat_fix(sql: str, django: bool) -> list[str]:
         if " WHERE " not in sql.upper():
             return list(_AGGREGATE_ONCE_FIX)
         return list(_AGGREGATE_FIX_DJANGO if django else _AGGREGATE_FIX)
-    return list(_REPEAT_FIX_DJANGO if django else _REPEAT_FIX)
+    if django:
+        return list(_REPEAT_FIX_DJANGO)
+    column = _key_column(sql)
+    if column is None:
+        return list(_REPEAT_FIX)
+    return [
+        *_REPEAT_FIX,
+        f"       here: WHERE {column} IN (...) with every value, then match",
+        f"       the rows on {column}",
+    ]
 
 
 def _across(finding: Detection, noun: str) -> str:
@@ -168,6 +197,17 @@ def _display_path(filename: str, cwd: Path | None) -> str:
         return path.relative_to(base).as_posix()
     except ValueError:
         return filename
+
+
+def shown_path(path: Path, root: Path | None) -> str:
+    """A path for the terminal: relative to the root when inside it, as in findings."""
+    return _display_path(os.path.normpath(path), root)
+
+
+def path_error(exc: Exception, path: Path, root: Path | None) -> str:
+    """The text of an error about ``path``, with the path as ``shown_path()`` prints it."""
+    # the messages are built with f"{path}", so this is the spelling to replace
+    return str(exc).replace(str(path), shown_path(path, root))
 
 
 def _location(site: CallSite, cwd: Path | None) -> str:
@@ -284,9 +324,35 @@ def django_lookup(finding: RelationshipFinding) -> tuple[str, str, str]:
     else:
         root = owner
     steps.append((name, finding.scalar))
+    return root, *_django_method_lookup(steps)
+
+
+def _django_method_lookup(steps: Sequence[tuple[str, bool]]) -> tuple[str, str]:
+    """(method, lookup) loading the ``(name, scalar)`` steps from a query."""
     single = all(scalar for _, scalar in steps)
     method = "select_related" if single else "prefetch_related"
-    return root, method, "__".join(step for step, _ in steps)
+    return method, "__".join(step for step, _ in steps)
+
+
+def django_loader_query(
+    root: str,
+    path: Sequence[tuple[str, bool]],
+    manager: str = "objects",
+    lookups: Sequence[str] = (),
+) -> str:
+    """``Root.objects.select_related("a__b")`` loading each ``(label, scalar)`` step.
+
+    The Django fix of the static check (``pytest_queryguard.lint``), as the
+    plugin writes it: ``prefetch_related`` when a step is to-many.
+    ``manager``: the manager the query starts from. ``lookups``: the steps
+    as select_related() names them (the query name of a reverse one-to-one),
+    when they differ from the attributes of the labels.
+    """
+    steps = [(label.partition(".")[2], scalar) for label, scalar in path]
+    method, lookup = _django_method_lookup(steps)
+    if method == "select_related" and len(lookups) == len(steps):
+        lookup = "__".join(lookups)
+    return f'{root}.{manager}.{method}("{lookup}")'
 
 
 def _django_relationship_fix(finding: RelationshipFinding) -> list[str]:
@@ -515,7 +581,17 @@ def make_finding(detection: Detection, *, cwd: Path | None = None) -> Finding:
         stack=stack,
         # a repetition that test code drives is the test code's (detectors._driven)
         test_code=detection.driven,
+        parents=_parents(detection, cwd),
     )
+
+
+def _parents(detection: Detection, cwd: Path | None) -> tuple[str, int] | None:
+    if not isinstance(detection, RelationshipFinding):
+        return None
+    site = detection.parent_site
+    if site is None or detection.other_parent_sites:
+        return None
+    return _display_path(site.filename, cwd), site.lineno
 
 
 def make_findings(
@@ -574,12 +650,42 @@ def format_findings(
         lines = ["queryguard: sync database call in async code detected"]
     else:
         lines = ["queryguard: N+1 detected"]
+    lines.extend(_same_rows(made))
     for finding in made:
         lines.append("")
         lines.append(finding.message)
         if patches and finding.fix is not None:
             lines.extend(patch_lines(finding.fix))
     return "\n".join(lines)
+
+
+def _same_rows(findings: Sequence[Finding]) -> list[str]:
+    """A note for each set of two or more relationship loads whose parents
+    were all loaded at one query line, the same for each: usually one loop
+    over its rows (``order.event``, ``order.event.organizer``). Each is
+    reported on its own, often with a small count; together they are what
+    that query costs, and one change to it fixes them all.
+
+    Only the total is given, not a cost per row: a count is of the loads
+    that ran, which the identity map and shared parents make fewer than the
+    rows.
+    """
+    groups: dict[tuple[str, int], list[Finding]] = {}
+    for finding in findings:
+        if finding.kind == KIND_RELATIONSHIP and finding.parents is not None:
+            groups.setdefault(finding.parents, []).append(finding)
+    lines = []
+    for (file, line), group in groups.items():
+        if len(group) < 2:
+            continue
+        total = sum(f.count for f in group)
+        lines += [
+            "",
+            f"  {len(group)} relationship loads below have their parents from one query,",
+            f"  at {file}:{line}: {', '.join(f.label for f in group)}",
+            f"  together {total} queries; one change to that query can load them all",
+        ]
+    return lines
 
 
 def patch_lines(fix: SourceFix) -> list[str]:
@@ -842,6 +948,46 @@ def format_growth(
     return "\n".join(lines)
 
 
+def format_empty_growth(sizes: Iterable[int], *, fail: bool) -> str:
+    """``assert_queries_do_not_grow()`` when no statement ran at any size.
+
+    ``fail``: the text of the failure (``allow_empty=False``), not of the
+    warning that says how to make it one.
+    """
+    listed = ", ".join(str(size) for size in sizes)
+    lines = [
+        (
+            f"queryguard: no SQL statement ran at any size ({listed}): "
+            "there is nothing to compare"
+        ),
+        "",
+        "  The code sent no statement (BEGIN, COMMIT or SAVEPOINT at most)",
+        "  through SQLAlchemy or Django in this process, so a count that grows",
+        "  with the rows would not show. Usually:",
+        "  - a mock or a fake stands in for the database or the repository",
+        "  - a cache answered, filled before the first size or shared by all",
+        "  - the code talks to the database without SQLAlchemy or Django (a",
+        "    DB-API connection of its own) or in another process",
+        "  - fn returned a query that nothing ran: return its rows (.all())",
+        "",
+        "  Pass allow_empty=True when no statement is expected.",
+    ]
+    if not fail:
+        lines.extend(
+            [
+                "  Pass allow_empty=False to fail the test instead of warning;",
+                "  queryguard_empty_growth = fail or off sets it for every test.",
+            ]
+        )
+    lines.extend(
+        [
+            "",
+            f"  docs: {DOCS_URL}recipes-query-count-scaling.html#when-no-statement-runs",
+        ]
+    )
+    return "\n".join(lines)
+
+
 def _verification_line(verification: Verification) -> str:
     if verification.error is not None:
         return f"  hypopg: could not verify this index: {_truncate(verification.error)}"
@@ -983,8 +1129,31 @@ def format_index_notes(
     return lines
 
 
+def disabled_warning(error: BaseException, failure: Failure | None) -> str:
+    """The QueryGuardInternalWarning text once a failure stopped measurement."""
+    if isinstance(error, UnsupportedVersion):
+        return f"pytest-queryguard disabled itself: {error}"
+    where = f" ({failure.source})" if failure is not None else ""
+    return (
+        f"pytest-queryguard disabled itself after an internal error: {error!r}{where}"
+    )
+
+
 def format_failure(failure: Failure) -> list[str]:
     """The session summary for a plugin error that stopped the measurement."""
+    if isinstance(failure.error, UnsupportedVersion):
+        old = failure.error
+        return [
+            (
+                f"pytest-queryguard needs {old.library} {old.needed} or newer; this "
+                f"environment has {old.library} {old.found}."
+            ),
+            (
+                "No test was checked for N+1 queries, budgets or missing indexes "
+                f"through {old.library}."
+            ),
+            f"Upgrade {old.library}, or run without the plugin (-p no:queryguard).",
+        ]
     lines = [
         f"pytest-queryguard stopped measuring after an error in the {failure.source}:",
         f"  {failure.summary}",
@@ -1017,9 +1186,9 @@ def format_test_code_summary(left_out: Mapping[str, int]) -> list[str]:
     lines = [
         (
             f"{findings} N+1 {noun} in test code left out ({len(left_out)} {where}): "
-            "the statements ran only in test modules, conftest.py, factories or "
-            "helpers under tests/, or once in each call that a loop of the test "
-            "made into the application."
+            "the statements ran only in test modules, conftest.py, factories, "
+            "helpers under tests/ and the libraries they called, or once per line "
+            "in each call that a loop of the test made into the application."
         ),
         (
             f"To see {them}: pytest -o queryguard_test_code=warn, or set "
@@ -1063,6 +1232,34 @@ def format_stale_ignores(
 
 
 _STALE_BASELINE_SHOWN = 20
+
+
+def format_baseline_update(
+    path: str,
+    before: frozenset[tuple[str, str, str | None, str | None]],
+    after: frozenset[tuple[str, str, str | None, str | None]],
+    narrowed: bool,
+    kept: frozenset[tuple[str, str, str | None, str | None]],
+) -> str:
+    """The summary of a baseline update (``baseline.updated``) written to ``path``."""
+    noun = "entry" if len(after) == 1 else "entries"
+    text = (
+        f"{path}: {len(after)} {noun} "
+        f"({len(after - before)} added, {len(before - after)} removed)"
+    )
+    if narrowed and kept:
+        reason = "its test did not run" if len(kept) == 1 else "their tests did not run"
+        noun = "entry" if len(kept) == 1 else "entries"
+        text += (
+            f"\nthis run did not cover the whole suite: {len(kept)} {noun} kept "
+            f"because {reason}"
+        )
+    elif narrowed:
+        text += (
+            "\nthis run did not cover the whole suite, but no entry belonged to "
+            "a test that did not run"
+        )
+    return text
 
 
 def format_stale_baseline(
