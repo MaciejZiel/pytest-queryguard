@@ -72,8 +72,16 @@ pytest: the test method. `setUp()`, `tearDown()` and the cleanups
 fixtures. The same suite gives the same findings under either runner.
 
 A test that failed, errored, was skipped or failed as expected is not
-analysed (`_outcome.success`), as under pytest, where the test's own failure
-is reported alone.
+analysed, as under pytest, where the test's own failure is reported alone.
+`_outcome.success` cannot tell inside the cleanup: unittest sets it back to
+true for each cleanup. The cleanup reads the result instead, whose last
+failure, error or skip names the test (or a subtest of it) on Python 3.11
+and later (in a `--parallel` worker, whose result keeps no lists, its events
+since the test started), and the outcome's `errors` and `skipped` on 3.10,
+which hands them to the result only after the cleanups. A result class
+that records neither (an `addFailure()` that does not call unittest's) leaves
+such a test analysed as before. A failure in setUp(), in tearDown()
+or in an earlier cleanup counts too.
 
 ## Warnings
 

@@ -737,9 +737,18 @@ def _optional_choice(
 ) -> str | None:
     """Like ``_choice()``, for an option without a default: None when it is unset."""
     with contextlib.suppress(*_INI_ERRORS):  # _choice() reports these
-        if config.getini(name) is None:
+        if _unset(config.getini(name)):
             return None
     return _choice(config, name, choices)
+
+
+def _unset(raw: Any) -> bool:
+    """Whether an ini option registered with ``default=None`` was left out.
+
+    pytest 8 returns None for it, pytest 7 an empty string; an empty value
+    written in the ini file reads as unset too.
+    """
+    return raw is None or (isinstance(raw, str) and not raw.strip())
 
 
 def _scope(config: pytest.Config) -> str:
@@ -762,7 +771,7 @@ def _warn_deprecated_options(config: pytest.Config) -> None:
         old = config.getini("queryguard_repeat_scope")
     except _INI_ERRORS:
         return  # _read_settings() reports the bad value
-    if old is not None:
+    if not _unset(old):
         config.issue_config_time_warning(
             QueryGuardDeprecationWarning(
                 "queryguard_repeat_scope is deprecated and will be removed in "
