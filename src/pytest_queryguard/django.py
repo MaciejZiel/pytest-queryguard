@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import contextlib
 import inspect
+import os
 import sys
 import unittest
 import warnings
@@ -41,8 +42,10 @@ from django.test.runner import (
     RemoteTestRunner,
 )
 
+from . import baseline as baselines
 from . import blocks, queryset_len
 from .backends import install
+from .baseline import BaselineError, Identity, TestKey
 from .callsite import (
     DEFAULT_STACK_DEPTH,
     TestCode,
@@ -60,7 +63,17 @@ from .detectors import (
 from .errors import internal_error, internal_failure, record_error, swap_error
 from .findings import KIND_QUERYSET_LEN, Finding
 from .ignores import IgnoreRule, apply_rules, check_kind, parse_rules
-from .messages import format_findings, format_truncation, make_findings, swap_root
+from .messages import (
+    disabled_warning,
+    format_baseline_update,
+    format_findings,
+    format_stale_baseline,
+    format_truncation,
+    make_findings,
+    path_error,
+    shown_path,
+    swap_root,
+)
 from .warnings import QueryGuardInternalWarning, QueryGuardWarning, warn_internal
 
 __all__ = ["QueryGuardRunner", "QueryGuardTestCase"]
@@ -99,6 +112,8 @@ class Config:
     ignore: tuple[IgnoreRule, ...] = ()
     max_events: int | None = DEFAULT_MAX_EVENTS
     stack_depth: int = DEFAULT_STACK_DEPTH
+    # the path of the baseline file, relative to the current directory
+    baseline: str | None = None
 
     def fails(self, finding: Finding) -> bool:
         """True when the finding fails the test; else it is only a warning."""
@@ -166,8 +181,8 @@ def read_config(
     if unknown:
         raise ImproperlyConfigured(
             f"QUERYGUARD: unknown option(s) {', '.join(map(repr, unknown))}; "
-            f"known: {', '.join(sorted(_KNOWN))} (the baseline, JSON, SARIF, "
-            "budget files, strict mode and the index check need pytest)"
+            f"known: {', '.join(sorted(_KNOWN))} (JSON, SARIF, budget files, "
+            "strict mode and the index check need pytest)"
         )
     values = {**raw, **{k: v for k, v in (overrides or {}).items() if v is not None}}
     kwargs: dict[str, Any] = {}
@@ -213,7 +228,16 @@ def read_config(
         kwargs["max_events"] = _integer("max_events", values["max_events"], 0) or None
     if "stack_depth" in values:
         kwargs["stack_depth"] = _integer("stack_depth", values["stack_depth"], 0)
+    if "baseline" in values:
+        kwargs["baseline"] = _path("baseline", values["baseline"])
     return Config(**kwargs)
+
+
+def _path(name: str, raw: object) -> str:
+    path = os.fspath(raw) if isinstance(raw, str | os.PathLike) else None
+    if not isinstance(path, str) or not path.strip():
+        raise _bad(name, f"must be a path, got {raw!r}")
+    return path.strip()
 
 
 # Options the runner's command line sets, over settings.QUERYGUARD; sent to
@@ -231,6 +255,18 @@ class _State:
     test_code: TestCode
     modules: set[str] = field(default_factory=set)
     internal_reported: bool = False
+    # the baseline: None when there is none; with an update, the file as it
+    # was (empty when missing or unusable: the update replaces it)
+    baseline: frozenset[Identity] | None = None
+    update_baseline: bool = False
+    baseline_previous_error: str | None = None
+    # what the tests of this process found (baselined or not) and which ran,
+    # for the stale entries and the update; a --parallel worker sends them
+    # to the main process after each subsuite (_BASELINE_EVENT)
+    seen: set[Identity] = field(default_factory=set)
+    executed: set[TestKey] = field(default_factory=set)
+    # a worker could not measure (an internal error) or send its findings
+    baseline_incomplete: bool = False
 
     def note_tests(self, tests: Iterable[Any]) -> None:
         """The files of these tests' modules are test code."""
@@ -260,6 +296,9 @@ def _get_state() -> _State:
         config = read_config(getattr(settings, "QUERYGUARD", None), _overrides)
         root = Path.cwd()
         test_code = TestCode(str(root))
+        state = _State(config, root, test_code)
+        # before the hooks: a bad file must leave nothing installed
+        _read_baseline(state, update=bool(_overrides.get("update_baseline")))
         if config.mode != "off" and not _plugin_active():
             # (under the pytest plugin, which measures, its own values stay)
             install()
@@ -270,8 +309,38 @@ def _get_state() -> _State:
             if config.queryset_len != "off" and not _queryset_len_on:
                 queryset_len.enable()  # until _reset_state()
                 _queryset_len_on = True
-        _state = _State(config, root, test_code)
+        _state = state
     return _state
+
+
+def _read_baseline(state: _State, *, update: bool) -> None:
+    """Load the baseline file into ``state``; raises ``ImproperlyConfigured``."""
+    config = state.config
+    if update and config.baseline is None:
+        raise ImproperlyConfigured(
+            "--queryguard-update-baseline needs QUERYGUARD['baseline'], the path "
+            "of the baseline file"
+        )
+    if update and config.mode == "off":
+        raise ImproperlyConfigured(
+            "--queryguard-update-baseline cannot run with measurement off "
+            "(the queryguard mode is off)"
+        )
+    if config.baseline is None:
+        return
+    path = state.root / config.baseline
+    state.update_baseline = update
+    try:
+        state.baseline = baselines.load(path)
+    except BaselineError as exc:
+        if not update:
+            raise ImproperlyConfigured(
+                f"QUERYGUARD['baseline']: {path_error(exc, path, state.root)}"
+            ) from None
+        # an update replaces a missing or unusable file
+        state.baseline = frozenset()
+        if path.exists():
+            state.baseline_previous_error = path_error(exc, path, state.root)
 
 
 def _reset_state() -> None:
@@ -359,6 +428,15 @@ def _finish(test: unittest.TestCase, measurement: _Measurement) -> None:
     if collector is None:
         return
     state = _get_state()
+    if state.baseline is not None:
+        # here, not in _begin(): a skipped test never runs its cleanups, and
+        # counts as not run, as a test skipped before pytest's call phase
+        try:
+            key = _test_key(test, state.root)
+            if key is not None:
+                state.executed.add(key)
+        except Exception as exc:  # noqa: BLE001  # a bug here must never break the suite
+            record_error(exc, "baseline")
     outcome = getattr(test, "_outcome", None)
     if outcome is not None and _failed_on_its_own(test, outcome):
         # A test that failed (or was skipped) is reported for its own
@@ -477,9 +555,11 @@ def _analyse(
         findings = make_findings(
             _detect(collector, config, sieve, False if split else None), cwd=root
         )
+        left_out: list[Finding] = []
         if config.test_code == "off":
             # a repetition that test code drives (detectors._driven) is the
             # test code's, left out as under pytest
+            left_out = [finding for finding in findings if finding.test_code]
             findings = [finding for finding in findings if not finding.test_code]
         if config.test_code == "warn" and _has_test_code(collector):
             findings.extend(
@@ -494,6 +574,10 @@ def _analyse(
             )
         if config.ignore:
             findings = apply_rules(findings, config.ignore)[0]
+            if left_out:
+                left_out = apply_rules(left_out, config.ignore)[0]
+        if state.baseline is not None:
+            findings = _apply_baseline(state, findings, left_out)
         note = ""
         if collector.truncated and config.max_events is not None:
             note = "\n\n" + format_truncation(config.max_events)
@@ -506,6 +590,35 @@ def _analyse(
     except Exception as exc:  # noqa: BLE001  # a bug here must never break the suite
         record_error(exc, "N+1 analysis")
         return [], []
+
+
+def _apply_baseline(
+    state: _State, findings: list[Finding], left_out: list[Finding]
+) -> list[Finding]:
+    """The findings that still count: not in the baseline, and no update run.
+
+    Records every finding it gets for the stale entries and the update, as
+    the plugin does: a test-code finding left out is recorded only when its
+    entry is in the baseline (it still exists, but the run never showed it).
+    """
+    baseline = state.baseline or frozenset()
+    state.seen.update(baselines.key(f) for f in findings)
+    state.seen.update(k for k in map(baselines.key, left_out) if k in baseline)
+    if state.update_baseline:
+        return []
+    return baselines.split(findings, baseline)[0]
+
+
+def _test_key(test: unittest.TestCase, root: Path) -> TestKey | None:
+    """(root-relative file, method) of a test, as the plugin's ``_test_key``."""
+    path = _module_file(test)
+    if path is None:
+        return None
+    try:
+        file = Path(path).relative_to(root).as_posix()
+    except ValueError:
+        file = path
+    return file, test._testMethodName
 
 
 def _detect(
@@ -573,13 +686,8 @@ def _report_internal_error(state: _State) -> None:
     if error is None or state.internal_reported:
         return
     state.internal_reported = True
-    failure = internal_failure()
-    where = f" ({failure.source})" if failure is not None else ""
     warn_internal(
-        QueryGuardInternalWarning(
-            f"pytest-queryguard disabled itself after an internal error: {error!r}"
-            f"{where}"
-        )
+        QueryGuardInternalWarning(disabled_warning(error, internal_failure()))
     )
 
 
@@ -644,10 +752,16 @@ def _own(err: Any) -> Any:
     return err
 
 
+# The event a --parallel worker adds after the events of a subsuite: what its
+# tests found and which ran, for the baseline of the main process
+_BASELINE_EVENT = "queryguard_baseline"
+
+
 class QueryGuardRemoteTestRunner(RemoteTestRunner):  # type: ignore[misc]
     resultclass = QueryGuardRemoteTestResult
 
     def run(self, test: Any) -> Any:
+        state = None
         try:
             state = _get_state()
             if state.config.mode != "off":
@@ -656,7 +770,23 @@ class QueryGuardRemoteTestRunner(RemoteTestRunner):  # type: ignore[misc]
             raise
         except Exception as exc:  # noqa: BLE001  # a bug here must never break the suite
             record_error(exc, "test modules")
-        return super().run(test)
+        if state is None or state.baseline is None or state.config.mode == "off":
+            return super().run(test)
+        # a worker runs several subsuites: each sends its own
+        state.seen.clear()
+        state.executed.clear()
+        result = super().run(test)
+        try:
+            payload = (
+                frozenset(state.seen),
+                frozenset(state.executed),
+                internal_error() is not None,
+            )
+        except Exception as exc:  # noqa: BLE001  # a bug here must never break the suite
+            record_error(exc, "sending the baseline findings")
+            payload = (frozenset(), frozenset(), True)
+        result.events.append((_BASELINE_EVENT, payload))
+        return result
 
 
 def _process_setup(overrides: Mapping[str, Any]) -> None:
@@ -667,6 +797,28 @@ def _process_setup(overrides: Mapping[str, Any]) -> None:
 class QueryGuardParallelTestSuite(ParallelTestSuite):  # type: ignore[misc]
     runner_class = QueryGuardRemoteTestRunner
     process_setup = _process_setup
+
+    def handle_event(self, result: Any, tests: Any, event: Any) -> None:
+        if event and event[0] == _BASELINE_EVENT:
+            _merge_baseline(event[1])
+            return
+        super().handle_event(result, tests, event)
+
+
+def _merge_baseline(payload: Any) -> None:
+    """In the main process: what the tests of a worker's subsuite found."""
+    state = _state
+    if state is None or state.baseline is None:
+        return
+    try:
+        seen, executed, incomplete = payload
+        state.seen.update(seen)
+        state.executed.update(executed)
+        if incomplete:
+            state.baseline_incomplete = True
+    except Exception as exc:  # noqa: BLE001  # a bug here must never break the suite
+        state.baseline_incomplete = True
+        record_error(exc, "merging the baseline findings of a --parallel worker")
 
 
 _result_classes: dict[type, type] = {}
@@ -700,12 +852,19 @@ class QueryGuardRunner(DiscoverRunner):  # type: ignore[misc]
     """``DiscoverRunner`` that fails (or warns about) the N+1s of each test.
 
     ``TEST_RUNNER = "pytest_queryguard.django.QueryGuardRunner"``, configured
-    by ``QUERYGUARD = {...}`` in the settings and ``--queryguard-mode``.
+    by ``QUERYGUARD = {...}`` in the settings and ``--queryguard-mode``;
+    ``--queryguard-update-baseline`` writes ``QUERYGUARD["baseline"]``.
     """
 
     parallel_test_suite = QueryGuardParallelTestSuite
 
-    def __init__(self, *args: Any, queryguard_mode: str | None = None, **kwargs: Any):
+    def __init__(
+        self,
+        *args: Any,
+        queryguard_mode: str | None = None,
+        queryguard_update_baseline: bool = False,
+        **kwargs: Any,
+    ):
         super().__init__(*args, **kwargs)
         # a runner of its own (call_command("test") twice in one process):
         # the settings and the command line are read again
@@ -715,8 +874,14 @@ class QueryGuardRunner(DiscoverRunner):  # type: ignore[misc]
             swap_error(None)  # an error of an earlier run in this process
         if queryguard_mode is not None:
             _overrides["mode"] = queryguard_mode
+        if queryguard_update_baseline:
+            _overrides["update_baseline"] = True
         self._queryguard_parallel = False
         self._queryguard_wrapped = False
+        # whether the run aims at less than the whole suite, or a test module
+        # did not load: for the baseline (_finish_baseline)
+        self._queryguard_narrowed = False
+        self._queryguard_load_failed = False
         # bad settings stop the run here, before a database is created
         _get_state()
 
@@ -729,10 +894,31 @@ class QueryGuardRunner(DiscoverRunner):  # type: ignore[misc]
             default=None,
             help="pytest-queryguard: fail, warn or off; overrides QUERYGUARD['mode'].",
         )
+        parser.add_argument(
+            "--queryguard-update-baseline",
+            action="store_true",
+            default=False,
+            help="pytest-queryguard: write the findings of this run to the "
+            "baseline file (QUERYGUARD['baseline']) instead of failing on them.",
+        )
 
     def build_suite(self, *args: Any, **kwargs: Any) -> Any:
         suite = super().build_suite(*args, **kwargs)
         state = _get_state()
+        if state.baseline is not None:
+            labels = args[0] if args else kwargs.get("test_labels")
+            self._queryguard_narrowed = bool(
+                (labels and list(labels) != ["."])
+                or self.pattern not in (None, "test*.py")
+                or self.tags
+                or self.exclude_tags
+                or self.test_name_patterns
+            )
+            # a module that did not import: its tests never run
+            self._queryguard_load_failed = any(
+                isinstance(test, unittest.loader._FailedTest)  # type: ignore[attr-defined]
+                for test in _iter_tests(suite)
+            )
         if isinstance(suite, ParallelTestSuite):
             if state.config.mode != "off" and not isinstance(
                 suite, QueryGuardParallelTestSuite
@@ -768,6 +954,62 @@ class QueryGuardRunner(DiscoverRunner):  # type: ignore[misc]
             and getattr(self.test_runner, "__init__", None)
             is not unittest.TextTestRunner.__init__
         )
+
+    def run_suite(self, suite: Any, **kwargs: Any) -> Any:
+        result = super().run_suite(suite, **kwargs)
+        state = _state
+        if state is not None and state.baseline is not None:
+            try:
+                lines = self._finish_baseline(state, result)
+            except Exception as exc:  # noqa: BLE001  # a bug here must never break the suite
+                record_error(exc, "baseline")
+                lines = []
+            _report_internal_error(state)
+            if lines:
+                sys.stderr.write("\n" + "\n".join(lines) + "\n")
+        return result
+
+    def _finish_baseline(self, state: _State, result: Any) -> list[str]:
+        """Write the baseline (an update) or list its stale entries: the lines
+        to show at the end of the run, as the plugin's summary."""
+        path = state.root / (state.config.baseline or "")
+        shown = shown_path(path, state.root)
+        stopped = bool(getattr(result, "shouldStop", False))
+        incomplete = state.baseline_incomplete or internal_error() is not None
+        before = state.baseline or frozenset()
+        if state.update_baseline:
+            if self._queryguard_load_failed:
+                failed = "not updated: a test module could not be loaded"
+            elif stopped or incomplete:
+                failed = "not updated: the run stopped early or measurement failed"
+            else:
+                after, kept = baselines.updated(
+                    before, state.seen, state.executed, self._queryguard_narrowed
+                )
+                try:
+                    baselines.write(path, after)
+                except Exception as exc:  # noqa: BLE001  # a bug here must never break the suite
+                    failed = f"could not write {shown}: {exc}"
+                else:
+                    lines = [
+                        "queryguard: baseline updated",
+                        format_baseline_update(
+                            shown, before, after, self._queryguard_narrowed, kept
+                        ),
+                    ]
+                    if state.baseline_previous_error is not None:
+                        lines.append(
+                            f"replaced an unusable file "
+                            f"({state.baseline_previous_error})"
+                        )
+                    return lines
+            return ["queryguard: baseline", f"queryguard baseline {failed}"]
+        if state.config.mode == "off" or incomplete:
+            return []
+        partial = self._queryguard_narrowed or self._queryguard_load_failed or stopped
+        stale = baselines.stale(before, state.seen, state.executed, partial)
+        lines = format_stale_baseline(stale, shown)
+        return ["queryguard: stale baseline entries", *lines] if lines else []
 
     def get_resultclass(self) -> Any:
         base = super().get_resultclass()

@@ -104,10 +104,13 @@ def _from_b() -> CallSite:
 
 
 @pytest.mark.usefixtures("fresh")
-def test_the_first_run_of_a_line_in_a_measurement_is_kept() -> None:
-    site = _from_a()
-    assert _from_b() is site
+def test_the_first_run_along_each_path_is_kept() -> None:
+    site, again = (_from_a() for _ in range(2))
+    assert again is site  # the same path: one shared site
+    other = _from_b()
+    assert other == site  # one location
     assert site.callers[0].function == "_from_a"
+    assert other.callers[0].function == "_from_b"
 
 
 @pytest.mark.usefixtures("fresh")
