@@ -9,14 +9,19 @@ more rows does not invalidate an entry.
 Labels that carry SQL or a table name are kept and compared in a portable form
 (``portable``): without schema qualifiers, identifier quotes, the placeholder
 style of the driver and SQLAlchemy 2.0's column aliases, so one file matches
-on SQLite and PostgreSQL, and on SQLAlchemy 2.0 and 2.1. A file written before
-that, with the label as the finding has it, reads into the same form.
+on SQLite and PostgreSQL, and on SQLAlchemy 2.0 and 2.1. The column list of a
+SELECT is left out too (``SELECT ... FROM t WHERE ...``), so a migration that
+adds a column to a table keeps its entries; two statements of one function
+that differ only in their columns then share one identity, and one entry
+accepts both. A file written before that, with the label as the finding has
+it, reads into the same form (``parse`` applies ``portable`` to each entry).
 """
 
 from __future__ import annotations
 
 import difflib
 import functools
+import itertools
 import json
 import re
 from collections.abc import Iterable
@@ -25,6 +30,7 @@ from typing import Any
 
 from .fileio import atomic_write_text
 from .findings import KIND_MISSING_INDEX, KIND_REPEAT, KIND_WRITE_LOOP, Finding
+from .sqltext import QUOTED
 
 SCHEMA_VERSION = 1
 
@@ -112,6 +118,157 @@ def _at_table(text: str, start: int) -> bool:
     return found is not None and _enclosing_select(text, found.start())
 
 
+# What the select lists are found by: quoted text and comments are skipped
+# whole, so a "FROM" or a parenthesis in them counts for nothing.
+_SELECT_TOKEN = re.compile(
+    rf"(?P<skip>{QUOTED})|(?P<word>(?<![.\w$])[A-Za-z_][\w$]*)|(?P<open>\()|(?P<close>\))|;",
+    re.VERBOSE | re.DOTALL,
+)
+# The words that end a select list without a FROM (``SELECT ? UNION ...``).
+_LIST_ENDS = frozenset(
+    ("UNION", "INTERSECT", "EXCEPT", "WHERE", "GROUP", "HAVING", "ORDER", "LIMIT")
+    + ("OFFSET", "FETCH", "FOR", "WINDOW", "INTO")
+)
+_MAIN_VERBS = frozenset(("SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE"))
+
+
+def _collapse_select_lists(text: str) -> str:
+    """The statement with the column list of each SELECT as ``...``.
+
+    A migration that adds a column to a table changes the column list of
+    every statement the ORM writes for it, and nothing else, so the list is
+    left out of the label. Applies to a SELECT statement (also after WITH);
+    others are unchanged. Each SELECT whose list names a column of a table
+    (``t.name``, outside parentheses) keeps DISTINCT, ALL or DISTINCT ON (...),
+    and its list up to the FROM at the same parenthesis depth becomes
+    ``...``. That includes the SELECT of a subquery in FROM, JOIN or WHERE,
+    while the rest of the subquery stays. A subquery in the list stays too,
+    after the ``...`` (``SELECT ..., (SELECT count(*) FROM u WHERE ...) FROM
+    t``), so that lists reading other tables keep other labels. A list
+    without such a name (``count(*)``, ``1``, ``*``, ``id, name``) does not
+    change with the table and is kept, and so is a SELECT without a FROM at
+    its own depth.
+    """
+    tokens = [
+        (m.start(), m.end(), m.group().upper(), m.lastgroup)
+        for m in _SELECT_TOKEN.finditer(text)
+    ]
+    words = [t[2] for t in tokens if t[3] == "word"]
+    if not words or (
+        words[0] != "SELECT"
+        and (words[0] != "WITH" or not _main_verb_is_select(tokens))
+    ):
+        return text
+    # (start, end, kept subqueries) of each list that goes
+    lists: list[tuple[int, int, list[tuple[int, int]]]] = []
+    # depth -> where its open select list starts; the depths only grow along
+    # the dict, as a deeper list is removed when its parenthesis closes
+    starts: dict[int, int] = {}
+    qualified: set[int] = set()  # depths whose open list names a table's column
+    distinct_on: set[int] = set()  # depths whose list starts after ON (...)
+    opened: dict[int, int] = {}  # depth -> where its parenthesis opened
+    subqueries: dict[int, int] = {}  # depth of a subquery -> depth of its list
+    kept: dict[int, list[tuple[int, int]]] = {}  # depth -> subqueries in its list
+    depth = 0
+    previous = ""
+    i = 0
+    while i < len(tokens):
+        start, end, upper, kind = tokens[i]
+        i += 1
+        if kind == "skip":  # a quoted name may qualify a column: "c d".x
+            if depth in starts and upper[:1] in '"`' and text[end : end + 1] == ".":
+                qualified.add(depth)
+            continue
+        if kind == "open":
+            depth += 1
+            opened[depth] = start
+        elif kind == "close":
+            starts.pop(depth, None)
+            owner = subqueries.pop(depth, None)
+            if owner is not None and owner in starts and depth in opened:
+                kept[owner].append((opened[depth], end))
+            depth -= 1
+            if depth in distinct_on:
+                distinct_on.discard(depth)
+                starts[depth] = end
+                qualified.discard(depth)
+                kept[depth] = []
+        elif kind != "word":  # ;
+            starts.pop(depth, None)
+        elif previous == "AS":  # an alias, also one named like a keyword
+            pass
+        elif upper == "FROM" and depth in starts and previous != "DISTINCT":
+            begin = starts.pop(depth)
+            if depth in qualified:
+                lists.append((begin, start, kept[depth]))
+        elif upper == "SELECT":
+            if previous == "(" and starts:
+                subqueries[depth] = next(reversed(starts))
+            if i < len(tokens) and tokens[i][2] in ("DISTINCT", "ALL"):
+                end = tokens[i][1]
+                i += 1
+                if (
+                    tokens[i - 1][2] == "DISTINCT"
+                    and i + 1 < len(tokens)
+                    and tokens[i][2] == "ON"
+                    and tokens[i + 1][3] == "open"
+                ):
+                    # the list starts when the parenthesis after ON closes
+                    i += 1
+                    distinct_on.add(depth)
+                    starts.pop(depth, None)
+                    previous = "ON"
+                    continue
+            starts[depth] = end
+            qualified.discard(depth)
+            kept[depth] = []
+        elif upper in _LIST_ENDS:
+            starts.pop(depth, None)
+        elif depth in starts and text[end : end + 1] == ".":
+            qualified.add(depth)
+        previous = upper
+    edits: list[tuple[int, int, str]] = []
+    for begin, finish, spans in lists:
+        # the subqueries of the list itself, not those inside one of them
+        outer: list[tuple[int, int]] = []
+        for span in sorted(spans):
+            if not outer or span[0] >= outer[-1][1]:
+                outer.append(span)
+        if not outer:
+            edits.append((begin, finish, " ... "))
+            continue
+        edits.append((begin, outer[0][0], " ..., "))
+        edits.extend(
+            (left[1], right[0], ", ") for left, right in itertools.pairwise(outer)
+        )
+        edits.append((outer[-1][1], finish, " "))
+    if not edits:
+        return text
+    out = []
+    at = 0
+    for start, end, replacement in sorted(edits):
+        if start < at:  # inside a list already left out
+            continue
+        out.append(text[at:start])
+        out.append(replacement)
+        at = end
+    out.append(text[at:])
+    return "".join(out)
+
+
+def _main_verb_is_select(tokens: list[tuple[int, int, str, str | None]]) -> bool:
+    """Whether a WITH statement is a SELECT: its first verb outside parentheses."""
+    depth = 0
+    for _start, _end, upper, kind in tokens:
+        if kind == "open":
+            depth += 1
+        elif kind == "close":
+            depth -= 1
+        elif depth == 0 and kind == "word" and upper in _MAIN_VERBS:
+            return upper == "SELECT"
+    return False
+
+
 def _drop_column_alias(match: re.Match[str], renamed: dict[str, str]) -> str:
     table, column, alias = match.groups()
     label = f"{table}_{column}"
@@ -123,13 +280,19 @@ def _drop_column_alias(match: re.Match[str], renamed: dict[str, str]) -> str:
 
 @functools.lru_cache(maxsize=2048)
 def portable_sql(sql: str) -> str:
-    """A normalized statement as a label that does not depend on the database.
+    """A normalized statement as a label that depends on no database or column.
 
     The schema of a table, identifier quotes, the driver's placeholder style
     (with a PostgreSQL cast on a parameter) and SQLAlchemy 2.0's column
-    labels are left out. Applying it again changes nothing. Pure, and the
-    same labels come back for every test, so the last 2048 are remembered.
+    labels are left out, and so is the column list of a SELECT (see
+    ``_collapse_select_lists``). Applying it again changes nothing. Pure, and
+    the same labels come back for every test, so the last 2048 are remembered.
     """
+    return _collapse_select_lists(_portable_names(sql))
+
+
+def _portable_names(sql: str) -> str:
+    """The statement without schemas, quotes, placeholder style and 2.0 labels."""
     text = _PARAMETER.sub("?", sql)
     text = _QUOTED.sub(_unquote, text)
     chains = list(_DOTTED.finditer(text))

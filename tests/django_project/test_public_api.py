@@ -42,11 +42,7 @@ EXPECTED_ALL = ["QueryGuardRunner", "QueryGuardTestCase"]
 
 # The label of a repeated get() as a baseline writes it (the same on every
 # database); the full label is the SQL Django sends, normalized
-REPEAT_LABEL = (
-    "SELECT library_book.id, library_book.title, library_book.body, "
-    "library_book.pages, library_book.author_id FROM library_book "
-    "WHERE library_book.id = ? LIMIT ?"
-)
+REPEAT_LABEL = "SELECT ... FROM library_book WHERE library_book.id = ? LIMIT ?"
 
 # The QUERYGUARD setting: its keys, the ini options' names without the
 # "queryguard_" prefix (but NOT_INI), and their defaults

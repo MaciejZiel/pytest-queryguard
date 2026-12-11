@@ -64,6 +64,7 @@ from .errors import internal_error, internal_failure, record_error, swap_error
 from .findings import KIND_QUERYSET_LEN, Finding
 from .ignores import IgnoreRule, apply_rules, check_kind, parse_rules
 from .messages import (
+    disabled_warning,
     format_baseline_update,
     format_findings,
     format_stale_baseline,
@@ -457,9 +458,7 @@ def _finish(test: unittest.TestCase, measurement: _Measurement) -> None:
     # a test that failed is counted too, as under pytest
     _record_counts(test, collector, state)
     outcome = getattr(test, "_outcome", None)
-    if outcome is not None and (
-        not outcome.success or getattr(outcome, "expectedFailure", None)
-    ):
+    if outcome is not None and _failed_on_its_own(test, outcome):
         # A test that failed (or was skipped) is reported for its own
         # failure, as under pytest, where its findings are not analysed.
         return
@@ -471,6 +470,49 @@ def _finish(test: unittest.TestCase, measurement: _Measurement) -> None:
         raise error
     if warning:
         measurement.shown = _warn(test, warning)
+
+
+_FAILED_EVENTS = frozenset(("addError", "addFailure", "addSkip"))
+
+
+def _failed_on_its_own(test: unittest.TestCase, outcome: Any) -> bool:
+    """Whether setUp(), the test, tearDown() or an earlier cleanup failed,
+    raised, skipped or failed as expected.
+
+    ``outcome.success`` cannot tell: unittest sets it back to True for each
+    cleanup (``_Outcome.testPartExecutor``), and this runs as one. Python
+    3.11 and later have given the result the failure, error or skip already,
+    as the last entry of its list (a subtest's names the test as
+    ``test_case``), or, in a ``--parallel`` worker, as an event; 3.10 keeps
+    them on the outcome until the cleanups are done.
+    """
+    if not outcome.success or getattr(outcome, "expectedFailure", None):
+        return True
+    if getattr(outcome, "skipped", None) or any(
+        error is not None for _part, error in getattr(outcome, "errors", ())
+    ):
+        return True  # Python 3.10; a passed subtest is there with None
+    result = getattr(outcome, "result", None)
+    events = getattr(result, "events", None)
+    if isinstance(events, list):
+        # a --parallel worker's RemoteTestResult: its lists keep nothing, its
+        # events since this test's startTest are this test's
+        for event in reversed(events):
+            if not isinstance(event, tuple) or not event or event[0] == "startTest":
+                break
+            if event[0] in _FAILED_EVENTS or (
+                event[0] == "addSubTest" and event[-1] is not None
+            ):
+                return True
+    for name in ("failures", "errors", "skipped"):
+        entries = getattr(result, name, None)
+        if not isinstance(entries, list) or not entries:
+            continue
+        last = entries[-1]
+        case = last[0] if isinstance(last, tuple) and last else None
+        if case is test or getattr(case, "test_case", None) is test:
+            return True
+    return False
 
 
 def _stop(measurement: _Measurement) -> QueryCollector | None:
@@ -718,13 +760,8 @@ def _report_internal_error(state: _State) -> None:
     if error is None or state.internal_reported:
         return
     state.internal_reported = True
-    failure = internal_failure()
-    where = f" ({failure.source})" if failure is not None else ""
     warn_internal(
-        QueryGuardInternalWarning(
-            f"pytest-queryguard disabled itself after an internal error: {error!r}"
-            f"{where}"
-        )
+        QueryGuardInternalWarning(disabled_warning(error, internal_failure()))
     )
 
 

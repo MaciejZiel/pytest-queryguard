@@ -210,6 +210,197 @@ def test_fail_mode_fails_the_n_plus_ones_of_the_application(tmp_path: Path) -> N
     assert "queryguard" not in own
 
 
+MANAGE_PY = """
+import sys
+
+
+def main():
+    from django.core.management import execute_from_command_line
+
+    execute_from_command_line(sys.argv)
+
+
+if __name__ == "__main__":
+    main()
+"""
+
+
+def test_manage_py_is_not_the_application(tmp_path: Path) -> None:
+    # under manage.py test no pluggy frame ends the walk outwards from a
+    # test: it ends at unittest's, so manage.py's main() is not the code the
+    # test's loop calls into, and is not in the "called from" lines
+    project = _project(tmp_path, CASES, None)
+    (project / "manage.py").write_text(MANAGE_PY, encoding="utf-8")
+    result = _run(project, command=("manage.py",))
+    output = result.stderr
+    assert _outcomes(output)["test_loop_in_the_test"] == "ok", output
+    assert "manage.py" not in _failure(output, "test_n_plus_one")
+
+
+OWN_OUTCOMES = """
+import unittest
+
+from django.test import TestCase
+
+from pytest_queryguard.django import QueryGuardTestCase
+from shop import book_lines
+from tests.django_project.library.seed import seed
+
+
+class Books({bases}):
+    @classmethod
+    def setUpTestData(cls):
+        seed()
+
+    def test_fails(self):
+        book_lines()
+        self.assertEqual(1, 2)
+
+    def test_errors(self):
+        book_lines()
+        raise RuntimeError("boom")
+
+    def test_skips(self):
+        book_lines()
+        self.skipTest("not today")
+
+    def test_a_subtest_fails(self):
+        book_lines()
+        with self.subTest(i=1):
+            self.assertEqual(1, 2)
+
+    @unittest.expectedFailure
+    def test_expected_failure(self):
+        book_lines()
+        self.assertEqual(1, 2)
+
+    def test_n_plus_one(self):
+        book_lines()
+
+
+class SetUpFails({bases}):
+    @classmethod
+    def setUpTestData(cls):
+        seed()
+
+    def setUp(self):
+        book_lines()
+        raise RuntimeError("setUp boom")
+
+    def test_after_set_up(self):
+        pass
+
+
+class CleanupFails({bases}):
+    @classmethod
+    def setUpTestData(cls):
+        seed()
+
+    def test_with_a_failing_cleanup(self):
+        self.addCleanup(self.fail, "cleanup failed")
+        book_lines()
+"""
+
+
+def _with_django_s_runner(project: Path) -> None:
+    settings = project / "qg_settings.py"
+    settings.write_text(
+        settings.read_text().replace(
+            "pytest_queryguard.django.QueryGuardRunner",
+            "django.test.runner.DiscoverRunner",
+        )
+    )
+
+
+@pytest.mark.parametrize("runner", ["QueryGuardRunner", "mixin"])
+def test_a_test_that_fails_or_skips_on_its_own_gets_no_n_plus_one_report(
+    tmp_path: Path, runner: str
+) -> None:
+    # unittest sets the outcome back to success for each cleanup, so the
+    # analysis, which runs as one, must not read it: each test here is
+    # reported once, for its own outcome, and only test_n_plus_one for the N+1
+    mixin = runner == "mixin"
+    bases = "QueryGuardTestCase, TestCase" if mixin else "TestCase"
+    project = _project(tmp_path, OWN_OUTCOMES.format(bases=bases), None)
+    if mixin:
+        _with_django_s_runner(project)
+    output = _run(project).stderr
+    assert output.count("queryguard: N+1 detected") == 1, output
+    assert "FAIL: test_n_plus_one " in output
+    assert "FAILED (failures=4, errors=2, skipped=1, expected failures=1)" in output
+    for name in ("test_fails", "test_a_subtest_fails", "test_with_a_failing_cleanup"):
+        assert output.count(f"FAIL: {name} ") == 1, output
+    for name in ("test_errors", "test_after_set_up"):
+        assert output.count(f"ERROR: {name} ") == 1, output
+        assert f"FAIL: {name} " not in output
+    assert "FAIL: test_skips " not in output
+    assert "FAIL: test_expected_failure " not in output
+
+
+PARALLEL_SKIP = """
+from django.test import TestCase
+
+from pytest_queryguard.django import QueryGuardTestCase
+from shop import book_lines
+from tests.django_project.library.seed import seed
+
+
+class First({bases}):
+    @classmethod
+    def setUpTestData(cls):
+        seed()
+
+    def test_skips(self):
+        book_lines()
+        self.skipTest("not today")
+
+
+class Second({bases}):
+    @classmethod
+    def setUpTestData(cls):
+        seed()
+
+    def {second}(self):
+        book_lines()
+        {second_body}
+"""
+
+
+@pytest.mark.parametrize("runner", ["QueryGuardRunner", "mixin"])
+def test_a_test_skipped_in_a_parallel_worker_gets_no_n_plus_one_report(
+    tmp_path: Path, runner: str
+) -> None:
+    # a --parallel worker's result keeps events, not lists. Only skips here:
+    # a failure's traceback reaches the main process only with tblib, which
+    # QueryGuardRunner leaves out of its own failures, the mixin cannot
+    if sys.platform != "linux":
+        pytest.skip("the workers fork on Linux only")
+    mixin = runner == "mixin"
+    cases = PARALLEL_SKIP.format(
+        bases="QueryGuardTestCase, TestCase" if mixin else "TestCase",
+        second="test_skips_too" if mixin else "test_n_plus_one",
+        second_body='self.skipTest("nor today")' if mixin else "",
+    )
+    project = _project(tmp_path, cases, None)
+    if mixin:
+        _with_django_s_runner(project)
+    output = _run(project, "--parallel=2").stderr
+    assert "(2 processes)" in output or "Cloning test database" in output, output
+    if mixin:
+        assert _outcomes(output) == {
+            "test_skips": "skipped",
+            "test_skips_too": "skipped",
+        }, output
+        assert "OK (skipped=2)" in output, output
+    else:
+        assert _outcomes(output) == {
+            "test_n_plus_one": "FAIL",
+            "test_skips": "skipped",
+        }, output
+        assert output.count("queryguard: N+1 detected") == 1, output
+        assert "FAILED (failures=1, skipped=1)" in output, output
+
+
 def test_warn_mode_warns_and_passes(tmp_path: Path) -> None:
     project = _project(tmp_path, CASES, {"mode": "warn"})
     result = _run(project, "cases.test_books.Books.test_n_plus_one")

@@ -108,6 +108,12 @@ pip install "pytest-queryguard[django]"
 python manage.py test
 ```
 
+Use this runner, not pytest-django, when the settings switch to test values
+by looking at the command line (`if sys.argv[1:2] == ["test"]:`, as
+healthchecks does for its mail settings and fast password hasher): under
+pytest those overrides never apply, and tests fail or slow down for reasons
+that have nothing to do with the plugin.
+
 `QueryGuardRunner` is Django's `DiscoverRunner` with each test measured as
 the pytest plugin measures it: `setUp()`, the test method, `tearDown()` and
 the cleanups. `setUpClass()`, `setUpTestData()` and Django's own database
@@ -340,7 +346,9 @@ whole. With `queryguard_scope = session`, statements outside a request also
 count per database connection, as a Session does for SQLAlchemy. Requests of
 the `AsyncClient` (and of an ASGI handler) count on their own too, on every
 supported Django version, and so do the requests of the live server
-(`live_server`, `LiveServerTestCase`), each in a thread of the server. A
+(`live_server`, `LiveServerTestCase`), each in a thread of the server, and
+the calls of django-ninja's `TestClient` and `TestAsyncClient`, which call the
+operation without Django's handler. A
 thread that runs test code (its target is a function of the test: a helper
 that runs a function in five threads to test a race) is a unit of its own as
 well, on its connection; a thread whose target is a function of the
@@ -566,7 +574,12 @@ SQLAlchemy in the same project they work for its code as usual.
 | `unused-columns` (`queryguard_unused_columns`) | Columns loaded and never read. For Django it would mean watching every field read of every instance; the gain is a narrower `SELECT`, which `.only()` gives where it matters. `column-load` covers the harmful direction: a field left out and then read per row. |
 | `cartesian-load` (`queryguard_cartesian_load`) | The rows multiplied by eager-loading two collections in one `JOIN`. `select_related()` follows only foreign keys and one-to-one relations, and `prefetch_related()` runs a query per relation, so the Django ORM does not build such a query from loader options. |
 | Fix patches (`--queryguard-write-patch`, `--queryguard-show-patch`) | A patch adds a loader option at the line of the parents' query. In Django that query is often a class attribute (`queryset = Book.objects.all()` of a generic view), a manager method or a chain built over several lines, so a patch would be wrong as often as right. Each message names the code to add (`select_related("author")`). |
-| The static check (`python -m pytest_queryguard.lint`) | It reads SQLAlchemy relationships from the source. For Django it would have to resolve models, managers and querysets across files, which a test run sees directly. |
+
+The static check (`python -m pytest_queryguard.lint`, experimental) reads
+Django code too since 1.3.0, with `--django-settings`: a loop over a queryset
+that reads a relation without its `select_related()` or `prefetch_related()`
+lookup. It follows one function at a time; see
+[Static check](static-check.md#django).
 
 `QueryGuardRunner` (`manage.py test`) has no SARIF, budget
 files, strict mode or index check yet: that is a gap of the runner, not of

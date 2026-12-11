@@ -37,7 +37,7 @@ keywords = [
     "performance",
 ]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Environment :: Plugins",
     "Framework :: Django",
     "Framework :: Django :: 5.2",
@@ -205,5 +205,6 @@ omit = [
   "*/pytest_queryguard/django_backend.py",
   "*/pytest_queryguard/django.py",
   "*/pytest_queryguard/app/django.py",
+  "*/pytest_queryguard/lint_django.py",
 ]
 show_missing = true
