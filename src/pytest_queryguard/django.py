@@ -460,7 +460,10 @@ def _finish(test: unittest.TestCase, measurement: _Measurement) -> None:
     outcome = getattr(test, "_outcome", None)
     if outcome is not None and _failed_on_its_own(test, outcome):
         # A test that failed (or was skipped) is reported for its own
-        # failure, as under pytest, where its findings are not analysed.
+        # failure: no N+1 report and no baseline entry. Its entry in the JSON
+        # report still lists its findings, as the plugin's does.
+        if state.json_path is not None:
+            _analyse(test, collector, state, measurement.querysets, json_only=True)
         return
     failing, warning = _analyse(test, collector, state, measurement.querysets)
     if failing:
@@ -589,8 +592,13 @@ def _analyse(
     collector: QueryCollector,
     state: _State,
     querysets: queryset_len.Tracker | None = None,
+    *,
+    json_only: bool = False,
 ) -> tuple[list[str], list[str]]:
-    """(texts that fail the test, texts that only warn); never raises."""
+    """(texts that fail the test, texts that only warn); never raises.
+
+    ``json_only``: only record the findings in the JSON report.
+    """
     if internal_error() is not None:
         return [], []
     config = state.config
@@ -626,6 +634,8 @@ def _analyse(
         if nodeid is not None:
             # after the ignores, before the baseline, as the plugin's _note_found
             testjson.record_findings(state.tests, nodeid, findings, state.baseline)
+        if json_only:
+            return [], []
         if state.baseline is not None:
             findings = _apply_baseline(state, findings, left_out)
         note = ""
