@@ -9,7 +9,7 @@ from .backends import install
 from .blocks import Sieve
 from .collector import QueryCollector, pop, pop_local, push, push_local
 from .detectors import SCOPES, detect
-from .errors import internal_error, record_error
+from .errors import internal_error, record_error, stopped_recording
 from .events import CallSite, StatementEvent
 from .messages import (
     display_root,
@@ -94,7 +94,7 @@ def _measure(
         warn_internal(
             QueryGuardInternalWarning(
                 "the QueryLog of this queryguard block may be incomplete: "
-                f"pytest-queryguard stopped recording after an internal error: {error!r}"
+                f"{stopped_recording(error)}"
             ),
             stacklevel=3,
         )
@@ -422,7 +422,7 @@ class QueryLog:
         if error is not None:
             raise RuntimeError(
                 "the query log may be incomplete, so it cannot be checked: "
-                f"pytest-queryguard stopped recording after an internal error: {error!r}"
+                f"{stopped_recording(error)}"
             )
         for name, value in (
             ("relationship_threshold", relationship_threshold),
@@ -489,8 +489,8 @@ def _record() -> Iterator[QueryLog]:
     if error is not None:
         warn_internal(
             QueryGuardInternalWarning(
-                "the QueryLog of this block may be incomplete: pytest-queryguard "
-                f"stopped recording after an internal error: {error!r}"
+                "the QueryLog of this block may be incomplete: "
+                f"{stopped_recording(error)}"
             ),
             stacklevel=3,
         )
@@ -560,8 +560,7 @@ class QueryGuardFixture:
             warn_internal(
                 QueryGuardInternalWarning(
                     "queryguard.queries of this test may be incomplete: "
-                    "pytest-queryguard stopped recording after an internal "
-                    f"error: {error!r}"
+                    f"{stopped_recording(error)}"
                 )
             )
 

@@ -9,7 +9,7 @@ pip install pytest-queryguard
 It needs Python 3.10 or newer, pytest 8 or newer and SQLAlchemy 2.0.13 or
 newer; pip installs pytest and SQLAlchemy with it. The plugin registers itself
 with pytest: there is nothing to import or configure. `pytest -VV` lists it
-(`pytest-queryguard-1.2.0rc3`).
+(`pytest-queryguard-1.2.1`).
 
 `pip install "pytest-queryguard[sqlalchemy]"` installs the same thing today.
 Use it if you want SQLAlchemy to keep coming with the plugin should a later
@@ -185,6 +185,8 @@ queryguard: N+1 detected
   kind: repeated-statement  label: SELECT customer.id, customer.name FROM customer WHERE customer.id = ?
   docs: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#repeated-statement
   fix: fetch all rows in one query (WHERE id IN (...)) instead of in a loop
+       here: WHERE customer.id IN (...) with every value, then match
+       the rows on customer.id
 ____________________________ test_rename_customers _____________________________
 queryguard: expected at most 2 queries, got 4
 
