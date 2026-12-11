@@ -89,11 +89,19 @@ passing test's output.
 `settings.QUERYGUARD`, a dict with the ini options' names without the
 `queryguard_` prefix: `mode`, `relationship_threshold`, `repeat_threshold`,
 `small_repeat_threshold`, `column_load_threshold`, `write_loop_threshold`,
-`scope`, `test_code`, `fail_on`, `ignore`, `max_events`, `stack_depth`, with
-the plugin's defaults and checks. An unknown name is an error, so a typo or
-an option that needs pytest (baseline, JSON, SARIF, budget files, strict
-mode, index check) does not pass silently. `--queryguard-mode` on the command
-line wins over the settings. `pytest.ini` and `pyproject.toml` are not read:
+`scope`, `test_code`, `fail_on`, `ignore`, `max_events`, `stack_depth`,
+`baseline` and `json` (since 1.3.0), with the plugin's defaults and checks.
+`json` is the one key that is no ini option: pytest has only
+`--queryguard-json`. An unknown
+name is an error, so a typo or an option that needs pytest (SARIF,
+budget files, strict mode, index check) does not pass silently.
+`--queryguard-mode` on the command line wins over the settings;
+`--queryguard-update-baseline` is a command-line option only, as under
+pytest, so that no settings file turns it on for everyone.
+`--queryguard-json` wins over `QUERYGUARD["json"]`, as `--queryguard-mode`
+over `mode`: the flag is pytest's, so a CI job passes the same one to
+either runner, and the setting writes the report on every run, which
+changes no outcome. `pytest.ini` and `pyproject.toml` are not read:
 one project may run both runners with different settings.
 
 Bad settings raise `ImproperlyConfigured` when the runner is created, before
@@ -107,6 +115,64 @@ modules; the rest is unchanged (`tests/` and `test/` folders below the
 working directory, which is the root, factories, `conftest.py`). Doctests'
 modules are not added.
 
+## Baseline (since 1.3.0)
+
+The file, its identities (`baseline.key`) and its matching are the plugin's
+(`baseline.load`, `baseline.split`, `baseline.write`), so one file works
+under both runners. The plugin's session-level parts are shared, not copied:
+`baseline.updated()` (which entries an update writes, and which a partial run
+keeps), `baseline.stale()` and the summary texts in `messages.py`. Paths are
+relative to the current directory, the runner's root for findings; pytest's
+are relative to the rootdir, the same directory in the usual layout.
+
+Each test records the identities of its findings after the ignore patterns
+(baselined or not) and its `(file, method)`, as the plugin's `seen` and
+`executed`; the baselined findings are then dropped, or all of them during an
+update. `run_suite()` lists the stale entries or writes the file after the
+suite ran, before the test databases are destroyed. The run is partial with
+test labels other than the default `.`, a `--pattern` other than
+`test*.py`, `--tag`, `--exclude-tag` or `-k`; a test counts as run when its
+cleanups ran (not when unittest skipped it before `setUp()`);
+an update refuses to write after `--failfast` stopped the run
+(`result.shouldStop`), after an internal error, or when the loader put a
+`_FailedTest` in the suite (a module that did not import, like the plugin's
+collection error).
+
+## JSON report (since 1.3.0)
+
+The entries and the document are the plugin's (`testjson.record_counts`,
+`record_findings`, `document`, `write`), at the same points: the counts when
+the measurement stops (a test that failed too), the findings after the
+ignore patterns and the test-code split, before the baseline drops any.
+`run_suite()` writes the file after the suite, and in a `finally` when the
+suite raised (Ctrl-C), then marked incomplete. `complete` is false after
+`result.shouldStop` (`--failfast`), a `_FailedTest` in the suite, an
+internal error, or a worker that could not send its entries.
+
+**Test ids.** The file is keyed by test id, and `compare` matches tests by
+it, so the runner uses the node id pytest gives the same test:
+`path/test_x.py::Class::method`, the module's file relative to the current
+directory with `/`, then the class's `__qualname__` split at the dots. A
+project can then compare a `manage.py test` run with a pytest run, or switch
+runners, without every test showing as removed and added. pytest's ids are
+relative to its rootdir, the current directory in the usual layout, as for
+the baseline. When there is no such file (a module outside the current
+directory or without a file, a doctest, a class defined in a function,
+whose `__qualname__` holds `<locals>`), the id is unittest's `test.id()`;
+the loader's `_FailedTest` has no entry, as a collection error has none
+under pytest. A class imported into another test module is not matched:
+Django's `reorder_tests()` drops the second copy (`TestCase` equality is the
+class and the method), so the runner has one entry, under the defining
+module, where pytest has one per module that collects it. `tests/django_project/test_runner.py` runs one test file under
+both and checks that the two documents are equal but the database times.
+
+Which tests have an entry follows pytest's call phase, which runs
+`TestCase.run()`: a test skipped by its decorator gets an entry (no
+statements), a test of a skipped class does not (pytest skips it before the
+call), and the subtests of a test are one entry, measured together. The
+runner sees a decorator's skip as a measurement whose cleanups never ran,
+and tells the class's skip by `__unittest_skip__` on the class.
+
 ## `--parallel`
 
 Django runs each subsuite in a worker with `RemoteTestRunner` and its
@@ -118,10 +184,23 @@ With `spawn` or `forkserver` the command-line options go to the workers
 through Django's `process_setup` hook. Failures travel back as ordinary
 `AssertionError`s; warnings are shown by the worker on its stderr.
 
+With a baseline, each worker loads the file and filters its own findings.
+After each subsuite, `QueryGuardRemoteTestRunner` appends one more event to
+the ones Django pickles back: the identities the subsuite saw, the tests that
+ran, their entries of the JSON report and whether measurement failed in the
+worker. The suite's
+`handle_event()` takes that event before Django's replay (which would look
+it up as a result method) and merges it into the main process, which then
+lists the stale entries or writes the baseline and the JSON report once,
+as for a serial run (the report sorts the tests, so the order the workers
+finish in does not show). A run
+whose pool Django terminated (`--failfast`) leaves `result.shouldStop` set,
+so a partial set of findings is never written.
+
 ## Not in this first version
 
 Budgets per test (the `max_queries()` context manager works, as
-anywhere), the baseline, JSON, SARIF, the summary at the end of the run,
-strict mode and the index check. Each needs a session-level part (merging
-the workers' results, writing files) that the pytest plugin has and the
-runner does not yet.
+anywhere), SARIF, the summary at the end of the run, strict mode and
+the index check. Each needs a session-level part (merging the workers'
+results, writing files) that the pytest plugin has; the runner has one for
+the baseline and the JSON report since 1.3.0, which the others can extend.

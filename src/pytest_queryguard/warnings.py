@@ -15,7 +15,8 @@ class QueryGuardWarning(UserWarning):
     Every finding kind in ``warn`` mode, and in ``fail`` mode the kinds that do
     not fail: those outside ``queryguard_fail_on`` and the checks set to
     ``warn`` (``cartesian-load`` by default). The in-application mode's
-    ``report="warn"`` issues it too.
+    ``report="warn"`` issues it too, and so does
+    ``assert_queries_do_not_grow()`` when no statement ran at any size.
     """
 
 
@@ -79,16 +80,32 @@ def warn_deprecated(message: str) -> None:
     The warning then names the user's line (once per call site under the
     default filters), however many frames of the package lie in between.
     """
+    warn_at_caller(QueryGuardDeprecationWarning(message))
+
+
+def warn_at_caller(warning: Warning) -> None:
+    """Issue ``warning`` at the first caller outside the package.
+
+    Frames of asyncio are passed over too: a coroutine run by
+    ``asyncio.run()`` or in a task has the event loop as its caller, and the
+    line that ran the loop is the one to show.
+    """
+    # raised as an error (-W error), the failure shows the caller, not this
+    __tracebackhide__ = True
     level = 1
     frame: FrameType | None = sys._getframe(0)
-    while frame is not None and _internal(str(frame.f_globals.get("__name__", ""))):
+    while frame is not None and _skipped(str(frame.f_globals.get("__name__", ""))):
         frame = frame.f_back
         level += 1
-    warnings.warn(message, QueryGuardDeprecationWarning, stacklevel=level)
+    warnings.warn(warning, stacklevel=level)
 
 
 def _internal(module: str) -> bool:
     return module == "pytest_queryguard" or module.startswith("pytest_queryguard.")
+
+
+def _skipped(module: str) -> bool:
+    return _internal(module) or module == "asyncio" or module.startswith("asyncio.")
 
 
 def renamed(new_name: str, new: Any, old_name: str, old: Any) -> Any:

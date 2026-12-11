@@ -42,14 +42,10 @@ EXPECTED_ALL = ["QueryGuardRunner", "QueryGuardTestCase"]
 
 # The label of a repeated get() as a baseline writes it (the same on every
 # database); the full label is the SQL Django sends, normalized
-REPEAT_LABEL = (
-    "SELECT library_book.id, library_book.title, library_book.body, "
-    "library_book.pages, library_book.author_id FROM library_book "
-    "WHERE library_book.id = ? LIMIT ?"
-)
+REPEAT_LABEL = "SELECT ... FROM library_book WHERE library_book.id = ? LIMIT ?"
 
 # The QUERYGUARD setting: its keys, the ini options' names without the
-# "queryguard_" prefix, and their defaults
+# "queryguard_" prefix (but NOT_INI), and their defaults
 EXPECTED_SETTINGS = {
     "mode": "fail",
     "relationship_threshold": 2,
@@ -64,7 +60,12 @@ EXPECTED_SETTINGS = {
     "ignore": (),
     "max_events": 10_000,
     "stack_depth": 3,
+    "baseline": None,
+    "json": None,
 }
+
+# The keys of QUERYGUARD that are no ini option: pytest has only the flag
+NOT_INI = {"json": "--queryguard-json"}
 
 # Django and the databases the support is tested on (the "django" job of
 # .github/workflows/ci.yml), as (Django, database)
@@ -120,6 +121,20 @@ def test_the_runner_is_a_discover_runner_with_its_option() -> None:
         assert parsed.queryguard_mode == value
     with pytest.raises((argparse.ArgumentError, SystemExit)):
         parser.parse_args(["--queryguard-mode", "strict"])
+    update = init.parameters["queryguard_update_baseline"]
+    assert update.kind is inspect.Parameter.KEYWORD_ONLY
+    assert update.default is False
+    assert parser.parse_args([]).queryguard_update_baseline is False
+    assert parser.parse_args(
+        ["--queryguard-update-baseline"]
+    ).queryguard_update_baseline
+    report = init.parameters["queryguard_json"]
+    assert report.kind is inspect.Parameter.KEYWORD_ONLY
+    assert report.default is None
+    assert parser.parse_args([]).queryguard_json is None
+    assert parser.parse_args(["--queryguard-json", "a.json"]).queryguard_json == (
+        "a.json"
+    )
 
 
 def test_the_test_case_mixin_wraps_run() -> None:
@@ -146,16 +161,21 @@ def test_settings_keys_and_defaults() -> None:
 def test_settings_defaults_are_the_ini_options_defaults() -> None:
     # tests/test_public_api.py snapshots the ini options; a key of QUERYGUARD
     # is one of them without the prefix, with the same default (0 for "off"
-    # of a threshold, an empty list for a line list)
-    def as_ini(value: object) -> str:
-        return "0" if value is None else "[]" if value == () else str(value)
+    # of a threshold, an empty string for no file, an empty list for a line
+    # list)
+    def as_ini(key: str, value: object) -> str:
+        if value is None:
+            return "" if key == "baseline" else "0"
+        return "[]" if value == () else str(value)
 
     # an unset queryguard_scope is "test"
     ini = {**EXPECTED_INI, "queryguard_scope": "test"}
 
+    keys = [key for key in EXPECTED_SETTINGS if key not in NOT_INI]
     assert {
-        f"queryguard_{key}": as_ini(value) for key, value in EXPECTED_SETTINGS.items()
-    } == {f"queryguard_{key}": ini[f"queryguard_{key}"] for key in EXPECTED_SETTINGS}
+        f"queryguard_{key}": as_ini(key, EXPECTED_SETTINGS[key]) for key in keys
+    } == {f"queryguard_{key}": ini[f"queryguard_{key}"] for key in keys}
+    assert not {f"queryguard_{key}" for key in NOT_INI} & set(EXPECTED_INI)
 
 
 @pytest.mark.allow_nplusone
