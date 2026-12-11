@@ -10,6 +10,7 @@ session.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -20,8 +21,9 @@ from typing import Any
 import pytest
 from django.core.exceptions import ImproperlyConfigured
 
+from pytest_queryguard import baseline as baselines
+from pytest_queryguard import compare, plugin, trend
 from pytest_queryguard import django as qg_django
-from pytest_queryguard import plugin
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -135,6 +137,33 @@ def _run(
     )
 
 
+def _pytest(project: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """``python -m pytest *args`` in the project, with pytest-django."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("QUERYGUARD_")}
+    env.pop("PYTEST_ADDOPTS", None)
+    env["DJANGO_SETTINGS_MODULE"] = "qg_settings"
+    env["PYTHONPATH"] = os.pathsep.join([str(project), str(ROOT)])
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            "no:randomly",
+            *args,
+        ],
+        cwd=project,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+    )
+
+
 def _outcomes(output: str) -> dict[str, str]:
     """test name -> ok, FAIL, ERROR or skipped, from the -v 2 lines."""
     found: dict[str, str] = {}
@@ -179,6 +208,197 @@ def test_fail_mode_fails_the_n_plus_ones_of_the_application(tmp_path: Path) -> N
     own = _failure(output, "test_fails_on_its_own")
     assert "1 != 2" in own
     assert "queryguard" not in own
+
+
+MANAGE_PY = """
+import sys
+
+
+def main():
+    from django.core.management import execute_from_command_line
+
+    execute_from_command_line(sys.argv)
+
+
+if __name__ == "__main__":
+    main()
+"""
+
+
+def test_manage_py_is_not_the_application(tmp_path: Path) -> None:
+    # under manage.py test no pluggy frame ends the walk outwards from a
+    # test: it ends at unittest's, so manage.py's main() is not the code the
+    # test's loop calls into, and is not in the "called from" lines
+    project = _project(tmp_path, CASES, None)
+    (project / "manage.py").write_text(MANAGE_PY, encoding="utf-8")
+    result = _run(project, command=("manage.py",))
+    output = result.stderr
+    assert _outcomes(output)["test_loop_in_the_test"] == "ok", output
+    assert "manage.py" not in _failure(output, "test_n_plus_one")
+
+
+OWN_OUTCOMES = """
+import unittest
+
+from django.test import TestCase
+
+from pytest_queryguard.django import QueryGuardTestCase
+from shop import book_lines
+from tests.django_project.library.seed import seed
+
+
+class Books({bases}):
+    @classmethod
+    def setUpTestData(cls):
+        seed()
+
+    def test_fails(self):
+        book_lines()
+        self.assertEqual(1, 2)
+
+    def test_errors(self):
+        book_lines()
+        raise RuntimeError("boom")
+
+    def test_skips(self):
+        book_lines()
+        self.skipTest("not today")
+
+    def test_a_subtest_fails(self):
+        book_lines()
+        with self.subTest(i=1):
+            self.assertEqual(1, 2)
+
+    @unittest.expectedFailure
+    def test_expected_failure(self):
+        book_lines()
+        self.assertEqual(1, 2)
+
+    def test_n_plus_one(self):
+        book_lines()
+
+
+class SetUpFails({bases}):
+    @classmethod
+    def setUpTestData(cls):
+        seed()
+
+    def setUp(self):
+        book_lines()
+        raise RuntimeError("setUp boom")
+
+    def test_after_set_up(self):
+        pass
+
+
+class CleanupFails({bases}):
+    @classmethod
+    def setUpTestData(cls):
+        seed()
+
+    def test_with_a_failing_cleanup(self):
+        self.addCleanup(self.fail, "cleanup failed")
+        book_lines()
+"""
+
+
+def _with_django_s_runner(project: Path) -> None:
+    settings = project / "qg_settings.py"
+    settings.write_text(
+        settings.read_text().replace(
+            "pytest_queryguard.django.QueryGuardRunner",
+            "django.test.runner.DiscoverRunner",
+        )
+    )
+
+
+@pytest.mark.parametrize("runner", ["QueryGuardRunner", "mixin"])
+def test_a_test_that_fails_or_skips_on_its_own_gets_no_n_plus_one_report(
+    tmp_path: Path, runner: str
+) -> None:
+    # unittest sets the outcome back to success for each cleanup, so the
+    # analysis, which runs as one, must not read it: each test here is
+    # reported once, for its own outcome, and only test_n_plus_one for the N+1
+    mixin = runner == "mixin"
+    bases = "QueryGuardTestCase, TestCase" if mixin else "TestCase"
+    project = _project(tmp_path, OWN_OUTCOMES.format(bases=bases), None)
+    if mixin:
+        _with_django_s_runner(project)
+    output = _run(project).stderr
+    assert output.count("queryguard: N+1 detected") == 1, output
+    assert "FAIL: test_n_plus_one " in output
+    assert "FAILED (failures=4, errors=2, skipped=1, expected failures=1)" in output
+    for name in ("test_fails", "test_a_subtest_fails", "test_with_a_failing_cleanup"):
+        assert output.count(f"FAIL: {name} ") == 1, output
+    for name in ("test_errors", "test_after_set_up"):
+        assert output.count(f"ERROR: {name} ") == 1, output
+        assert f"FAIL: {name} " not in output
+    assert "FAIL: test_skips " not in output
+    assert "FAIL: test_expected_failure " not in output
+
+
+PARALLEL_SKIP = """
+from django.test import TestCase
+
+from pytest_queryguard.django import QueryGuardTestCase
+from shop import book_lines
+from tests.django_project.library.seed import seed
+
+
+class First({bases}):
+    @classmethod
+    def setUpTestData(cls):
+        seed()
+
+    def test_skips(self):
+        book_lines()
+        self.skipTest("not today")
+
+
+class Second({bases}):
+    @classmethod
+    def setUpTestData(cls):
+        seed()
+
+    def {second}(self):
+        book_lines()
+        {second_body}
+"""
+
+
+@pytest.mark.parametrize("runner", ["QueryGuardRunner", "mixin"])
+def test_a_test_skipped_in_a_parallel_worker_gets_no_n_plus_one_report(
+    tmp_path: Path, runner: str
+) -> None:
+    # a --parallel worker's result keeps events, not lists. Only skips here:
+    # a failure's traceback reaches the main process only with tblib, which
+    # QueryGuardRunner leaves out of its own failures, the mixin cannot
+    if sys.platform != "linux":
+        pytest.skip("the workers fork on Linux only")
+    mixin = runner == "mixin"
+    cases = PARALLEL_SKIP.format(
+        bases="QueryGuardTestCase, TestCase" if mixin else "TestCase",
+        second="test_skips_too" if mixin else "test_n_plus_one",
+        second_body='self.skipTest("nor today")' if mixin else "",
+    )
+    project = _project(tmp_path, cases, None)
+    if mixin:
+        _with_django_s_runner(project)
+    output = _run(project, "--parallel=2").stderr
+    assert "(2 processes)" in output or "Cloning test database" in output, output
+    if mixin:
+        assert _outcomes(output) == {
+            "test_skips": "skipped",
+            "test_skips_too": "skipped",
+        }, output
+        assert "OK (skipped=2)" in output, output
+    else:
+        assert _outcomes(output) == {
+            "test_n_plus_one": "FAIL",
+            "test_skips": "skipped",
+        }, output
+        assert output.count("queryguard: N+1 detected") == 1, output
+        assert "FAILED (failures=1, skipped=1)" in output, output
 
 
 def test_warn_mode_warns_and_passes(tmp_path: Path) -> None:
@@ -681,7 +901,12 @@ def test_read_config_values_and_precedence() -> None:
     ("raw", "message"),
     [
         ([], "QUERYGUARD must be a dict"),
-        ({"baseline": "x"}, "unknown option(s) 'baseline'"),
+        ({"sarif": "x"}, "unknown option(s) 'sarif'"),
+        ({"update_baseline": True}, "unknown option(s) 'update_baseline'"),
+        ({"baseline": 1}, "QUERYGUARD['baseline'] must be a path, got 1"),
+        ({"baseline": " "}, "QUERYGUARD['baseline'] must be a path"),
+        ({"json": 1}, "QUERYGUARD['json'] must be a path, got 1"),
+        ({"json": ""}, "QUERYGUARD['json'] must be a path"),
         ({"repeat_threshold": 1}, "must be an integer >= 2, got 1"),
         ({"repeat_threshold": True}, "must be an integer >= 2, got True"),
         ({"write_loop_threshold": 1}, "must be 0 or an integer >= 2"),
@@ -715,3 +940,558 @@ def test_the_result_class_of_a_custom_test_runner_is_kept() -> None:
     resultclass = Runner(verbosity=0).get_resultclass()
     assert issubclass(resultclass, Result)
     assert resultclass.startTest is not Result.startTest
+
+
+# --- the baseline -------------------------------------------------------------
+
+BASELINE_CASES = """
+import unittest
+
+from django.test import TestCase
+
+from shop import authors_one_by_one, book_lines, book_lines_fixed
+from tests.django_project.library.seed import seed
+
+
+class Books(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        seed()
+
+    def test_known(self):
+        self.assertEqual(len(book_lines()), 18)
+
+    def test_new(self):
+        self.assertEqual(len(authors_one_by_one(range(1, 7))), 6)
+
+    def test_clean(self):
+        self.assertEqual(len(book_lines_fixed()), 18)
+
+    @unittest.skip("skipped")
+    def test_skipped(self):
+        book_lines()
+"""
+
+KNOWN = ("relationship-load", "Book.author", "shop.py", "book_lines")
+GONE = ("relationship-load", "Book.publisher", "shop.py", "gone")
+
+
+def _entries(path: Path) -> set[tuple[Any, ...]]:
+    return set(baselines.load(path))
+
+
+def test_baselined_findings_pass_and_new_ones_fail(tmp_path: Path) -> None:
+    project = _project(tmp_path, BASELINE_CASES, {"baseline": "qg-baseline.json"})
+    baselines.write(project / "qg-baseline.json", [KNOWN, GONE])
+    result = _run(project)
+    output = result.stderr
+    assert result.returncode == 1, output
+    assert _outcomes(output) == {
+        "test_clean": "ok",
+        "test_known": "ok",
+        "test_new": "FAIL",
+        "test_skipped": "skipped",
+    }, output
+    assert "kind: repeated-statement" in _failure(output, "test_new")
+    assert "Book.author was lazy-loaded" not in output
+    # the stale entry, as the plugin reports it
+    assert "queryguard: stale baseline entries" in output
+    assert (
+        "1 baseline entry in qg-baseline.json matched no finding in this run:\n"
+        "  relationship-load Book.publisher (shop.py, gone)\n"
+        "They are fixed, or this run did not cover them. After a full run, "
+        "prune them with --queryguard-update-baseline."
+    ) in output, output
+    # a run of some tests lists only the entries of the tests that ran
+    some = _run(project, "cases.test_books.Books.test_known")
+    assert some.returncode == 0, some.stderr
+    assert "stale" not in some.stderr
+    # an entry of a test that ran and found nothing is stale there too; one
+    # of a skipped test is not: it did not run
+    baselines.write(
+        project / "qg-baseline.json",
+        [
+            KNOWN,
+            ("repeated-statement", "SELECT 1", "cases/test_books.py", "test_clean"),
+            ("repeated-statement", "SELECT 1", "cases/test_books.py", "test_skipped"),
+        ],
+    )
+    clean = _run(
+        project,
+        "cases.test_books.Books.test_clean",
+        "cases.test_books.Books.test_skipped",
+    )
+    assert clean.returncode == 0, clean.stderr
+    assert "1 baseline entry in qg-baseline.json matched no finding" in clean.stderr
+    assert "(cases/test_books.py, test_clean)" in clean.stderr
+
+
+def test_update_writes_the_baseline_and_the_next_run_passes(tmp_path: Path) -> None:
+    project = _project(tmp_path, BASELINE_CASES, {"baseline": "qg-baseline.json"})
+    path = project / "qg-baseline.json"
+    updated = _run(project, "--queryguard-update-baseline")
+    output = updated.stderr
+    assert updated.returncode == 0, output
+    assert set(_outcomes(output).values()) == {"ok", "skipped"}, output
+    assert "queryguard: baseline updated" in output
+    assert "qg-baseline.json: 2 entries (2 added, 0 removed)" in output
+    entries = _entries(path)
+    assert KNOWN in entries
+    assert {entry[0] for entry in entries} == {
+        "relationship-load",
+        "repeated-statement",
+    }
+    first = path.read_bytes()
+    # the next run passes, with no stale entry
+    again = _run(project)
+    assert again.returncode == 0, again.stderr
+    assert "stale" not in again.stderr
+    # an update over an unchanged suite writes the same bytes
+    assert _run(project, "--queryguard-update-baseline").returncode == 0
+    assert path.read_bytes() == first
+    # a run of some tests keeps the entries of the tests it did not run
+    some = _run(
+        project, "--queryguard-update-baseline", "cases.test_books.Books.test_clean"
+    )
+    assert some.returncode == 0, some.stderr
+    assert "qg-baseline.json: 2 entries (0 added, 0 removed)" in some.stderr
+    assert "this run did not cover the whole suite" in some.stderr
+    assert path.read_bytes() == first
+    # so does a run with a pattern of its own, which may leave out files
+    pattern = _run(project, "--queryguard-update-baseline", "-p", "test_none*.py")
+    assert pattern.returncode == 0, pattern.stderr
+    assert "this run did not cover the whole suite" in pattern.stderr
+    assert path.read_bytes() == first
+
+
+def test_update_replaces_an_unusable_file_and_refuses_a_stopped_run(
+    tmp_path: Path,
+) -> None:
+    project = _project(tmp_path, CASES, {"baseline": "qg-baseline.json"})
+    path = project / "qg-baseline.json"
+    path.write_text("not json")
+    # --failfast stops at the first failure: the file stays as it was
+    stopped = _run(project, "--queryguard-update-baseline", "--failfast")
+    assert stopped.returncode == 1, stopped.stderr
+    assert (
+        "queryguard baseline not updated: the run stopped early or "
+        "measurement failed" in stopped.stderr
+    ), stopped.stderr
+    assert path.read_text() == "not json"
+    updated = _run(project, "--queryguard-update-baseline")
+    # test_fails_on_its_own fails on its own; its findings are not analysed
+    assert updated.returncode == 1, updated.stderr
+    assert "queryguard: baseline updated" in updated.stderr
+    assert "replaced an unusable file (qg-baseline.json is not valid JSON" in (
+        updated.stderr
+    )
+    assert _entries(path)
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (
+            None,
+            (
+                "baseline file qg-baseline.json does not exist; create it with "
+                "--queryguard-update-baseline"
+            ),
+        ),
+        ("not json", "qg-baseline.json is not valid JSON"),
+        ('{"version": 2, "findings": []}', "qg-baseline.json has version 2"),
+    ],
+)
+def test_an_unusable_baseline_stops_the_run(
+    tmp_path: Path, content: str | None, message: str
+) -> None:
+    project = _project(tmp_path, CASES, {"baseline": "qg-baseline.json"})
+    if content is not None:
+        (project / "qg-baseline.json").write_text(content)
+    result = _run(project)
+    assert result.returncode != 0
+    assert f"ImproperlyConfigured: QUERYGUARD['baseline']: {message}" in (
+        result.stderr
+    ), result.stderr
+    assert "Creating test database" not in result.stderr
+
+
+def test_update_needs_a_baseline_and_measurement(tmp_path: Path) -> None:
+    project = _project(tmp_path, CASES, None)
+    result = _run(project, "--queryguard-update-baseline")
+    assert result.returncode != 0
+    assert "--queryguard-update-baseline needs QUERYGUARD['baseline']" in (
+        result.stderr
+    ), result.stderr
+    off = tmp_path / "off"
+    off.mkdir()
+    project = _project(off, CASES, {"baseline": "b.json", "mode": "off"})
+    result = _run(project, "--queryguard-update-baseline")
+    assert result.returncode != 0
+    assert "--queryguard-update-baseline cannot run with measurement off" in (
+        result.stderr
+    ), result.stderr
+
+
+def test_one_file_for_pytest_and_the_runner(tmp_path: Path) -> None:
+    project = _project(tmp_path, BASELINE_CASES, {"baseline": "runner.json"})
+    (project / "pytest.ini").write_text("[pytest]\n")
+    under_pytest = _pytest(
+        project, "--queryguard-baseline=pytest.json", "--queryguard-update-baseline"
+    )
+    assert under_pytest.returncode == 0, under_pytest.stdout + under_pytest.stderr
+    assert "pytest.json: 2 entries" in under_pytest.stdout, under_pytest.stdout
+    assert _run(project, "--queryguard-update-baseline").returncode == 0
+    assert (project / "pytest.json").read_bytes() == (
+        project / "runner.json"
+    ).read_bytes()
+    # the pytest file works under the runner
+    (project / "qg_settings.py").write_text(
+        (project / "qg_settings.py").read_text().replace("runner.json", "pytest.json")
+    )
+    result = _run(project)
+    assert result.returncode == 0, result.stderr
+    assert "stale" not in result.stderr
+
+
+PARALLEL_BASELINE = """
+from django.test import TestCase, TransactionTestCase
+
+from shop import authors_one_by_one, book_lines
+from tests.django_project.library.seed import seed
+
+
+class First(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        seed()
+
+    def test_n_plus_one(self):
+        self.assertEqual(len(book_lines()), 18)
+
+
+class Second(TransactionTestCase):
+    def setUp(self):
+        seed()
+
+    def test_repeated(self):
+        self.assertEqual(len(authors_one_by_one(range(1, 7))), 6)
+"""
+
+
+@pytest.mark.parametrize("start_method", ["fork", "spawn"])
+def test_the_baseline_with_parallel(tmp_path: Path, start_method: str) -> None:
+    if start_method == "fork" and sys.platform != "linux":
+        pytest.skip("fork is the start method on Linux only")
+    project = _project(tmp_path, PARALLEL_BASELINE, {"baseline": "qg-baseline.json"})
+    (tmp_path / "start.py").write_text(
+        "import multiprocessing, runpy, sys\n"
+        "if __name__ == '__main__':  # not again in a spawned worker\n"
+        f"    multiprocessing.set_start_method({start_method!r}, force=True)\n"
+        "    sys.argv = ['django', *sys.argv[1:]]\n"
+        "    runpy.run_module('django', run_name='__main__')\n"
+    )
+    path = project / "qg-baseline.json"
+
+    def run(*args: str) -> subprocess.CompletedProcess[str]:
+        return _run(project, "--parallel=2", *args, command=("start.py",))
+
+    # the main process writes the findings of every worker
+    updated = run("--queryguard-update-baseline")
+    assert updated.returncode == 0, updated.stderr
+    assert "(2 processes)" in updated.stderr or (
+        "Cloning test database" in updated.stderr
+    ), updated.stderr
+    assert "qg-baseline.json: 2 entries (2 added, 0 removed)" in updated.stderr
+    serial = _entries(path)
+    assert {entry[0] for entry in serial} == {"relationship-load", "repeated-statement"}
+    # each worker filters with the file; the stale list sees every worker
+    path.write_text(baselines.dumps([*serial, GONE]))
+    result = run()
+    assert result.returncode == 0, result.stderr
+    assert set(_outcomes(result.stderr).values()) == {"ok"}, result.stderr
+    assert "1 baseline entry in qg-baseline.json matched no finding" in result.stderr
+    assert "relationship-load Book.publisher (shop.py, gone)" in result.stderr
+
+
+# --- the JSON report ----------------------------------------------------------
+
+JSON_CASES = """
+import unittest
+
+from django.test import TestCase
+
+from shop import authors_one_by_one, book_lines, book_lines_fixed
+from tests.django_project.library.seed import seed
+
+
+class Books(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        seed()
+
+    def test_n_plus_one(self):
+        self.assertEqual(len(book_lines()), 18)
+
+    def test_repeated(self):
+        self.assertEqual(len(authors_one_by_one(range(1, 7))), 6)
+
+    def test_clean(self):
+        self.assertEqual(len(book_lines_fixed()), 18)
+
+    def test_fails_on_its_own(self):
+        book_lines()
+        self.assertEqual(1, 2)
+
+    def test_subtests(self):
+        for pk in (1, 2):
+            with self.subTest(pk=pk):
+                self.assertTrue(book_lines_fixed())
+
+    def test_skipped_inside(self):
+        book_lines_fixed()
+        self.skipTest("skipped inside")
+
+    @unittest.skip("skipped")
+    def test_skipped(self):
+        book_lines()
+
+
+@unittest.skip("skipped class")
+class Skipped(TestCase):
+    def test_never(self):
+        book_lines()
+"""
+
+# pytest's node ids of JSON_CASES' tests that reach the call phase: a test
+# skipped by its decorator does, one of a skipped class does not
+JSON_IDS = [
+    f"cases/test_books.py::Books::{name}"
+    for name in (
+        "test_clean",
+        "test_fails_on_its_own",
+        "test_n_plus_one",
+        "test_repeated",
+        "test_skipped",
+        "test_skipped_inside",
+        "test_subtests",
+    )
+]
+
+
+def _json(path: Path) -> dict[str, Any]:
+    doc: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    return doc
+
+
+def _untimed(doc: dict[str, Any]) -> dict[str, Any]:
+    """The tests of a JSON document without the database times, which vary."""
+    return {
+        nodeid: {**entry, "db_time": None} for nodeid, entry in doc["tests"].items()
+    }
+
+
+def test_the_json_report_has_each_test_under_its_pytest_id(tmp_path: Path) -> None:
+    project = _project(
+        tmp_path, JSON_CASES, {"json": "qg.json", "baseline": "qg-baseline.json"}
+    )
+    baselines.write(project / "qg-baseline.json", [KNOWN])
+    result = _run(project)
+    output = result.stderr
+    assert result.returncode == 1, output
+    assert "queryguard: JSON written\nqg.json: 7 tests\n" in output, output
+    doc = _json(project / "qg.json")
+    assert doc["format"] == 1
+    assert doc["tool"]["name"] == "pytest-queryguard"
+    assert doc["complete"] is True
+    tests = doc["tests"]
+    assert list(tests) == JSON_IDS
+    for entry in tests.values():
+        assert entry["truncated"] is False
+        assert entry["max_queries_marker"] is False
+        assert entry["db_time"] is None or entry["db_time"] >= 0
+    known = tests["cases/test_books.py::Books::test_n_plus_one"]
+    assert known["statements"] == 19
+    assert known["by_verb"] == {"select": 19}
+    [finding] = known["findings"]
+    assert (finding["kind"], finding["label"], finding["file"]) == KNOWN[:3]
+    assert finding["function"] == "book_lines"
+    assert finding["count"] == 18
+    assert finding["baselined"] is True
+    assert finding["message"].startswith("Book.author was lazy-loaded 18 times")
+    assert finding["stack"] == [
+        {
+            "file": "cases/test_books.py",
+            "function": "test_n_plus_one",
+            "line": 16,
+        }
+    ]
+    new = tests["cases/test_books.py::Books::test_repeated"]["findings"]
+    assert [(f["kind"], f["baselined"]) for f in new] == [("repeated-statement", False)]
+    clean = tests["cases/test_books.py::Books::test_clean"]
+    assert (clean["statements"], clean["findings"]) == (1, [])
+    # a test that fails on its own is counted, as under pytest
+    assert (
+        tests["cases/test_books.py::Books::test_fails_on_its_own"]["statements"] == 19
+    )
+    # the subtests are one test, as under pytest
+    assert tests["cases/test_books.py::Books::test_subtests"]["statements"] == 2
+    skipped = tests["cases/test_books.py::Books::test_skipped"]
+    assert (skipped["statements"], skipped["by_verb"]) == (0, {})
+    # the compare and trend tools read it
+    path = str(project / "qg.json")
+    assert compare.main([path, path]) == 0
+    assert trend.main([path, path, "--format", "text"]) == 0
+    # the command line wins over the settings
+    other = _run(
+        project, "--queryguard-json=other.json", "cases.test_books.Books.test_clean"
+    )
+    assert other.returncode == 0, other.stderr
+    assert "queryguard: JSON written\nother.json: 1 test\n" in other.stderr
+    assert list(_json(project / "other.json")["tests"]) == [
+        "cases/test_books.py::Books::test_clean"
+    ]
+    # with measurement off nothing is measured, as under pytest
+    off = _run(
+        project,
+        "--queryguard-mode=off",
+        "--queryguard-json=off.json",
+        "cases.test_books.Books.test_clean",
+    )
+    assert off.returncode == 0, off.stderr
+    doc = _json(project / "off.json")
+    assert (doc["complete"], doc["tests"]) == (True, {})
+
+
+def test_the_json_report_is_the_one_pytest_writes(tmp_path: Path) -> None:
+    project = _project(tmp_path, JSON_CASES, {"json": "runner.json"})
+    (project / "pytest.ini").write_text("[pytest]\n")
+    under_pytest = _pytest(project, "--queryguard-json=pytest.json")
+    assert under_pytest.returncode == 1, under_pytest.stdout + under_pytest.stderr
+    assert "pytest.json: 7 tests" in under_pytest.stdout, under_pytest.stdout
+    assert _run(project).returncode == 1
+    by_pytest = _json(project / "pytest.json")
+    by_runner = _json(project / "runner.json")
+    assert by_pytest["complete"] is by_runner["complete"] is True
+    assert list(by_runner["tests"]) == JSON_IDS
+    assert _untimed(by_runner) == _untimed(by_pytest)
+    # so a project can compare a run of either with the other
+    result = compare.compare(
+        compare.load(project / "pytest.json"), compare.load(project / "runner.json")
+    )
+    assert (result.more, result.fewer, result.new, result.fixed) == ([], [], [], [])
+    assert result.compared_tests == 7
+    assert (result.added_tests, result.removed_tests) == (0, 0)
+
+
+@pytest.mark.parametrize("start_method", ["fork", "spawn"])
+def test_the_json_report_with_parallel(tmp_path: Path, start_method: str) -> None:
+    if start_method == "fork" and sys.platform != "linux":
+        pytest.skip("fork is the start method on Linux only")
+    project = _project(tmp_path, PARALLEL_BASELINE, {"baseline": "qg-baseline.json"})
+    baselines.write(project / "qg-baseline.json", [KNOWN])
+    # the start method, set as Python starts, so that serial and parallel
+    # runs both start with -m django (a script of the project would be on
+    # the findings' stack until the walk stops at unittest, #446)
+    (tmp_path / "sitecustomize.py").write_text(
+        "import multiprocessing\n"
+        f"multiprocessing.set_start_method({start_method!r}, force=True)\n"
+    )
+    serial = _run(project, "--queryguard-json=serial.json")
+    assert serial.returncode == 1, serial.stderr
+    # the command line reaches the workers; the main process writes the file
+    parallel = _run(project, "--parallel=2", "--queryguard-json=parallel.json")
+    output = parallel.stderr
+    assert parallel.returncode == 1, output
+    assert "(2 processes)" in output or "Cloning test database" in output, output
+    assert "queryguard: JSON written\nparallel.json: 2 tests\n" in output, output
+    by_serial = _json(project / "serial.json")
+    by_parallel = _json(project / "parallel.json")
+    assert by_parallel["complete"] is True
+    assert _untimed(by_parallel) == _untimed(by_serial)
+    assert [
+        [f["baselined"] for f in entry["findings"]]
+        for entry in by_parallel["tests"].values()
+    ] == [[True], [False]]
+
+
+INTERRUPTED = """
+from django.test import TestCase
+
+
+class Interrupted(TestCase):
+    def test_interrupt(self):
+        raise KeyboardInterrupt
+"""
+
+
+def test_the_json_report_of_a_run_that_stopped_is_incomplete(tmp_path: Path) -> None:
+    project = _project(
+        tmp_path, JSON_CASES, {"json": "qg.json", "baseline": "qg-baseline.json"}
+    )
+    baselines.write(project / "qg-baseline.json", [KNOWN])
+    before = (project / "qg-baseline.json").read_bytes()
+    path = project / "qg.json"
+    incomplete = "(incomplete: the run stopped early or measurement failed)"
+    stopped = _run(project, "--failfast")
+    assert stopped.returncode == 1, stopped.stderr
+    assert incomplete in stopped.stderr, stopped.stderr
+    doc = _json(path)
+    assert doc["complete"] is False
+    assert 0 < len(doc["tests"]) < len(JSON_IDS)
+    # a test module that did not import: its tests did not run
+    broken = project / "cases" / "test_broken.py"
+    broken.write_text("import no_such_module\n")
+    result = _run(project)
+    assert result.returncode == 1, result.stderr
+    assert incomplete in result.stderr, result.stderr
+    assert _json(path)["complete"] is False
+    assert list(_json(path)["tests"]) == JSON_IDS
+    broken.unlink()
+    # Ctrl-C: the tests so far are written
+    (project / "cases" / "test_interrupted.py").write_text(INTERRUPTED)
+    path.unlink()
+    interrupted = _run(
+        project,
+        "--queryguard-update-baseline",
+        "cases.test_books.Books.test_clean",
+        "cases.test_interrupted",
+    )
+    assert interrupted.returncode != 0, interrupted.stderr
+    assert "KeyboardInterrupt" in interrupted.stderr
+    assert incomplete in interrupted.stderr, interrupted.stderr
+    # an update says it did not write the baseline
+    assert "queryguard baseline not updated: the run was interrupted" in (
+        interrupted.stderr
+    )
+    assert (project / "qg-baseline.json").read_bytes() == before
+    doc = _json(path)
+    assert doc["complete"] is False
+    assert "cases/test_books.py::Books::test_clean" in doc["tests"]
+
+
+def test_a_bad_json_path(tmp_path: Path) -> None:
+    project = _project(tmp_path, JSON_CASES, {"json": 1})
+    result = _run(project)
+    assert result.returncode != 0
+    assert "ImproperlyConfigured: QUERYGUARD['json'] must be a path, got 1" in (
+        result.stderr
+    ), result.stderr
+    assert "Creating test database" not in result.stderr
+    (project / "qg_settings.py").write_text(
+        (project / "qg_settings.py").read_text().replace("QUERYGUARD = ", "# ")
+    )
+    empty = _run(project, "--queryguard-json= ")
+    assert empty.returncode != 0
+    assert "ImproperlyConfigured: --queryguard-json needs a path" in empty.stderr, (
+        empty.stderr
+    )
+    # a file that cannot be written is reported; the run's outcome stays
+    (project / "taken").mkdir()
+    taken = _run(
+        project, "--queryguard-json=taken", "cases.test_books.Books.test_clean"
+    )
+    assert taken.returncode == 0, taken.stderr
+    assert "queryguard: JSON\nqueryguard JSON could not write taken: " in (
+        taken.stderr
+    ), taken.stderr

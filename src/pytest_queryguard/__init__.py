@@ -20,7 +20,7 @@ from .warnings import (
     QueryGuardWarning,
 )
 
-__version__ = "1.2.0rc3"
+__version__ = "1.2.1"
 
 __all__ = [
     "CallSite",

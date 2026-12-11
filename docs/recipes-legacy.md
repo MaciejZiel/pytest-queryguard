@@ -136,7 +136,7 @@ moving code does not invalidate it:
     },
     {
       "kind": "repeated-statement",
-      "label": "SELECT customer.id, customer.name FROM customer WHERE customer.id = ?",
+      "label": "SELECT ... FROM customer WHERE customer.id = ?",
       "file": "app/customers.py",
       "function": "fetch_customers"
     }
