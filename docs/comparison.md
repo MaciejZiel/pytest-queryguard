@@ -294,6 +294,16 @@ or worked around them since.
   and `ignore()` blocks that matched nothing as "stale ignores", and an
   unknown kind in a pattern is a usage error (see
   [Ignoring findings](ignoring.md)).
+- **The detector changes what the application sees.** With django-zeal, a
+  deep copy of a prefetched queryset fetches into the original, so
+  `setUpTestData` data iterates as `None`
+  ([django-zeal#89](https://github.com/taobojlen/django-zeal/issues/89)), and
+  iterating a prefetched relation resolves its deferred filter, so a copy
+  saved as a new row reads the original row's related objects
+  ([django-zeal#90](https://github.com/taobojlen/django-zeal/issues/90)).
+  pytest-queryguard patches classes, not querysets, and marks a related
+  manager's query without resolving its filter; both cases are regression
+  tests in `tests/django_project/test_relationships.py`.
 - **Schema queries reported as N+1.** Prosopite reported PostgreSQL catalog
   lookups made by `upsert_all`
   ([prosopite#26](https://github.com/charkost/prosopite/issues/26)).

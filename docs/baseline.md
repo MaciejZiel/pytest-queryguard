@@ -135,13 +135,31 @@ An entry is the identity of a finding: kind, label, file and function.
   and 2.1. Other differences between databases, such as a function one of
   them renders differently, still make another label. Tables of the same
   name in different schemas share an entry in one function.
+- The column list of a SELECT is left out of a label (since 1.3.0):
+  `SELECT customer.id, customer.name FROM customer WHERE customer.id = ?` is
+  kept as `SELECT ... FROM customer WHERE customer.id = ?`. A migration
+  that adds a column to a table adds it to every statement the ORM writes
+  for the table; with the list in the label, the finding then failed as new
+  and its entry showed as stale. The list of a subquery's SELECT goes the
+  same way, and the rest of the statement stays: the tables, the
+  conditions, `DISTINCT`, `LIMIT`, and a subquery in the list itself
+  (`SELECT ..., (SELECT count(*) FROM orders WHERE ...) FROM customer`). A list
+  that names no column of a table (`count(*)`, `1`, `*`) cannot change with
+  one and is kept. So two statements in one function that differ only in
+  their columns (`select(Customer.id)` and `select(Customer.name)` with the
+  same `WHERE`) share one entry, which accepts both. Other statements
+  (`INSERT`, `UPDATE`, `DELETE`) keep their column lists.
 - A file written before 1.1.0, with the label as the finding shows it, still
   matches: it is read into the same form. The next
   `--queryguard-update-baseline` writes the new form; entries that still
   match count as kept, not as removed and added. Until then the stale-entry
   list shows an old entry's label in the new form. pytest-queryguard 1.0
   matches the new form only where it is the same text, so record and use a
-  baseline with 1.1.0 or later.
+  baseline with 1.1.0 or later. The same holds for a file written before
+  1.3.0, with the column lists: it matches, the next update writes each
+  `SELECT` entry once in the short form (kept, not removed and added), and
+  from then on 1.2 and older no longer match those entries, so use 1.3.0 or
+  later everywhere the file is read.
 - The report, `--queryguard-json`, SARIF and the `queryguard_ignore` option
   and marker keep the label as the finding has it; only the baseline uses the
   form above.
@@ -173,6 +191,99 @@ tests/one_file.py`, `-k`, `--lf`, `-x`, Ctrl-C, a collection error or
 update would replace them; an entry of a function outside the tests that ran
 is not listed. The list is not shown when measurement is off, or after an
 internal error or a crashed worker.
+
+## Keep it from growing in CI
+
+A baseline is meant to shrink. Nothing stops a change from adding to it,
+though: a new N+1 fails the run, and `--queryguard-update-baseline` makes it
+pass again, with one more entry in a file that a reviewer may not read.
+Since 1.3.0 a command compares the baseline of a change with the one of its
+base and fails when the change added an entry:
+
+```console
+python -m pytest_queryguard.baseline_diff OLD NEW
+```
+
+OLD is the baseline of the base, NEW the one of the change. The command exits
+with 0 when NEW has no entry that OLD lacks (removed entries are fixed
+findings and pass), with 1 when it has, listing them, and with 2 when a file
+is missing or cannot be read. Both files are read as the plugin reads them,
+so labels are compared in their portable form and a file written before
+1.1.0 matches the same findings as one written now. It runs no test and needs
+no database.
+
+```console
+$ python -m pytest_queryguard.baseline_diff base-baseline.json queryguard-baseline.json
+the baseline grew: 1 entry added (no entry removed)
+  relationship-load  Order.customer
+    app/orders.py in list_orders
+Fix these findings instead of adding them to the baseline, or leave out one on purpose with the queryguard_ignore marker or option.
+```
+
+A finding left out with the `queryguard_ignore` marker or option is visible
+where it is left out, next to the test or in the configuration; an entry
+added to the baseline is not. When an entry really has to be added, the check
+fails as it should, and the change is merged with that failure reviewed.
+
+In GitHub Actions, on pull requests, the checkout is the merge of the pull
+request into its base branch, and its first parent is the base branch: the
+comparison is what merging adds.
+
+```yaml
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2   # the merge commit and the base branch under it
+      # ... install the project and pytest-queryguard ...
+      - name: The baseline does not grow
+        if: github.event_name == 'pull_request'
+        run: |
+          base=$(git rev-parse HEAD^1)   # fails when the base is not in the clone
+          if [ ! -e queryguard-baseline.json ]; then
+            echo "no baseline in this change: nothing can have grown"
+          elif git cat-file -e "$base:queryguard-baseline.json" 2>/dev/null; then
+            git show "$base:queryguard-baseline.json" > "$RUNNER_TEMP/base-baseline.json"
+            python -m pytest_queryguard.baseline_diff "$RUNNER_TEMP/base-baseline.json" queryguard-baseline.json
+          fi
+```
+
+In GitLab CI, in merge request pipelines, the base is the merge base of the
+merge request (`CI_MERGE_REQUEST_DIFF_BASE_SHA`), or the target branch in a
+merged results pipeline, whose checkout already contains it:
+
+```yaml
+baseline-does-not-grow:
+  stage: test
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  variables:
+    GIT_DEPTH: 0   # the merge base must be in the clone
+  script:
+    - pip install "pytest-queryguard>=1.3"   # or your project's pinned version
+    - BASE="${CI_MERGE_REQUEST_TARGET_BRANCH_SHA:-$CI_MERGE_REQUEST_DIFF_BASE_SHA}"
+    - git cat-file -e "$BASE^{commit}"   # fails when the base is not in the clone
+    - |
+      if [ ! -e queryguard-baseline.json ]; then
+        echo "no baseline in this change: nothing can have grown"
+      elif git cat-file -e "$BASE:queryguard-baseline.json" 2>/dev/null; then
+        git show "$BASE:queryguard-baseline.json" > base-baseline.json
+        python -m pytest_queryguard.baseline_diff base-baseline.json queryguard-baseline.json
+      fi
+```
+
+Both skip the check when the base has no baseline yet, which is the change
+that adds the first one, and when the change deleted the baseline. The image
+of the GitLab job needs Python and git. Change `queryguard-baseline.json` to
+your file's path in the repository. In a GitLab merge train the checkout can also
+holds the merge requests ahead in the train, so an entry one of them added
+counts as added by this one too. The snippets were written from the GitHub and
+GitLab documentation; the GitHub step was run in a local repository, the
+pipelines were not.
+
+An entry's identity includes the file and the function (see
+[What an entry is](#what-an-entry-is)), so renaming or moving a function that
+has a baselined finding shows as one entry removed and one added, and fails
+the check. That failure is expected: the output lists the new identity, and
+the review can confirm it is the old finding under a new name.
 
 ## Errors
 
