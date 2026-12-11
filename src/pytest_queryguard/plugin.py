@@ -67,6 +67,7 @@ from .detectors import (
     detect,
 )
 from .errors import (
+    UnsupportedVersion,
     internal_error,
     internal_failure,
     record_error,
@@ -92,6 +93,7 @@ from .ignores import IgnoreRule, apply_rules, check_kind, parse_rules
 from .indexes import scan_key, select_findings, table_label
 from .messages import (
     _display_path,
+    disabled_warning,
     format_budget,
     format_failure,
     format_findings,
@@ -109,6 +111,7 @@ from .messages import (
     make_index_finding,
     swap_root,
 )
+from .scaling import swap_empty_mode
 from .warnings import (
     REMOVED_IN,
     QueryGuardDeprecationWarning,
@@ -148,6 +151,7 @@ _outer_catalog_error = pytest.StashKey[str | None]()
 _outer_no_plpgsql = pytest.StashKey[indexes.EngineSet]()
 _outer_root = pytest.StashKey[Path | None]()
 _outer_stack_depth = pytest.StashKey[int]()
+_outer_empty_growth = pytest.StashKey[str]()
 _outer_test_code = pytest.StashKey[TestCode]()
 _outer_track_calls = pytest.StashKey[bool]()
 _test_code = pytest.StashKey[TestCode]()
@@ -579,6 +583,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default="warn",
     )
     parser.addini(
+        "queryguard_empty_growth",
+        "What assert_queries_do_not_grow() does when no SQL statement ran at any "
+        "size and the call has no allow_empty: warn (default), fail or off",
+        default="warn",
+    )
+    parser.addini(
         "queryguard_sync_in_async",
         "EXPERIMENTAL: SQLAlchemy statements of a sync Session or Engine run inside a running "
         "asyncio event loop (sync database calls in async code, which block the "
@@ -742,9 +752,18 @@ def _optional_choice(
 ) -> str | None:
     """Like ``_choice()``, for an option without a default: None when it is unset."""
     with contextlib.suppress(*_INI_ERRORS):  # _choice() reports these
-        if config.getini(name) is None:
+        if _unset(config.getini(name)):
             return None
     return _choice(config, name, choices)
+
+
+def _unset(raw: Any) -> bool:
+    """Whether an ini option registered with ``default=None`` was left out.
+
+    pytest 8 returns None for it, pytest 7 an empty string; an empty value
+    written in the ini file reads as unset too.
+    """
+    return raw is None or (isinstance(raw, str) and not raw.strip())
 
 
 def _scope(config: pytest.Config) -> str:
@@ -767,7 +786,7 @@ def _warn_deprecated_options(config: pytest.Config) -> None:
         old = config.getini("queryguard_repeat_scope")
     except _INI_ERRORS:
         return  # _read_settings() reports the bad value
-    if old is not None:
+    if not _unset(old):
         config.issue_config_time_warning(
             QueryGuardDeprecationWarning(
                 "queryguard_repeat_scope is deprecated and will be removed in "
@@ -1292,6 +1311,9 @@ def _configure(config: pytest.Config) -> None:
     # the calls into the application, for the test-code split (detectors._driven)
     config.stash[_outer_track_calls] = set_track_calls(settings.test_code != "fail")
     config.stash[_outer_stack_depth] = swap_stack_depth(_stack_depth(config))
+    config.stash[_outer_empty_growth] = swap_empty_mode(
+        _choice(config, "queryguard_empty_growth", _EAGER_MODES)
+    )
     config.stash[_settings] = settings
     _active.append(settings)
     # every run: the stale lists also need to know (an xdist run goes on)
@@ -1367,6 +1389,7 @@ def pytest_unconfigure(config: pytest.Config) -> None:
         lambda: swap_root(stash.get(_outer_root, None)),
         lambda: _restore_test_code(config),
         lambda: _restore_stack_depth(config),
+        lambda: _restore_empty_growth(config),
         catalog.reset,
     )
     for step in steps:
@@ -1394,6 +1417,12 @@ def _restore_stack_depth(config: pytest.Config) -> None:
     if _outer_stack_depth in config.stash:
         swap_stack_depth(config.stash[_outer_stack_depth])
         del config.stash[_outer_stack_depth]
+
+
+def _restore_empty_growth(config: pytest.Config) -> None:
+    if _outer_empty_growth in config.stash:
+        swap_empty_mode(config.stash[_outer_empty_growth])
+        del config.stash[_outer_empty_growth]
 
 
 def _disable_cartesian(config: pytest.Config) -> None:
@@ -1437,13 +1466,8 @@ def _report_internal_error(config: pytest.Config) -> None:
     if error is None or config.stash.get(_internal_reported, False):
         return
     config.stash[_internal_reported] = True
-    failure = internal_failure()
-    where = f" ({failure.source})" if failure is not None else ""
     warn_internal(
-        QueryGuardInternalWarning(
-            f"pytest-queryguard disabled itself after an internal error: {error!r}"
-            f"{where}"
-        )
+        QueryGuardInternalWarning(disabled_warning(error, internal_failure()))
     )
 
 
@@ -2240,7 +2264,12 @@ def _write_report(
             "queryguard report: measurement is off (queryguard_mode = off)"
         )
         return
-    if internal_error() is not None:
+    error = internal_error()
+    if isinstance(error, UnsupportedVersion):
+        terminalreporter.write_line(
+            f"queryguard report: incomplete, measurement stopped: {error}"
+        )
+    elif error is not None:
         terminalreporter.write_line(
             "queryguard report: incomplete, measurement stopped after an internal error"
         )

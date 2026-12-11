@@ -48,11 +48,13 @@ EXPECTED_ALL = [
 EXPECTED_FUNCTIONS = {
     "assert_queries_do_not_grow": (
         "(fn: 'Callable[[Any], object]', sizes: 'Iterable[int]' = (1, 10), *, "
-        "setup: 'Callable[[int], object] | None' = None) -> 'dict[int, QueryLog]'"
+        "setup: 'Callable[[int], object] | None' = None, "
+        "allow_empty: 'bool | None' = None) -> 'dict[int, QueryLog]'"
     ),
     "assert_queries_do_not_grow_async": (
         "(fn: 'Callable[[Any], object]', sizes: 'Iterable[int]' = (1, 10), *, "
-        "setup: 'Callable[[int], object] | None' = None) -> 'dict[int, QueryLog]'"
+        "setup: 'Callable[[int], object] | None' = None, "
+        "allow_empty: 'bool | None' = None) -> 'dict[int, QueryLog]'"
     ),
     "ignore": (
         "(*kinds: 'str', label: 'str | list[str] | tuple[str, ...] | None' = None, "
@@ -135,6 +137,7 @@ EXPECTED_INI = {
     "queryguard_unused_columns": "off",
     "queryguard_queryset_len": "off",
     "queryguard_cartesian_load": "warn",
+    "queryguard_empty_growth": "warn",
     "queryguard_sync_in_async": "off",
     "queryguard_test_code": "off",
     "queryguard_strict": "False",
@@ -348,7 +351,7 @@ def test_type_hints_of_exported_names_still_resolve() -> None:
 
 
 # The in-app mode follows the deprecation policy (docs/stability.md); only
-# page_report is experimental.
+# page_report and sync_in_async are experimental.
 EXPECTED_APP_ALL = [
     "CallSite",
     "Finding",
@@ -408,6 +411,7 @@ EXPECTED_APP_FIELDS = {
         "sample_rate",
         "min_db_time",
         "page_report",
+        "sync_in_async",
         "repeat_scope",
     ],
     "RequestReport": [
@@ -1103,6 +1107,7 @@ EXPECTED_APP_SETTINGS_DEFAULTS = {
     "sample_rate": 1.0,
     "min_db_time": 0.0,
     "page_report": "off",
+    "sync_in_async": "off",
     "repeat_scope": None,
 }
 
