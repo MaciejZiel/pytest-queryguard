@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 import pytest
-from sqlalchemy import ForeignKey, String, create_engine, select
+from sqlalchemy import ForeignKey, String, create_engine, select, text
 from sqlalchemy.orm import (
     DeclarativeBase,
     Mapped,
@@ -209,6 +209,53 @@ def test_expired_loads_are_one_finding_labelled_by_cause(session: Session) -> No
     (finding,) = _findings(log)
     assert finding.kind == "column-load"  # type: ignore[attr-defined]
     assert finding.label == "Book (expired)"  # type: ignore[attr-defined]
+
+
+def test_columns_a_query_left_out_are_deferred_or_expired(session: Session) -> None:
+    # rows without the column: SQLAlchemy marks it expired, as expire() would
+    def work(s: Session) -> None:
+        rows = select(Book).from_statement(text("SELECT id, author_id FROM book"))
+        for book in s.scalars(rows):
+            _ = book.title
+
+    with record_queries() as log:
+        work(session)
+    (finding,) = _findings(log)
+    assert finding.label == "Book (deferred or expired)"  # type: ignore[attr-defined]
+    report = _report(session, work)
+    assert "Book loaded columns on their own 6 times for 6 instances" in report
+    assert "select the columns in the statement or subquery" in report
+    assert "expire_on_commit" not in report
+
+
+def test_expire_of_named_columns_is_deferred_or_expired(session: Session) -> None:
+    def work(s: Session) -> None:
+        books = s.scalars(select(Book)).all()
+        for book in books:
+            s.expire(book, ["title"])
+        for book in books:
+            _ = book.title
+
+    report = _report(session, work)
+    assert "label: Book (deferred or expired)" in report
+    assert "or do not expire() them before" in report
+
+
+def test_whole_and_partial_expiry_count_together(session: Session) -> None:
+    def work(s: Session) -> None:
+        # three of each: neither reaches the threshold (5) alone
+        books = s.scalars(select(Book)).all()
+        for book in books[:3]:
+            s.expire(book)
+        for book in books[3:]:
+            s.expire(book, ["title"])
+        for book in books:
+            _ = book.title
+
+    with record_queries() as log:
+        work(session)
+    (finding,) = _findings(log)
+    assert finding.label == "Book (deferred or expired)"  # type: ignore[attr-defined]
 
 
 def test_expire_on_commit_false_needs_no_reload() -> None:
@@ -443,7 +490,7 @@ def test_subclass_columns_expired_after_a_query_of_the_subclass_are_expired(
             _ = engineer.language
 
     report = _report(staff, work)
-    assert "label: Engineer (expired)" in report
+    assert "label: Engineer (deferred or expired)" in report
     assert "polymorphic" not in report
 
 
