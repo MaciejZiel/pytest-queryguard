@@ -225,14 +225,29 @@ def swap_stack_depth(depth: int) -> int:
     return old
 
 
-_hook_prefix: str | None = None
+_hook_prefix: tuple[str, ...] | None = None
+# unittest's files that call a test method, setUp() and tearDown(): the walk
+# stops there as at pluggy's, also when no pluggy frame is above them
+# (``manage.py test``, ``python -m unittest``), so the script that started the
+# run (manage.py's main()) is never taken for the application.
+_TEST_CALLERS = ("case.py", "async_case.py")
 
 
-def _hook_caller() -> str:
-    """The directory of pluggy, which calls the test function and the fixtures."""
+def _hook_caller() -> tuple[str, ...]:
+    """The directory of pluggy, which calls the test function and the fixtures,
+    and the files of unittest that call a test case's methods."""
     global _hook_prefix
     if _hook_prefix is None:
-        _hook_prefix = os.path.normcase(_package_dir(_HOOK_PACKAGE) or "")
+        prefixes = [_package_dir(_HOOK_PACKAGE) or ""]
+        # from the standard library's folder: unittest need not be imported
+        # yet, and importing it here would import asyncio
+        unittest_dir = Path(sysconfig.get_paths()["stdlib"]) / "unittest"
+        for name in _TEST_CALLERS:
+            file = unittest_dir / name
+            prefixes += [str(file), str(file.resolve())]
+        _hook_prefix = tuple(
+            dict.fromkeys(os.path.normcase(prefix) for prefix in prefixes if prefix)
+        )
     return _hook_prefix
 
 

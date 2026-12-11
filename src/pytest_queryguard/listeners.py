@@ -66,6 +66,7 @@ from .events import (
     CAUSE_EXPIRED,
     CAUSE_POLYMORPHIC,
     CAUSE_REFRESH,
+    CAUSE_UNLOADED,
     CallSite,
     ColumnLoadEvent,
     LoopSite,
@@ -617,7 +618,7 @@ def column_load_of(
     elif instance.expired:
         cause, names = CAUSE_EXPIRED, ()
     elif only and set(only) <= instance.expired_attributes:
-        cause, names = CAUSE_EXPIRED, ()
+        cause, names = CAUSE_UNLOADED, ()
         base = _unselected_subclass_base(instance, only)
         if base is not None:
             cause = CAUSE_POLYMORPHIC

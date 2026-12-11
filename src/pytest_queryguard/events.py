@@ -180,7 +180,11 @@ def read_key(load: RelationshipLoadEvent) -> object:
 
 # What made the instance load columns again.
 CAUSE_DEFERRED = "deferred"  # a deferred column, or one a query option left out
-CAUSE_EXPIRED = "expired"  # expired by commit(), expire() or expire_all()
+CAUSE_EXPIRED = "expired"  # the whole instance: commit(), expire(obj) or expire_all()
+# Some columns only: a session.expire(obj, [names]), or a query whose rows did
+# not have them (from_statement(), an aliased subquery). SQLAlchemy marks both
+# the same way, so the plugin does not tell them apart.
+CAUSE_UNLOADED = "deferred or expired"
 CAUSE_REFRESH = "refresh"  # session.refresh() without attribute names
 # columns of a subclass that a query of its base class did not select
 # (joined- or single-table inheritance without with_polymorphic)
