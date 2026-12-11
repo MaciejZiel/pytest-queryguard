@@ -15,6 +15,7 @@ from typing import Any
 
 from .api import QueryBudgetExceeded, QueryLog, record_queries
 from .detectors import normalize
+from .errors import stopped_recording
 from .events import StatementEvent
 from .messages import display_root, format_growth
 from .sqltext import is_write
@@ -70,8 +71,7 @@ def _verdict(logs: dict[int, QueryLog]) -> None:
         if error is not None:
             raise RuntimeError(
                 "the query log may be incomplete, so the counts cannot be "
-                "compared: pytest-queryguard stopped recording after an "
-                f"internal error: {error!r}"
+                f"compared: {stopped_recording(error)}"
             )
     # Each statement on its own, not only the total: a statement that runs
     # once per row must fail even when another one runs less often at a
