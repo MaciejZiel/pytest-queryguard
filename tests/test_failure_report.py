@@ -7,9 +7,10 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from pytest_queryguard import backends, errors, listeners, plugin
+from pytest_queryguard import backends, errors, listeners, plugin, record_queries
 from pytest_queryguard.collector import QueryCollector, pop, push
 from pytest_queryguard.messages import disabled_warning, format_failure
+from pytest_queryguard.warnings import QueryGuardInternalWarning
 
 # pytester runs sessions in-process, so the outer plugin sees their queries too.
 pytestmark = pytest.mark.allow_nplusone
@@ -268,4 +269,36 @@ def test_the_warning_for_an_old_version_is_not_an_internal_error() -> None:
     assert disabled_warning(bug, errors.Failure("a step", bug, None)) == (
         "pytest-queryguard disabled itself after an internal error: "
         "RuntimeError('boom') (a step)"
+    )
+
+
+def test_a_query_log_of_an_old_sqlalchemy_asks_for_an_upgrade() -> None:
+    upgrade = (
+        "pytest-queryguard needs SQLAlchemy 2.0.13 or newer; this environment "
+        "has SQLAlchemy 1.4.54"
+    )
+    try:
+        with (
+            pytest.warns(QueryGuardInternalWarning, match=upgrade),
+            record_queries() as log,
+        ):
+            errors.fail(
+                errors.UnsupportedVersion("SQLAlchemy", "1.4.54", "2.0.13"),
+                "SQLAlchemy listeners (install)",
+            )
+        with pytest.raises(RuntimeError) as raised:
+            log.assert_no_nplusone()
+    finally:
+        # cleared before the plugin's own teardown sees it and warns
+        errors.reset()
+    assert str(raised.value) == (
+        f"the query log may be incomplete, so it cannot be checked: {upgrade}"
+    )
+    assert "internal error" not in str(raised.value)
+
+
+def test_stopped_recording_names_an_internal_error() -> None:
+    assert errors.stopped_recording(RuntimeError("boom")) == (
+        "pytest-queryguard stopped recording after an internal error: "
+        "RuntimeError('boom')"
     )

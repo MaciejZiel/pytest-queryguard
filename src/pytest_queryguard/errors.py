@@ -41,6 +41,16 @@ class UnsupportedVersion(Exception):  # not an error of the plugin's own
         self.needed = needed
 
 
+def stopped_recording(error: BaseException) -> str:
+    """Why the plugin stopped recording, for the API's warnings and errors."""
+    if isinstance(error, UnsupportedVersion):
+        return (
+            f"pytest-queryguard needs {error.library} {error.needed} or newer; "
+            f"this environment has {error.library} {error.found}"
+        )
+    return f"pytest-queryguard stopped recording after an internal error: {error!r}"
+
+
 @dataclass(frozen=True, slots=True)
 class Failure:
     """What went wrong inside the plugin, for the warning and the summary."""

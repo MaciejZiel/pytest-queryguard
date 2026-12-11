@@ -66,6 +66,7 @@ from .detectors import (
     detect,
 )
 from .errors import (
+    UnsupportedVersion,
     internal_error,
     internal_failure,
     record_error,
@@ -2213,7 +2214,12 @@ def _write_report(
             "queryguard report: measurement is off (queryguard_mode = off)"
         )
         return
-    if internal_error() is not None:
+    error = internal_error()
+    if isinstance(error, UnsupportedVersion):
+        terminalreporter.write_line(
+            f"queryguard report: incomplete, measurement stopped: {error}"
+        )
+    elif error is not None:
         terminalreporter.write_line(
             "queryguard report: incomplete, measurement stopped after an internal error"
         )
