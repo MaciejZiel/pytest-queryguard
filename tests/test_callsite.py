@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+import sys
 
 import pytest
 
@@ -278,4 +279,43 @@ def test_an_installed_app_under_the_venv_stdlib_prefix_is_a_library(
     assert not callsite._known_library(app)
     assert callsite._known_library(
         "/venv/lib/python3.13/site-packages/sqlalchemy/orm/session.py"
+    )
+
+
+SCRIPT = """
+import sys
+import unittest
+
+from pytest_queryguard import callsite
+
+
+class Walk(unittest.TestCase):
+    def test_walk(self):
+        names = [f.f_code.co_name for f in callsite._app_frames(sys._getframe())]
+        print("FRAMES", names)
+
+
+class AsyncWalk(unittest.IsolatedAsyncioTestCase):
+    async def test_walk(self):
+        names = [f.f_code.co_name for f in callsite._app_frames(sys._getframe())]
+        print("FRAMES", names)
+
+
+def main():
+    unittest.main(module=__name__, exit=False, verbosity=0)
+
+
+if __name__ == "__main__":
+    main()
+"""
+
+
+def test_the_walk_stops_at_unittest_without_pytest(pytester: pytest.Pytester) -> None:
+    # manage.py test and python -m unittest run tests with no pluggy frame
+    # above them: the script that started the run is not the application
+    pytester.makepyfile(walk=SCRIPT)
+    result = pytester.run(sys.executable, "walk.py")
+    frames = [line for line in result.outlines + result.errlines if "FRAMES" in line]
+    assert frames == ["FRAMES ['test_walk']", "FRAMES ['test_walk']"], (
+        result.outlines + result.errlines
     )

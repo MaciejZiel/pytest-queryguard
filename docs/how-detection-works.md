@@ -278,12 +278,16 @@ before.
 ### column-load
 
 At least `queryguard_column_load_threshold` (default 5) instances of one class
-each go back to the database for columns they already have a row for. There
-are three causes, and the report tells them apart: a deferred column
-(`deferred()`, `defer()`, `load_only()`), where the hint is
-`undefer(Model.column)`; attributes expired by `commit()`, `expire()` or
-`expire_all()`, where the hint is `expire_on_commit=False` (a `refresh()` in a
-loop gets its own hint); and the columns of a subclass that a query of its base
+each go back to the database for columns they already have a row for. The
+report tells these causes apart: a deferred column (`deferred()`, `defer()`,
+`load_only()`), where the hint is `undefer(Model.column)`; whole instances
+expired by `commit()`, `expire(obj)` or `expire_all()`, where the hint is
+`expire_on_commit=False` (a `refresh()` in a loop gets its own hint); some
+columns marked expired while the rest of the instance is loaded, where the
+label says `deferred or expired` because SQLAlchemy marks the two cases the
+same way: a `session.expire(obj, ["name"])`, or a query whose rows did not
+have the columns (`from_statement()` with fewer columns, an entity aliased to
+a subquery of some of them), and the hint names both fixes; and the columns of a subclass that a query of its base
 class left out (joined- or single-table inheritance: `select(Employee)` does
 not select `Engineer.language`), where the hint is `selectin_polymorphic` or
 `polymorphic_load="selectin"` for a table of their own, and `with_polymorphic`
@@ -294,7 +298,7 @@ the columns. The hint names that class. A `session.expire(obj, [...])` of
 subclass columns of an object loaded through a base-class query gets the
 subclass hint too. The label is the class and its deferred columns
 (`Book.summary`) or the class and the cause (`Book (expired)`,
-`Book (refresh)`, `Engineer (polymorphic)`). `session.refresh(obj, ["name"])` is a refresh too, although
+`Book (deferred or expired)`, `Book (refresh)`, `Engineer (polymorphic)`). `session.refresh(obj, ["name"])` is a refresh too, although
 it expires the names before loading them.
 
 #### Refresh after a write
