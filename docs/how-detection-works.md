@@ -48,7 +48,7 @@ In short, the kinds and what they do by default:
 | [`column-load`](#column-load) | 5 or more objects of one class reloading columns (deferred, expired, subclass) | fails |
 | [`cartesian-load`](#cartesian-load) | one SELECT that joins two collections side by side | warns (`queryguard_cartesian_load`) |
 | [`write-loop`](#write-loop) | one INSERT, UPDATE or DELETE per row | off (`queryguard_write_loop_threshold`) |
-| [`sync-in-async`](#sync-in-async) | a sync Session's statement run inside a running event loop | off (`queryguard_sync_in_async`), experimental |
+| [`sync-in-async`](#sync-in-async) | a sync Session's statement run inside a running event loop | off (`queryguard_sync_in_async`; in the application `sync_in_async`), experimental |
 | [`missing-index`](#missing-index) | a SELECT no index can serve | off (`--queryguard-index-check`) |
 | [`unused-eager-load`](#unused-eager-load-experimental) | an eager-loaded relationship the test never reads | off, experimental |
 | [`unused-columns`](#unused-columns-experimental) | wide rows of which the test reads few columns | off, experimental |
@@ -426,16 +426,35 @@ A file is test code when it is:
   it lives (`myapp/testing/factories.py`).
 
 A statement, lazy load or column load is the test code's when every frame of
-your code on its stack is test code, and no installed package other than a
-test tool (factory_boy, polyfactory, model_bakery, mixer,
-django-dynamic-fixture, Faker, pytest plugins) or a `Session`
-subclass (SQLModel's `Session.exec()`) lies between the test and the
-statement: an application installed into `site-packages`
-(`pip install .`, tox) has no frame of "your code", so a statement it runs
-for the test stays the application's. One frame of the application is enough
-to make it the application's: a loop in the application that a test helper
-calls, a request handler that a test client in `conftest.py` calls, a model
-event that a factory's flush fires. Those are reported as before.
+your code on its stack is test code, and no installed package that may be
+the application lies between the test and the statement. An installed
+package may be the application when it is:
+
+- your project installed into `site-packages` (`pip install .`, tox): a
+  package or module of the same name is in pytest's rootdir or in its `src`
+  folder (in the project's root and its `src` when the rootdir is its tests
+  folder), or its distribution was installed from a path inside the project
+  (the `direct_url.json` that pip and uv write: tox's wheel, a package of a
+  monorepo under `packages/`);
+- a framework that runs your project's declarations with no line of your
+  code on the stack: the request handling of Django, Django REST framework,
+  Starlette, FastAPI, Flask, Litestar and other web frameworks, Django
+  Ninja, the admin of Django, SQLAdmin, Starlette-Admin, Flask-Admin and
+  Flask-AppBuilder, and GraphQL (graphql-core, Graphene, Strawberry,
+  Ariadne).
+
+A statement such a package runs for the test stays the application's. Any
+other installed package is a library that the code uses, as the ORM is: a
+settings store the test reads (pretalx's settings through hierarkey), the
+signal receivers of an audit log that the test's `add()` fires
+(paperless-ngx's django-auditlog), a test tool (factory_boy, polyfactory,
+model_bakery, mixer, django-dynamic-fixture, Faker, pytest plugins), a
+`Session` subclass (SQLModel's `Session.exec()`). One frame of the
+application is enough to make it the application's: a loop in the
+application that a test helper calls, a request handler that a test client
+in `conftest.py` calls, a model event that a factory's flush fires, a
+settings form of the project that the test saves. Those are reported as
+before.
 
 The count rules then run twice: once on the application's statements and
 loads, whose findings fail the test as usual, and once on those of the test
@@ -445,7 +464,7 @@ id order:
 
 ```
 ============================ queryguard: test code =============================
-422 N+1 findings in test code left out (299 tests): the statements ran only in test modules, conftest.py, factories or helpers under tests/, or once in each call that a loop of the test made into the application.
+422 N+1 findings in test code left out (299 tests): the statements ran only in test modules, conftest.py, factories, helpers under tests/ and the libraries they called, or once per line in each call that a loop of the test made into the application.
 To see them: pytest -o queryguard_test_code=warn, or set queryguard_test_code = warn (or fail) in the pytest configuration.
 Why: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#test-code
   tests/test_accounts.py::test_create_account
@@ -480,11 +499,16 @@ the application run its statements once per pass: in production each call
 is a request or a job of its own. Each statement and load records the call
 of the application that test code made (the frame the test's line called,
 past the frames of test tools such as factory_boy's `create_batch()`).
-When every call ran a statement once (a lazy load: read the relationship of
-one object), and more than one call took part, the repetition is the test
-code's: it follows `queryguard_test_code` as above, and is counted in the
-same section with `off`. A call that ran the statement twice or more is a
-loop (or a repetition) of the application, and the finding stays the
+When more than one call took part and no call ran a statement twice at one
+line of the application (a lazy load: read the relationship of one object at
+that line), the repetition is the test code's: it follows
+`queryguard_test_code` as above, and is counted in the same section with
+`off`. A call may run it on a few lines of its own: a release that reads the
+talks of the new schedule and those of the previous one runs the query twice
+per call, as it does for each release in production. A call that ran the
+statement twice at one line is a loop (or a repetition) of the application,
+and so is one whose runs part at a line that calls a method per item (see
+[Calls on separate lines](#calls-on-separate-lines)): the finding stays the
 application's, whatever the test around it does.
 
 ```python
@@ -492,10 +516,19 @@ def test_order_pages(session):
     for order_id in ids:                # the test's loop
         order_page(session, order_id)   # one order and its customer: test code's
 
+def test_releases(session):
+    for version in versions:
+        release(session, version)       # two schedules' talks, on two lines: test code's
+
 def test_order_lists(session):
     for customer_id in ids:
         order_list(session, customer_id)  # a lazy load per order inside: reported
 ```
+
+The call is the frame that the test's line called, also when that is an
+installed package that may be the application (your project installed
+non-editable): a loop of the test that calls it once per pass is the test
+code's too.
 
 `fail` counts them with the application's, as 1.0 did. Strict mode decides
 at the lazy load, before the later calls are known, and still raises at the
@@ -673,7 +706,8 @@ Not reported:
 
 `warn` only warns; `fail` fails the test in `fail` mode. Django is not
 checked: its ORM raises `SynchronousOnlyOperation` in async code by itself.
-The in-application mode does not run this check yet.
+In the [in-application mode](in-app.md#a-sync-session-in-async-code),
+`sync_in_async="on"` runs the check on every request (since 1.3.0).
 
 ### missing-index
 

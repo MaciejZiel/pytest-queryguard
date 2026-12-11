@@ -23,8 +23,8 @@ class CallSite:
 
     ``callers`` are the application lines that called it, innermost first, up
     to the test (``queryguard_stack_depth`` of them), as seen the first time
-    the line ran in the measurement. They are not part of the location's
-    identity.
+    the line ran along the same callers in the measurement. They are not
+    part of the location's identity.
     """
 
     filename: str
@@ -37,9 +37,8 @@ class CallSite:
 class LoopSite:
     """Where a statement that blocked a running event loop ran (sync_in_async.py).
 
-    ``site`` is the first application frame, with the callers of this run
-    (a ``CallSite`` shared by the runs of one line has the callers of its
-    first run, which may be another path: a worker thread's). ``function``
+    ``site`` is the first application frame, with the callers of this run.
+    ``function``
     is what a fix changes: the application's ``async def`` (or async
     generator) nearest to the statement on the stack, at its running line.
     With none on the stack and no ``site`` either (no line of the
@@ -158,6 +157,11 @@ class RelationshipLoadEvent:
     # one lookup helper called from two lines is not either. None: grouped by
     # the lines alone (SQLAlchemy).
     read_path: tuple[tuple[str, int], ...] | None = field(default=None, compare=False)
+    # The whole call path of the load (callsite.Origin.path): which lines of
+    # one call of the application read it, see detectors._driven.
+    path: tuple[tuple[str, int, int, bool], ...] | None = field(
+        default=None, compare=False
+    )
 
 
 def query_line(load: RelationshipLoadEvent) -> object:
@@ -212,6 +216,10 @@ class ColumnLoadEvent:
     test_code: bool = False  # as StatementEvent.test_code
     orm: str = "sqlalchemy"  # see StatementEvent.orm
     call: int | None = field(default=None, compare=False)  # as StatementEvent.call
+    # as RelationshipLoadEvent.path
+    path: tuple[tuple[str, int, int, bool], ...] | None = field(
+        default=None, compare=False
+    )
 
 
 @dataclass(frozen=True, slots=True)
