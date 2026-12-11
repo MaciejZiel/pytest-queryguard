@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The `sync-in-async` check runs in the in-application mode: `sync_in_async="on"` (a new `Settings` field, `"off"` by default, experimental) reports a sync SQLAlchemy `Session` or `Engine` used inside a running event loop on every request of `QueryGuardASGI` and in `track()` units, one finding per application function, labelled and located as in tests (the nearest `async def` of the application), in the log, warnings, report callables, the panel and the page. The marked statements stay in each request's own collector, so concurrent requests keep their own findings ([In-application mode](docs/in-app.md#a-sync-session-in-async-code)).
+
+### Fixed
+
+- With SQLAlchemy older than 2.0.13 (possible with `pip install --no-deps`, a conda environment or a vendored copy), the plugin stopped measuring at the first query with an internal error and asked for a bug report. It now checks the version before installing its listeners and says which version it needs and which it found, also in the warnings and errors of `record_queries()`, `assert_no_nplusone()`, `assert_queries_do_not_grow()`, the `queryguard` fixture and `--queryguard-report`.
+- The `called from` lines of a finding were those of the first time its line ran in the test, which could be another path: a `to_entity()` helper first run by `create()` in the test's setup, then once per row by `search()`, showed an N+1 in `search()` as called from `create()`. The callers of a line are now kept per path, so the finding shows the path of the N+1 itself, also when both paths go through a shared helper.
+- Each call of django-ninja's `TestClient` and `TestAsyncClient` now counts as a request of its own, as one of Django's test client does. They call the operation without Django's handler, so a test sending several paginated requests was reported as an N+1 of the application (the `COUNT(*)` of each page); seen on django-ninja's own test suite.
+- A migration that adds a column to a table no longer breaks the baseline. The label of a `repeated-statement` entry kept the column list of the SELECT, which the ORM writes with every column of the table, so after the migration the known N+1 failed as new and its entry was listed as stale. The baseline now keeps and compares the label without the list of each SELECT whose list names a table's column, a subquery's too: `SELECT customer.id, customer.name FROM customer WHERE customer.id = ?` is `SELECT ... FROM customer WHERE customer.id = ?`; a subquery in the list stays. A list such as `count(*)` or `1` is kept, and `INSERT`, `UPDATE` and `DELETE` are unchanged. Two statements in one function that differ only in their columns now share one entry. A file with the column lists still matches; the next `--queryguard-update-baseline` rewrites those entries once in the short form (counted as kept, not as removed and added), and pytest-queryguard 1.2 and older do not match the short form. The report, `--queryguard-json`, SARIF (and its fingerprints) and `queryguard_ignore` keep the full label. See [Baseline](docs/baseline.md#what-an-entry-is).
+
 ## [1.2.1] - 2026-12-11
 
 Fixes for `manage.py test`: a test that fails, raises or skips on its own is

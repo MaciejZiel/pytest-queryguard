@@ -66,6 +66,7 @@ from .detectors import (
     detect,
 )
 from .errors import (
+    UnsupportedVersion,
     internal_error,
     internal_failure,
     record_error,
@@ -91,6 +92,7 @@ from .ignores import IgnoreRule, apply_rules, check_kind, parse_rules
 from .indexes import scan_key, select_findings, table_label
 from .messages import (
     _display_path,
+    disabled_warning,
     format_budget,
     format_failure,
     format_findings,
@@ -1423,13 +1425,8 @@ def _report_internal_error(config: pytest.Config) -> None:
     if error is None or config.stash.get(_internal_reported, False):
         return
     config.stash[_internal_reported] = True
-    failure = internal_failure()
-    where = f" ({failure.source})" if failure is not None else ""
     warn_internal(
-        QueryGuardInternalWarning(
-            f"pytest-queryguard disabled itself after an internal error: {error!r}"
-            f"{where}"
-        )
+        QueryGuardInternalWarning(disabled_warning(error, internal_failure()))
     )
 
 
@@ -2226,7 +2223,12 @@ def _write_report(
             "queryguard report: measurement is off (queryguard_mode = off)"
         )
         return
-    if internal_error() is not None:
+    error = internal_error()
+    if isinstance(error, UnsupportedVersion):
+        terminalreporter.write_line(
+            f"queryguard report: incomplete, measurement stopped: {error}"
+        )
+    elif error is not None:
         terminalreporter.write_line(
             "queryguard report: incomplete, measurement stopped after an internal error"
         )
