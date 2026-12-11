@@ -88,6 +88,14 @@ and 2 of the 157 without one. Where the others are ahead (Django support, runs o
 statements by default, exact SQL snapshots) is on the
 [same page](https://maciejziel.github.io/pytest-queryguard/comparison.html#where-the-others-are-ahead).
 
+## Real-world finds
+
+Run on other projects' test suites, it found N+1 queries that upstream pull
+requests now fix: 161 queries down to 11 in ArchiveBox (merged), 122 to 8 in
+django-oscar, 118 to 7 in django-wiki, 89 to 12 in Apache Airflow. The
+[full list](https://maciejziel.github.io/pytest-queryguard/real-world-finds.html)
+has before and after counts, links and the status of each pull request.
+
 ## Quick start
 
 In a project that has pytest tests for its SQLAlchemy code:
