@@ -47,7 +47,7 @@ and [choosing](#choosing) have the details.
 
 | Tool | Version (release date) | First release on PyPI | Targets | License |
 |---|---|---|---|---|
-| pytest-queryguard | 1.2.0 (2026-12-11) | 2026-10-10 | SQLAlchemy 2; Django (since 1.1.0) | MIT |
+| pytest-queryguard | 1.2.1 (2026-12-11) | 2026-10-10 | SQLAlchemy 2; Django (since 1.1.0) | MIT |
 | [queryspy](https://github.com/sqla-native/queryspy) | 0.6.0 (2026-10-22) | 2026-08-04 | SQLAlchemy 2.0+, Python 3.11+ | MIT |
 | [pytest-querycount](https://github.com/ldavidsm/pytest-querycount) | 0.4.0 (2026-09-27) | 2026-09-27 | SQLAlchemy 2.x | MIT |
 | [nplusone](https://github.com/jmcarp/nplusone) | 1.0.0 (2018-05-21) | 2015-06-30 | Django, SQLAlchemy, Peewee | MIT |
@@ -294,6 +294,16 @@ or worked around them since.
   and `ignore()` blocks that matched nothing as "stale ignores", and an
   unknown kind in a pattern is a usage error (see
   [Ignoring findings](ignoring.md)).
+- **The detector changes what the application sees.** With django-zeal, a
+  deep copy of a prefetched queryset fetches into the original, so
+  `setUpTestData` data iterates as `None`
+  ([django-zeal#89](https://github.com/taobojlen/django-zeal/issues/89)), and
+  iterating a prefetched relation resolves its deferred filter, so a copy
+  saved as a new row reads the original row's related objects
+  ([django-zeal#90](https://github.com/taobojlen/django-zeal/issues/90)).
+  pytest-queryguard patches classes, not querysets, and marks a related
+  manager's query without resolving its filter; both cases are regression
+  tests in `tests/django_project/test_relationships.py`.
 - **Schema queries reported as N+1.** Prosopite reported PostgreSQL catalog
   lookups made by `upsert_all`
   ([prosopite#26](https://github.com/charkost/prosopite/issues/26)).
