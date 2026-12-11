@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Of a unittest test case (a `unittest.TestCase`, Django's `TestCase`) only
+  the test method is measured: `setUp()`, `tearDown()`, `asyncSetUp()`,
+  `asyncTearDown()` and the cleanups (`addCleanup()`, also those the test
+  method adds) are left out, as the fixtures of a pytest test always were,
+  under pytest and under `manage.py test` (`QueryGuardRunner`,
+  `QueryGuardTestCase`). unittest runs them inside the test call, so their
+  statements counted towards the test, and an N+1 in set-up code failed
+  every test that used it: on Flask-AppBuilder's suite, whose `setUp()`
+  builds an application per test, 470 tests failed with the plugin against
+  45 without, nearly all on N+1s in that set-up. `setUpClass()` and
+  `setUpTestData()` stay outside, as before. This can only remove
+  statements and findings: a test that passed on 1.2 passes. Statement
+  counts of unittest tests drop, so a budget recorded before
+  (`--queryguard-budgets`, `max_queries`) still holds and
+  `--queryguard-update-budgets` lowers it; a `--queryguard-json` comparison
+  with a run of 1.2 shows the drop; and a baseline entry for a finding in
+  set-up code now matches nothing and is listed as stale, to prune with
+  `--queryguard-update-baseline`. `record_queries()` blocks inside `setUp()`
+  record as before; the `queryguard` fixture's `count` and `queries` leave
+  set-up out too. The experimental `unused-eager-load`, `unused-columns`
+  and `queryset-len` checks judge no load made in set-up or tear-down, while
+  a read there still counts as a read. The new ini option `queryguard_measure_unittest_setup =
+  true` (`"measure_unittest_setup": True` in `settings.QUERYGUARD` for
+  `manage.py test`) measures the whole call again, as 1.2 did. See
+  [Limitations](docs/limitations.md).
+
 ## [1.2.1] - 2026-12-11
 
 Fixes for `manage.py test`: a test that fails, raises or skips on its own is

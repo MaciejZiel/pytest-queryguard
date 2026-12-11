@@ -748,6 +748,75 @@ def test_the_mixin_under_django_s_own_runner(tmp_path: Path) -> None:
     assert "Book.author was lazy-loaded 18 times" in result.stderr
 
 
+SET_UP = """
+from django.test import TestCase
+
+from pytest_queryguard.django import QueryGuardTestCase
+from shop import book_lines
+from tests.django_project.library.seed import seed
+
+
+class SetUpAndTearDown(QueryGuardTestCase, TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        seed()
+
+    def setUp(self):
+        book_lines()
+        self.addCleanup(book_lines)
+        if self._testMethodName == "test_skipped_in_set_up":
+            self.skipTest("not today")
+
+    def tearDown(self):
+        book_lines()
+
+    def test_set_up_only(self):
+        # a cleanup the test method adds is tear-down too
+        self.addCleanup(book_lines)
+
+    def test_n_plus_one(self):
+        self.assertEqual(len(book_lines()), 18)
+
+    def test_skipped_in_set_up(self):
+        raise AssertionError("not reached")
+"""
+
+
+@pytest.mark.parametrize("runner", ["QueryGuardRunner", "the mixin"])
+def test_set_up_tear_down_and_cleanups_are_not_measured(
+    tmp_path: Path, runner: str
+) -> None:
+    project = _project(tmp_path, SET_UP, None)
+    if runner == "the mixin":
+        settings = tmp_path / "qg_settings.py"
+        settings.write_text(
+            settings.read_text().replace(
+                "pytest_queryguard.django.QueryGuardRunner",
+                "django.test.runner.DiscoverRunner",
+            )
+        )
+    result = _run(project)
+    assert _outcomes(result.stderr) == {
+        "test_n_plus_one": "FAIL",
+        "test_set_up_only": "ok",
+        "test_skipped_in_set_up": "skipped",
+    }, result.stderr
+    assert result.stderr.count("Book.author was lazy-loaded 18 times") == 1
+
+
+def test_the_setting_measures_them_again(tmp_path: Path) -> None:
+    project = _project(tmp_path, SET_UP, {"measure_unittest_setup": True})
+    result = _run(
+        project,
+        "cases.test_books.SetUpAndTearDown.test_n_plus_one",
+        "cases.test_books.SetUpAndTearDown.test_set_up_only",
+    )
+    assert _outcomes(result.stderr) == {
+        "test_n_plus_one": "FAIL",
+        "test_set_up_only": "FAIL",
+    }, result.stderr
+
+
 OWN_RUNNER = """
 import unittest
 
@@ -839,6 +908,7 @@ def test_read_config_defaults_match_the_plugin() -> None:
     assert config.test_code == "off"
     assert config.queryset_len == "off"
     assert config.max_events == 10_000
+    assert config.measure_unittest_setup is False
     assert qg_django.DEFAULT_MAX_EVENTS == plugin.DEFAULT_MAX_EVENTS
 
 
@@ -854,6 +924,7 @@ def test_read_config_values_and_precedence() -> None:
             "fail_on": "relationship-load\n# a comment\n",
             "ignore": ["repeated-statement *", ""],
             "max_events": 0,
+            "measure_unittest_setup": True,
         },
         {"mode": "off", "scope": None},
     )
@@ -866,6 +937,7 @@ def test_read_config_values_and_precedence() -> None:
     assert config.fail_on == ("relationship-load",)
     assert [rule.kind for rule in config.ignore] == ["repeated-statement"]
     assert config.max_events is None
+    assert config.measure_unittest_setup is True
 
 
 @pytest.mark.parametrize(
@@ -883,6 +955,7 @@ def test_read_config_values_and_precedence() -> None:
         ({"ignore": ["relationship-load"]}, "QUERYGUARD['ignore']"),
         ({"max_events": -1}, "must be an integer >= 0"),
         ({"queryset_len": "on"}, "must be one of off, warn, fail"),
+        ({"measure_unittest_setup": "yes"}, "must be True or False, got 'yes'"),
     ],
 )
 def test_read_config_rejects(raw: Any, message: str) -> None:

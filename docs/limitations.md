@@ -75,8 +75,14 @@
 - Tests that use `pytester` to run pytest in-process are also measured by the
   outer test, which sees the inner run's queries. Mark such tests with
   `queryguard_ignore` or use `pytester.runpytest_subprocess()`.
-- unittest `setUp` and `tearDown` run inside the test call, so their queries
-  are counted, unlike pytest fixtures.
+- Of a unittest test case only the test method is measured: `setUp()`,
+  `tearDown()`, `asyncSetUp()`, `asyncTearDown()` and the cleanups are left
+  out, as pytest fixtures are (since 1.3.0;
+  `queryguard_measure_unittest_setup = true` measures them too). The plugin
+  wraps those methods on each test case instance, so set-up done another way
+  (an override of `run()` or `__call__()`, a decorator on the test method)
+  is measured with the test. While they run, the statements of other threads
+  are not counted either.
 - A non-strict `xfail` test that has an N+1 is reported as xfailed rather
   than XPASS, because the N+1 failure looks like the expected failure.
 - `INSERT`, `UPDATE` and `DELETE` never count towards the repeated-statement

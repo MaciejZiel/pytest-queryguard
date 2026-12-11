@@ -6,11 +6,13 @@ warns per finding; ``QueryGuardTestCase`` is a mixin that does the same for
 the test cases it is mixed into, under any runner. The settings come from
 ``settings.QUERYGUARD``; see docs/django.md and docs/design-django-runner.md.
 
-What is measured is what pytest runs in a unittest test's call phase:
-``setUp()``, the test method, ``tearDown()`` and the cleanups. Not
-``setUpClass()`` or ``setUpTestData()``, and not the database set-up of
-Django's test cases (``django_backend`` records nothing inside
-``_pre_setup()`` and ``_post_teardown()``).
+What is measured is what the plugin measures of a unittest test under
+pytest: the test method. Not ``setUp()``, ``tearDown()`` and the cleanups
+(``unittest_setup``; ``QUERYGUARD["measure_unittest_setup"] = True``
+measures them too, as up to 1.2), not ``setUpClass()`` or
+``setUpTestData()``, and not the database set-up of Django's test cases
+(``django_backend`` records nothing inside ``_pre_setup()`` and
+``_post_teardown()``).
 
 The measurement starts in ``TestResult.startTest()`` (or in the mixin's
 ``run()``) and is analysed in a cleanup registered first, so it runs last,
@@ -61,6 +63,7 @@ from .errors import internal_error, internal_failure, record_error, swap_error
 from .findings import KIND_QUERYSET_LEN, Finding
 from .ignores import IgnoreRule, apply_rules, check_kind, parse_rules
 from .messages import format_findings, format_truncation, make_findings, swap_root
+from .unittest_setup import SetUpPause
 from .warnings import QueryGuardInternalWarning, QueryGuardWarning, warn_internal
 
 __all__ = ["QueryGuardRunner", "QueryGuardTestCase"]
@@ -99,6 +102,7 @@ class Config:
     ignore: tuple[IgnoreRule, ...] = ()
     max_events: int | None = DEFAULT_MAX_EVENTS
     stack_depth: int = DEFAULT_STACK_DEPTH
+    measure_unittest_setup: bool = False
 
     def fails(self, finding: Finding) -> bool:
         """True when the finding fails the test; else it is only a warning."""
@@ -136,6 +140,12 @@ def _choice(name: str, raw: object, choices: tuple[str, ...]) -> str:
     if value not in choices:
         raise _bad(name, f"must be one of {', '.join(choices)}, got {raw!r}")
     return value
+
+
+def _boolean(name: str, raw: object) -> bool:
+    if not isinstance(raw, bool):
+        raise _bad(name, f"must be True or False, got {raw!r}")
+    return raw
 
 
 def _lines(name: str, raw: object) -> list[str]:
@@ -213,6 +223,10 @@ def read_config(
         kwargs["max_events"] = _integer("max_events", values["max_events"], 0) or None
     if "stack_depth" in values:
         kwargs["stack_depth"] = _integer("stack_depth", values["stack_depth"], 0)
+    if "measure_unittest_setup" in values:
+        kwargs["measure_unittest_setup"] = _boolean(
+            "measure_unittest_setup", values["measure_unittest_setup"]
+        )
     return Config(**kwargs)
 
 
@@ -326,6 +340,8 @@ class _Measurement:
     querysets: queryset_len.Tracker | None = None
     done: bool = False
     shown: list[warnings.WarningMessage] = field(default_factory=list)
+    # pauses the measurement in setUp(), tearDown() and the cleanups
+    set_up: SetUpPause | None = None
 
 
 def _begin(test: Any) -> None:
@@ -349,6 +365,30 @@ def _begin(test: Any) -> None:
     setattr(test, _ATTR, measurement)
     # first in, last out: after tearDown() and the test's own cleanups
     test.addCleanup(_finish, test, measurement)
+    if not state.config.measure_unittest_setup:
+        measurement.set_up = _leave_out_set_up(test, collector, querysets)
+
+
+def _leave_out_set_up(
+    test: unittest.TestCase,
+    collector: QueryCollector,
+    querysets: queryset_len.Tracker | None,
+) -> SetUpPause | None:
+    """Pause the measurement while ``test`` sets up and tears down."""
+
+    def pause(paused: bool) -> None:
+        if querysets is not None:
+            # its new evaluations are not tracked; reads still count
+            querysets.paused = paused
+
+    set_up = SetUpPause(collector, lambda: pause(True), lambda: pause(False))
+    try:
+        set_up.install(test)
+    except Exception as exc:  # noqa: BLE001  # a bug here must never break the suite
+        record_error(exc, "start of the measurement")
+        set_up.end()
+        return None
+    return set_up
 
 
 def _finish(test: unittest.TestCase, measurement: _Measurement) -> None:
@@ -419,6 +459,9 @@ def _failed_on_its_own(test: unittest.TestCase, outcome: Any) -> bool:
 
 def _stop(measurement: _Measurement) -> QueryCollector | None:
     measurement.done = True
+    if measurement.set_up is not None:
+        # in the cleanups, which run paused: nothing resumes after this
+        measurement.set_up.end()
     if measurement.querysets is not None:
         queryset_len.stop(measurement.querysets)  # never raises
     collector, measurement.collector = measurement.collector, None

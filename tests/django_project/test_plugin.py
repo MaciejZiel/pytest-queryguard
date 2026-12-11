@@ -193,6 +193,18 @@ class InATransaction(TestCase):
             Author.objects.create(name=f"a{i}", publisher=publisher)
         names = [a.publisher.name for a in Author.objects.all()]
         assert len(names) == 3
+
+
+class LoopInSetUp(TestCase):
+    # setUp() is set-up, as a fixture: not measured
+    def setUp(self):
+        publisher = Publisher.objects.create(name="p")
+        for i in range(3):
+            Author.objects.create(name=f"a{i}", publisher=publisher)
+        self.names = [a.publisher.name for a in Author.objects.all()]
+
+    def test_one_query(self):
+        assert Publisher.objects.count() == 1
 """
 
 
@@ -201,8 +213,11 @@ def test_django_test_case_set_up_and_tear_down_are_not_measured(
 ) -> None:
     project.makepyfile(test_cases=TEST_CASES)
     result = _run(project, "test_cases.py", "--queryguard-json=out.json")
-    result.assert_outcomes(passed=1, failed=1)
+    result.assert_outcomes(passed=2, failed=1)
     tests = json.loads((project.path / "out.json").read_text())["tests"]
+    set_up = next(v for k, v in tests.items() if "LoopInSetUp" in k)
+    assert set_up["findings"] == []
+    assert set_up["statements"] == 1, set_up
     flushed = next(v for k, v in tests.items() if "FlushedAfterEachTest" in k)
     assert flushed["findings"] == []
     # the test's own two statements; not the flush, not post_migrate

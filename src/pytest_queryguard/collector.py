@@ -777,6 +777,37 @@ def pop(collector: QueryCollector) -> None:
     _maybe_idle()
 
 
+def suspend(collector: QueryCollector) -> int | None:
+    """Take ``collector`` off the stack for a while, its measurement going on
+    (a unittest test's ``setUp()`` and ``tearDown()``, see unittest_setup.py);
+    the index to give ``restore()``, or None when it is not on the stack.
+
+    Unlike ``pop()`` and ``push()`` the measurement keeps its start
+    (``since``): the objects loaded before keep their origin, and the
+    call-site caches stay.
+    """
+    global _generation
+    for i in range(len(_stack) - 1, -1, -1):
+        if _stack[i] is collector:
+            del _stack[i]
+            _generation += 1
+            _rebuild()
+            return i
+    return None
+
+
+def restore(collector: QueryCollector, index: int) -> None:
+    """Put a suspended collector back where it was on the stack."""
+    global _generation
+    # a measurement that started and ended meanwhile (a record_queries()
+    # block) may have let the backends go idle
+    for hook in _push_hooks:
+        hook()
+    _generation += 1
+    _stack.insert(min(index, len(_stack)), collector)
+    _rebuild()
+
+
 def active() -> tuple[QueryCollector, ...]:
     return _active
 
