@@ -57,6 +57,14 @@ How often it is right, on a corpus of 283 scenarios: [Accuracy](accuracy.md).
 Coming from another tool: [nplusone](migrating-from-nplusone.md),
 [queryspy](migrating-from-queryspy.md), [django-zeal](migrating-from-zeal.md).
 
+## Real-world finds
+
+Run on other projects' test suites, it found N+1 queries that upstream pull
+requests now fix: 161 queries down to 11 in ArchiveBox (merged), 122 to 8 in
+django-oscar, 118 to 7 in django-wiki, 89 to 12 in Apache Airflow. The
+[full list](real-world-finds.md) has before and after counts, links and the
+status of each pull request.
+
 ## Where to go
 
 The path most projects take, one page each:

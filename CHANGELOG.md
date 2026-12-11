@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Under `manage.py test` (`QueryGuardRunner` and `QueryGuardTestCase`), a test that failed, raised or called `skipTest()` in its body, failed in `setUp()`, `tearDown()` or a cleanup, or had a failing subtest also got its N+1 report as an extra failure, so a skipped test failed and a failing one was reported twice. unittest sets `_outcome.success` back to true for each cleanup, and the analysis runs as one, so it saw every test as passed. It now reads the test's failures, errors and skips from the result (its events in a `--parallel` worker; on Python 3.10, from the outcome), as the docs always said: such a test is reported for its own outcome alone. `@expectedFailure` and `@skip` were not affected.
+
 - Under `python manage.py test` (and `python -m unittest`), the walk from a
   statement out to the test went past the test case to the script that
   started the run, so manage.py's `main()` counted as the application: a
