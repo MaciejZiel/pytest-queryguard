@@ -1,14 +1,16 @@
-"""BUG relationship-load, write-loop: one helper per object a loop created.
+"""BUG repeated-statement, write-loop: one helper per object a loop created.
 
 The counterpart of clean_35: the objects come from no query, and the same
-helper reads a relation of each of them from one line of a loop.
+helper queries a relation of each of them (``order_by().first()``, a query
+of its own) from one line of a loop: three runs, reported from the
+relationship threshold as a loop over the parents.
 """
 
 from ...library.models import Author, Book
-from ..kit import BUG, REL, WRITE
+from ..kit import BUG, REPEAT, WRITE
 
 VERDICT = BUG
-KINDS = frozenset({REL, WRITE})  # the creates in the loop, too
+KINDS = frozenset({REPEAT, WRITE})  # the creates in the loop, too
 
 
 def latest_title(author: Author) -> str | None:

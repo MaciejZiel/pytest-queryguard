@@ -103,6 +103,38 @@ def test_escalated_warning_hides_plugin_source(
         assert internal not in output
 
 
+def test_escalated_warning_is_not_located_in_another_hook_wrapper(
+    project: pytest.Pytester,
+) -> None:
+    # pytest-playwright and conftests wrap pytest_runtest_call: the failure
+    # must not read as if their wrapper had raised it
+    project.makeconftest(
+        """
+        import pytest
+
+        @pytest.hookimpl(wrapper=True)
+        def pytest_runtest_call(item):
+            return (yield)
+        """
+    )
+    project.makepyfile(test_a=NPLUSONE_TEST)
+    project.makeini(
+        "[pytest]\nqueryguard_mode = warn\nfilterwarnings =\n"
+        "    error::pytest_queryguard.QueryGuardWarning\n"
+    )
+    result = project.runpytest("--tb=short")
+    result.assert_outcomes(failed=1)
+    output = result.stdout.str()
+    assert "conftest.py" not in output
+    assert "During handling" not in output
+    result.stdout.fnmatch_lines(
+        [
+            "QueryGuardWarning: queryguard: N+1 detected",
+            "*-W default::pytest_queryguard.QueryGuardWarning*",
+        ]
+    )
+
+
 def test_escalated_warning_hides_plugin_source_under_xdist(
     project: pytest.Pytester,
 ) -> None:

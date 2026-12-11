@@ -1,14 +1,16 @@
-"""BUG relationship-load: ``.filter()`` on a prefetched relation queries again.
+"""BUG repeated-statement: ``.filter()`` on a prefetched relation queries again.
 
 The prefetch fills ``author.books.all()``; a filter on it is a new query, one
-per author. The prefetch should carry the filter (a ``Prefetch`` queryset).
+per author, which the prefetch cache cannot serve: a query of its own, not a
+read of the relation. The prefetch should carry the filter (a ``Prefetch``
+queryset).
 """
 
 from ...library.models import Author
-from ..kit import BUG, REL
+from ..kit import BUG, REPEAT
 
 VERDICT = BUG
-KINDS = frozenset({REL})
+KINDS = frozenset({REPEAT})
 
 
 def run() -> None:

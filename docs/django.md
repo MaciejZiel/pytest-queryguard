@@ -108,6 +108,12 @@ pip install "pytest-queryguard[django]"
 python manage.py test
 ```
 
+Use this runner, not pytest-django, when the settings switch to test values
+by looking at the command line (`if sys.argv[1:2] == ["test"]:`, as
+healthchecks does for its mail settings and fast password hasher): under
+pytest those overrides never apply, and tests fail or slow down for reasons
+that have nothing to do with the plugin.
+
 `QueryGuardRunner` is Django's `DiscoverRunner` with each test measured as
 the pytest plugin measures it: `setUp()`, the test method, `tearDown()` and
 the cleanups. `setUpClass()`, `setUpTestData()` and Django's own database
@@ -187,7 +193,7 @@ same defaults and values: `mode` (`fail`, `warn`, `off`),
 `relationship_threshold`, `repeat_threshold`, `small_repeat_threshold`,
 `column_load_threshold`, `write_loop_threshold`, `scope`, `test_code`,
 `queryset_len` (since 1.2.0), `fail_on`, `ignore` (a list of [ignore patterns](ignoring.md)),
-`max_events` and `stack_depth`. `python manage.py test --queryguard-mode=warn`
+`max_events`, `stack_depth`, `baseline` and `json` (since 1.3.0, see below). `python manage.py test --queryguard-mode=warn`
 overrides `mode`; the command line wins over `QUERYGUARD`, which wins over
 the defaults. `pytest.ini` and `pyproject.toml` are not read. An unknown name
 or a bad value stops the run with `ImproperlyConfigured` before the test
@@ -208,17 +214,84 @@ under pytest: with the default `test_code = off` a loop in the test method or
 application run once per pass ([Loops of the test](how-detection-works.md#loops-of-the-test));
 a loop in a view, serializer or model method it calls is. `ignore()` blocks work as under pytest.
 
+**Baseline** (since 1.3.0). A [baseline](baseline.md) file lets a project
+that adopts the runner with many N+1s fail only on new ones. Name it in the
+settings and create it once:
+
+```text
+QUERYGUARD = {"baseline": "queryguard-baseline.json"}
+```
+
+```bash
+python manage.py test --queryguard-update-baseline
+```
+
+and commit the file. A finding whose entry is in the file then does not fail
+or warn, every other finding behaves as before, and an entry that no finding
+matched is listed after the run, as under pytest:
+
+```text
+queryguard: stale baseline entries
+1 baseline entry in queryguard-baseline.json matched no finding in this run:
+  relationship-load Book.publisher (library/listing.py, book_lines)
+They are fixed, or this run did not cover them. After a full run, prune them with --queryguard-update-baseline.
+```
+
+The file and its matching are the plugin's, so one file works under
+`manage.py test` and under pytest, when both run from the same directory:
+the path in `QUERYGUARD` and the `file` of each entry are relative to the
+current directory, which is pytest's rootdir in the usual layout
+(`manage.py` next to `pyproject.toml`). As under pytest, a run with test
+labels, `-p`/`--pattern`, `--tag`, `--exclude-tag` or `-k` is partial: an
+update replaces only the entries of the tests that ran (a skipped test did
+not run), and the stale list shows only theirs. An
+update does not write the file after `--failfast` stopped the run, after a
+test module failed to import, or after an internal error, and says so. A
+missing or invalid file stops the run with `ImproperlyConfigured` before the
+test database is created; `--queryguard-update-baseline` replaces it. With
+the `QueryGuardTestCase` mixin under another runner the file is applied to
+the findings, but there is no stale list and no update.
+
+**JSON report** (since 1.3.0). `python manage.py test --queryguard-json=queryguard.json`,
+or `QUERYGUARD = {"json": "queryguard.json"}` for every run (the command
+line wins), writes the [per-test query counts](ci.md#query-counts-as-json)
+that pytest's `--queryguard-json` writes: the same format, read by
+`python -m pytest_queryguard.compare` and `python -m pytest_queryguard.trend`.
+Each test is keyed by the node id pytest gives it,
+`library/tests.py::BookTests::test_book_lines`, with the path relative to
+the current directory, so a file written by `manage.py test` compares with
+one written by pytest from the same directory, and a project can switch
+runners without losing its history. pytest's ids are relative to its
+rootdir (the directory of `pyproject.toml` or `pytest.ini`): with
+`manage.py` in a subdirectory of it, run `manage.py test` from the rootdir
+(`python backend/manage.py test`) or the ids differ by that prefix. A test without such
+a file (a module outside the current directory, a doctest, a class defined
+in a function) keeps unittest's dotted id, `library.tests.BookTests.test_book_lines`.
+A test class imported into a second test module is one entry, under the
+module that defines it: Django runs it once, where pytest collects it in
+each module.
+As under pytest, the subtests of a test are one entry, a test skipped by its
+decorator has an entry and one of a skipped class has none, a test that fails
+is counted, and `complete` is false when the run stopped early
+(`--failfast`, Ctrl-C), a test module failed to import, or measurement
+failed. `max_queries_marker` is always false: the runner has no marker. A
+path that cannot be written is reported after the run, which keeps its
+outcome. With the mixin under another runner no file is written.
+
 **`--parallel`** works, with `fork`, `spawn` and `forkserver` workers: each
 worker measures its tests and the failures come back as any test failure;
-warnings are printed by the worker. A `QueryGuardRunner` subclass with a
+warnings are printed by the worker. With a baseline, each worker filters its
+own findings and sends what it found to the main process, which lists the
+stale entries or writes the file once, as a serial run does; the entries of
+the JSON report travel the same way, and the main process writes one file,
+the same as a serial run's. A `QueryGuardRunner` subclass with a
 `parallel_test_suite` of its own must subclass `QueryGuardParallelTestSuite`;
 otherwise the run stops with `ImproperlyConfigured`, as its workers would
 measure nothing.
 
 **Not available without pytest** (yet): the `max_queries` marker and the
-budget file (the `max_queries()` context manager works), the
-baseline, `--queryguard-json`, SARIF, the end-of-run summary, strict mode and
-the index check. They need pytest-django and the plugin. The runner (new in
+budget file (the `max_queries()` context manager works), SARIF, the
+end-of-run summary, strict mode and the index check. They need pytest-django and the plugin. The runner (new in
 1.1.0) is [experimental](stability.md#experimental), unlike the rest of the
 Django support: its settings and reports may change in a minor release. See the [design note](design-django-runner.md).
 
@@ -226,9 +299,9 @@ Django support: its settings and reports may change in a minor release. See the 
 
 | Kind | Django code it reports | Fix the message names |
 |---|---|---|
-| `relationship-load` | a foreign key, a one-to-one relation (either side, multi-table inheritance included), a reverse foreign key, a many-to-many relation, a generic foreign key or a `GenericRelation` read for 2 or more objects of one query line; also `.filter()`, `.count()`, `.exists()` and `.values()` on such a relation | `select_related()` or `prefetch_related()` with the lookup, through a chain (`"author__publisher"`) |
+| `relationship-load` | a foreign key, a one-to-one relation (either side, multi-table inheritance included), a reverse foreign key, a many-to-many relation, a generic foreign key or a `GenericRelation` read for 2 or more objects of one query line; also `.count()`, `.exists()`, `.contains()`, `len()` and indexing on a related manager: what `prefetch_related()` serves from its cache (and, for now, `.aggregate()` and `.iterator()`, which it does not) | `select_related()` or `prefetch_related()` with the lookup, through a chain (`"author__publisher"`) |
 | `column-load` | a field left out by `.only()` or `.defer()` read for 5 or more objects | name it in `.only()`, or leave it out of `.defer()` |
-| `repeated-statement` | one SELECT shape run 5 or more times: `get()`, `filter(...).exists()`, `refresh_from_db()` or a serializer method that queries, per item; also through one object's relation (`author.books.get(pk=pk)` per item) | `in_bulk(ids)` or `filter(pk__in=ids)`; for a `count()` or other aggregate per item, `annotate()` on the parent query (since 1.2.0) |
+| `repeated-statement` | one SELECT shape run 5 or more times: `get()`, `filter(...).exists()`, `refresh_from_db()` or a serializer method that queries, per item; also a queryset built from a related manager (`author.books.filter(...)`, `.select_related()`, `.order_by()`, `.values()`, `.get()`) per item, which `prefetch_related()` cannot serve: from 2 parents of one query line, at one line or several (since 1.3.0) | `in_bulk(ids)` or `filter(pk__in=ids)`; for a `count()` or other aggregate per item, `annotate()` on the parent query (since 1.2.0); for a related manager's queryset, a `Prefetch` object with that queryset on the query that loaded the parents (since 1.3.0) |
 | `missing-index` (off by default) | a SELECT that no index serves, on SQLite, PostgreSQL (psycopg 2 or 3) and MySQL; see [Index check](index-check.md) | the index to create |
 | `write-loop` (off by default) | one INSERT, UPDATE or DELETE per row: `save()`, `create()`, `delete()` in a loop | `bulk_create()`, `bulk_update()`, `queryset.update()`, `filter(pk__in=ids).delete()` |
 | `queryset-len` (off by default, experimental) | `len(qs)`, `bool(qs)` or `if qs:` that loads every row of a queryset, whose rows nothing reads afterwards; see [below](#queryset-len-experimental) | `.count()` for `len()`, `.exists()` for `bool()` |
@@ -273,7 +346,9 @@ whole. With `queryguard_scope = session`, statements outside a request also
 count per database connection, as a Session does for SQLAlchemy. Requests of
 the `AsyncClient` (and of an ASGI handler) count on their own too, on every
 supported Django version, and so do the requests of the live server
-(`live_server`, `LiveServerTestCase`), each in a thread of the server. A
+(`live_server`, `LiveServerTestCase`), each in a thread of the server, and
+the calls of django-ninja's `TestClient` and `TestAsyncClient`, which call the
+operation without Django's handler. A
 thread that runs test code (its target is a function of the test: a helper
 that runs a function in five threads to test a race) is a unit of its own as
 well, on its connection; a thread whose target is a function of the
@@ -286,9 +361,13 @@ other requests. See
 The N+1s of test code are left out by default, as for SQLAlchemy
 (`queryguard_test_code`, see [Test code](how-detection-works.md#test-code)):
 a loop in the test function, a fixture or a factory is not reported, nor is
-a query that a loop of the test makes the application run once per pass
+a query that a loop of the test makes the application run once per pass, or
+once on each of a few lines per pass
 (objects created one by one whose `post_save` receiver reads a relation, a
-helper called per case; see [Loops of the test](how-detection-works.md#loops-of-the-test)).
+helper called per case; see [Loops of the test](how-detection-works.md#loops-of-the-test)),
+nor one that an installed library runs for the test (the receiver of an
+audit log fired by the test's `tags.add()`, a settings store the test reads;
+see [Test code](how-detection-works.md#test-code)).
 A loop in a view, serializer or model method the test calls is. So is a loop in a
 view that runs no line of your project, through the test client or called
 directly: a generic view with a class-level `queryset`, its nested serializer
@@ -499,9 +578,14 @@ SQLAlchemy in the same project they work for its code as usual.
 | `unused-columns` (`queryguard_unused_columns`) | Columns loaded and never read. For Django it would mean watching every field read of every instance; the gain is a narrower `SELECT`, which `.only()` gives where it matters. `column-load` covers the harmful direction: a field left out and then read per row. |
 | `cartesian-load` (`queryguard_cartesian_load`) | The rows multiplied by eager-loading two collections in one `JOIN`. `select_related()` follows only foreign keys and one-to-one relations, and `prefetch_related()` runs a query per relation, so the Django ORM does not build such a query from loader options. |
 | Fix patches (`--queryguard-write-patch`, `--queryguard-show-patch`) | A patch adds a loader option at the line of the parents' query. In Django that query is often a class attribute (`queryset = Book.objects.all()` of a generic view), a manager method or a chain built over several lines, so a patch would be wrong as often as right. Each message names the code to add (`select_related("author")`). |
-| The static check (`python -m pytest_queryguard.lint`) | It reads SQLAlchemy relationships from the source. For Django it would have to resolve models, managers and querysets across files, which a test run sees directly. |
 
-`QueryGuardRunner` (`manage.py test`) has no baseline, JSON, SARIF, budget
+The static check (`python -m pytest_queryguard.lint`, experimental) reads
+Django code too since 1.3.0, with `--django-settings`: a loop over a queryset
+that reads a relation without its `select_related()` or `prefetch_related()`
+lookup. It follows one function at a time; see
+[Static check](static-check.md#django).
+
+`QueryGuardRunner` (`manage.py test`) has no SARIF, budget
 files, strict mode or index check yet: that is a gap of the runner, not of
 the Django support, see
 [Without pytest](#without-pytest-managepy-test).
@@ -522,16 +606,20 @@ test created, lookup helpers called from two lines, and requests of the test cli
 
 | Kind | Precision | Recall |
 |---|---|---|
-| `relationship-load` | 100 % (23 of 23) | 100 % |
+| `relationship-load` | 100 % (20 of 20) | 100 % |
 | `column-load` | 100 % (5 of 5) | 100 % |
-| `repeated-statement` | 100 % (8 of 8) | 100 % |
+| `repeated-statement` | 100 % (11 of 11) | 100 % |
 | `write-loop` (threshold 2) | 100 % (7 of 7) | 100 % |
 
 The same holds in the other four configurations (small repeats, a column-load
 threshold of 2, write loops, strict mode) and on PostgreSQL 17 and MySQL 8.4,
 except for two scenarios with two findings each in strict mode: the test stops at the
 first, before the second is complete. `scripts/django_accuracy_report.py`
-prints them.
+prints them. Since 1.3.0 three BUG scenarios that query a related manager's
+queryset per item (`bug_08` a `filter()` on a prefetched relation, `bug_21`
+`values_list()`, `bug_35` `order_by().first()`) expect a `repeated-statement`
+instead of a `relationship-load`: each is still reported, in every
+configuration, with a fix that fits (a `Prefetch` object, or one query).
 
 **These numbers are biased.** We wrote the corpus, together with the
 integration: it says that the cases it names work, not how often the rules

@@ -1,13 +1,15 @@
-"""BUG relationship-load: ``author.books.values_list(...)`` for each author.
+"""BUG repeated-statement: ``author.books.values_list(...)`` for each author.
 
-The relation is queried per author, even if only one column is wanted.
+The relation is queried per author, even if only one column is wanted. A
+``values_list()`` built from the related manager is a query of its own, which
+no prefetch serves: one query for all the authors is the fix.
 """
 
 from ...library.models import Author
-from ..kit import BUG, REL
+from ..kit import BUG, REPEAT
 
 VERDICT = BUG
-KINDS = frozenset({REL})
+KINDS = frozenset({REPEAT})
 
 
 def run() -> None:

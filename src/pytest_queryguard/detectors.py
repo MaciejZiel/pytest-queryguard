@@ -166,6 +166,11 @@ class RepeatFinding:
     scoped: bool = False
     orm: str = ORM_SQLALCHEMY
     driven: bool = False  # see RelationshipFinding
+    # Django: the relation every run was built from (StatementEvent.through),
+    # a filtered or chained queryset of a related manager; None otherwise.
+    through: str | None = None
+    # (query class, lookup) for its Prefetch (StatementEvent.through_lookup)
+    through_lookup: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -379,21 +384,38 @@ def _driven(items: Sequence[Any], key: Callable[[Any], object] = id) -> bool:
     It does when each of them ran in a call that test code made into the
     application (``StatementEvent.call``: a pass of a loop in the test, a
     fixture or a factory making its objects one by one, a test helper called
-    per case), and each call ran one of them (distinct by ``key``): the
-    application does the work once per call, as it does in production for
-    each request or job. A call that ran two is a loop (or a repetition) of
-    the application itself, however short, and keeps the finding the
-    application's.
+    per case), more than one call took part, and no call ran them in a loop
+    of its own: within one call, each line of the application (``_line_of``)
+    ran one of them (distinct by ``key``). The application does a fixed
+    amount of work per call, once or once on each of a few lines (a release
+    that reads the talks of the new schedule and of the previous one), as it
+    does in production for each request or job. A call that ran two at one
+    line is a loop (or a repetition) of the application itself, however
+    short, and keeps the finding the application's; so does a call whose
+    lines part at a call of another function, a method per item
+    (``_dispatched``).
     """
-    calls: dict[int, object] = {}
+    calls: dict[int, dict[object, object]] = {}
     for item in items:
         call = item.call
         if call is None:
             return False
+        lines = calls.setdefault(call, {})
         value = key(item)
-        if calls.setdefault(call, value) != value:
+        if lines.setdefault(_line_of(item), value) != value:
             return False
-    return len(calls) > 1
+    if len(calls) < 2:
+        return False
+    for lines in calls.values():
+        if len(lines) > 1 and _dispatched({p for p in lines if p is not None}):
+            return False
+    return True
+
+
+def _line_of(item: Any) -> object:
+    """Where in one call of the application ``item`` ran (see _driven): its
+    call path (``StatementEvent.path``, ``RelationshipLoadEvent.path``)."""
+    return item.path
 
 
 def _hidden(
@@ -1165,13 +1187,17 @@ def _small_repeat_findings(
     sieve: Sieve | None = None,
     test_code: bool | None = None,
     drive: bool = False,
+    through: bool = False,
 ) -> list[RepeatFinding]:
     """A few runs of one statement from one line, each with other parameters.
 
     Between ``small`` and ``threshold - 1`` runs: the repeat rule's threshold
     would not report them. Only a loop looks like this, so the rule asks for
     one call site and a different set of parameters (or literals) each time,
-    and leaves pagination alone.
+    and leaves pagination alone. ``through``: only statements built from one
+    related manager's queryset (StatementEvent.through) for ``small`` or more
+    parents, from any lines, as the relationship-load rule counts the loads
+    of a relation.
     """
     units = _units(collector, scoped)
     found: list[RepeatFinding] = []
@@ -1184,15 +1210,19 @@ def _small_repeat_findings(
         for stmts in _split(all_stmts, lambda s: s.scope, units):
             if not small <= len(stmts) < threshold or _batching(stmts):
                 continue
-            sites = {
-                (s.callsite.filename, s.callsite.lineno) if s.callsite else None
-                for s in stmts
-            }
-            if len(sites) != 1 or None in sites:
-                continue
-            runs = {(_WS.sub(" ", s.sql), repr(s.parameters)) for s in stmts}
-            if len(runs) != len(stmts):
-                continue
+            if through:
+                if _through(stmts) is None or not _through_loop(stmts, small):
+                    continue
+            else:
+                sites = {
+                    (s.callsite.filename, s.callsite.lineno) if s.callsite else None
+                    for s in stmts
+                }
+                if len(sites) != 1 or None in sites:
+                    continue
+                runs = {(_WS.sub(" ", s.sql), repr(s.parameters)) for s in stmts}
+                if len(runs) != len(stmts):
+                    continue
             if drive and _driven(stmts):
                 if (driven is None or len(stmts) > len(driven)) and not _hidden(
                     sieve, stmts, KIND_REPEAT, key, held
@@ -1218,9 +1248,37 @@ def _small_repeat_findings(
                     scoped,
                     best[0].orm,
                     is_driven,
+                    _through(best),
+                    _through_lookup(best),
                 )
             )
     return sorted(found, key=lambda f: -f.count)
+
+
+def _through(stmts: Sequence[StatementEvent]) -> str | None:
+    """The relation all of ``stmts`` were built from, or None."""
+    labels = {s.through for s in stmts}
+    return labels.pop() if len(labels) == 1 else None
+
+
+def _through_loop(stmts: Sequence[StatementEvent], small: int) -> bool:
+    """Whether ``stmts``, built from one relation's related managers, read
+    ``small`` or more parents of one query line, or, for parents whose query
+    is unknown, at one line: a loop over the parents, not a few lookups of
+    one parent, nor straight-line code with a parent of its own at each line
+    (as ``_n_plus_one_groups`` groups the loads of a relation)."""
+    groups: dict[object, set[object]] = {}
+    for stmt in stmts:
+        key = stmt.through_from or ("read", stmt.callsite)
+        groups.setdefault(key, set()).add(stmt.through_parent)
+    return any(len(parents) >= small for parents in groups.values())
+
+
+def _through_lookup(stmts: Sequence[StatementEvent]) -> tuple[str, str] | None:
+    """The parent query and lookup of the relation all of ``stmts`` were
+    built from, when they agree; else None."""
+    lookups = {s.through_lookup for s in stmts}
+    return lookups.pop() if len(lookups) == 1 else None
 
 
 def _repeat_findings(
@@ -1270,6 +1328,8 @@ def _repeat_findings(
                 scoped,
                 best[0].orm,
                 is_driven,
+                _through(best),
+                _through_lookup(best),
             )
         )
     return sorted(found, key=lambda f: -f.count), hidden
@@ -1318,17 +1378,40 @@ def detect(
         collector, repeat_threshold, scoped, sieve, test_code, drive
     )
     findings.extend(repeats)
+    skip = frozenset(f.sql for f in repeats) | hidden
+    small: int | None = None
     if small_repeat_threshold is not None and small_repeat_threshold < repeat_threshold:
+        small = small_repeat_threshold
+        smalls = _small_repeat_findings(
+            collector,
+            small_repeat_threshold,
+            repeat_threshold,
+            scoped,
+            skip,
+            sieve,
+            test_code,
+            drive,
+        )
+        findings.extend(smalls)
+        skip |= {f.sql for f in smalls}
+    # A queryset built from a related manager's per item (Django:
+    # author.books.filter(...) in a loop) is a query of its own, no read of
+    # the relation, but a loop over the parents as a lazy load is: reported
+    # from the relationship threshold, as it was as a relationship-load
+    if relationship_threshold < repeat_threshold and (
+        small is None or small > relationship_threshold
+    ):
         findings.extend(
             _small_repeat_findings(
                 collector,
-                small_repeat_threshold,
-                repeat_threshold,
+                max(relationship_threshold, 2),
+                repeat_threshold if small is None else small,
                 scoped,
-                frozenset(f.sql for f in repeats) | hidden,
+                skip,
                 sieve,
                 test_code,
                 drive,
+                through=True,
             )
         )
     if write_loop_threshold is not None:
