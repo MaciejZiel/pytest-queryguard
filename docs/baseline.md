@@ -135,13 +135,31 @@ An entry is the identity of a finding: kind, label, file and function.
   and 2.1. Other differences between databases, such as a function one of
   them renders differently, still make another label. Tables of the same
   name in different schemas share an entry in one function.
+- The column list of a SELECT is left out of a label (since 1.3.0):
+  `SELECT customer.id, customer.name FROM customer WHERE customer.id = ?` is
+  kept as `SELECT ... FROM customer WHERE customer.id = ?`. A migration
+  that adds a column to a table adds it to every statement the ORM writes
+  for the table; with the list in the label, the finding then failed as new
+  and its entry showed as stale. The list of a subquery's SELECT goes the
+  same way, and the rest of the statement stays: the tables, the
+  conditions, `DISTINCT`, `LIMIT`, and a subquery in the list itself
+  (`SELECT ..., (SELECT count(*) FROM orders WHERE ...) FROM customer`). A list
+  that names no column of a table (`count(*)`, `1`, `*`) cannot change with
+  one and is kept. So two statements in one function that differ only in
+  their columns (`select(Customer.id)` and `select(Customer.name)` with the
+  same `WHERE`) share one entry, which accepts both. Other statements
+  (`INSERT`, `UPDATE`, `DELETE`) keep their column lists.
 - A file written before 1.1.0, with the label as the finding shows it, still
   matches: it is read into the same form. The next
   `--queryguard-update-baseline` writes the new form; entries that still
   match count as kept, not as removed and added. Until then the stale-entry
   list shows an old entry's label in the new form. pytest-queryguard 1.0
   matches the new form only where it is the same text, so record and use a
-  baseline with 1.1.0 or later.
+  baseline with 1.1.0 or later. The same holds for a file written before
+  1.3.0, with the column lists: it matches, the next update writes each
+  `SELECT` entry once in the short form (kept, not removed and added), and
+  from then on 1.2 and older no longer match those entries, so use 1.3.0 or
+  later everywhere the file is read.
 - The report, `--queryguard-json`, SARIF and the `queryguard_ignore` option
   and marker keep the label as the finding has it; only the baseline uses the
   form above.
