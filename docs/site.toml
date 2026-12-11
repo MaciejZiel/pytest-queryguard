@@ -28,6 +28,7 @@ pages = [
 title = "Choosing and switching"
 pages = [
   { title = "Comparison with other tools", file = "comparison.md", description = "A dated comparison of pytest-queryguard with other N+1 detection tools, with what was run and what was only read." },
+  { title = "Real-world finds", file = "real-world-finds.md", description = "N+1 queries pytest-queryguard found in open-source projects, with query counts before and after and links to the upstream pull requests." },
   { title = "Accuracy on a corpus", file = "accuracy.md", description = "How accurately pytest-queryguard finds N+1 queries on a corpus of realistic scenarios, with precision and recall." },
   { title = "Performance", file = "performance.md", description = "What pytest-queryguard costs per statement and per test suite, how it was measured on SQLite and PostgreSQL, and what was optimised." },
   { title = "Migrating from nplusone", file = "migrating-from-nplusone.md", description = "Move from nplusone, which does not see SQLAlchemy 2-style queries and does not import on 2.1, to pytest-queryguard: what maps to what and what differs." },

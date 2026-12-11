@@ -9,7 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Under `manage.py test` (`QueryGuardRunner` and `QueryGuardTestCase`), a test that failed, raised or called `skipTest()` in its body, failed in `setUp()`, `tearDown()` or a cleanup, or had a failing subtest also got its N+1 report as an extra failure, so a skipped test failed and a failing one was reported twice. unittest sets `_outcome.success` back to true for each cleanup, and the analysis runs as one, so it saw every test as passed. It now reads the test's failures, errors and skips from the result (its events in a `--parallel` worker; on Python 3.10, from the outcome), as the docs always said: such a test is reported for its own outcome alone. `@expectedFailure` and `@skip` were not affected.
 - With SQLAlchemy older than 2.0.13 (possible with `pip install --no-deps`, a conda environment or a vendored copy), the plugin stopped measuring at the first query with an internal error and asked for a bug report. It now checks the version before installing its listeners and says which version it needs and which it found.
+
+## [1.2.0] - 2026-12-11
+
+1.2.0 is the code of 1.2.0rc3, with no reports of problems since; see the
+three release-candidate entries below for what is new since 1.1.0.
+
+### Changed
+
+- The package's classifier is `Development Status :: 5 - Production/Stable`
+  again (the 1.2.0 release candidates had `4 - Beta`).
 
 ## [1.2.0rc3] - 2026-12-05
 
@@ -3580,7 +3591,8 @@ First release.
 - An internal error disables the plugin with a single warning instead of
   failing the test suite.
 
-[Unreleased]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.0rc3...HEAD
+[Unreleased]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.0rc3...v1.2.0
 [1.2.0rc3]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.0rc2...v1.2.0rc3
 [1.2.0rc2]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.0rc1...v1.2.0rc2
 [1.2.0rc1]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.1.0...v1.2.0rc1
