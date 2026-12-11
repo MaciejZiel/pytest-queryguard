@@ -13,7 +13,8 @@ click through a development server or a staging environment.
 It ships from 0.5.0 on. Its names, settings, reports and the panel's JSON
 follow the [deprecation policy](stability.md#the-in-application-mode), as
 the pytest plugin does; only [findings in the page](#findings-in-the-page)
-(`page_report`) is still experimental.
+(`page_report`) and [a sync Session in async code](#a-sync-session-in-async-code)
+(`sync_in_async`) are still experimental.
 
 **In short:** call `queryguard.watch(engine)` at startup and add
 `QueryGuardASGI` (FastAPI, Starlette, any ASGI app) or `QueryGuardWSGI`
@@ -397,6 +398,7 @@ middleware takes them as keys of `QUERYGUARD_APP` ([Django](#django)).
 | `sample_rate` | 1.0 | Fraction of requests measured, from 0 to 1 |
 | `min_db_time` | 0.0 | Seconds of database time below which a request's N+1 rules do not run |
 | `page_report` | `"off"` | Since 0.8.0, experimental. `"footer"` or `"console"`: add a request's findings to its own HTML page (see [Findings in the page](#findings-in-the-page)) |
+| `sync_in_async` | `"off"` | Since 1.3.0, experimental. `"on"`: report a sync SQLAlchemy `Session` used inside a running event loop; SQLAlchemy engines only, so it finds nothing under WSGI or in Django's ORM (see [A sync Session in async code](#a-sync-session-in-async-code)) |
 
 The rules are the plugin's; see [How detection works](how-detection-works.md).
 The missing-index check does not run in the application.
@@ -479,6 +481,41 @@ finding's own statements, which queryguard does not total: an N+1 of five
 fast lazy loads in a request with one slow query is still reported. Such a
 request has no findings, and it is reported only when it is over its budget;
 budgets do not depend on `min_db_time`.
+
+### A sync Session in async code
+
+Since 1.3.0. Experimental, like the
+[`sync-in-async`](how-detection-works.md#sync-in-async) kind itself (see
+[Stability](stability.md#experimental)). Off by default:
+
+```python
+app.add_middleware(queryguard.QueryGuardASGI, sync_in_async="on")
+```
+
+A plain `Session` in an `async def` endpoint runs its statements on the
+event loop's thread, and the loop serves no other request until the
+database answers. With `sync_in_async="on"`, each statement of a watched
+sync engine that runs while an asyncio event loop is running in its thread
+is marked, and the request gets one `sync-in-async` finding per application
+function, labelled as in tests: the `async def` of the application nearest
+to the statements (the endpoint, middleware or dependency to change, with a
+sync helper that ran them in the `first at` line), else their first
+application function, else the request's endpoint (a lazy load while
+FastAPI serializes the response). It goes to the `report` targets, the
+panel and the page like any other finding. As in tests,
+`AsyncSession` and `AsyncEngine` (on an async driver) are not reported, nor
+is a plain `def` endpoint, which Starlette and FastAPI run in a worker
+thread, nor work handed to `asyncio.to_thread()` or `run_in_threadpool()`.
+`with ignore("sync-in-async"):` leaves out a block, and `min_db_time` skips
+it as it skips the N+1 rules.
+
+The marked statements are kept in the request's own collector (see
+[Concurrent requests](#concurrent-requests)), so a blocking request does not
+put findings on another one running at the same time. The setting works for
+`track()` units too, such as an `async with track(...)` around a job in an
+asyncio worker. WSGI applications run without an event loop and get no
+finding. The check covers SQLAlchemy engines only: in a Django project,
+the ORM raises `SynchronousOnlyOperation` in async code by itself.
 
 ## Reporting to OpenTelemetry and Sentry
 

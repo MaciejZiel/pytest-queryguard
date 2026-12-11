@@ -66,6 +66,7 @@ from .events import (
     CAUSE_EXPIRED,
     CAUSE_POLYMORPHIC,
     CAUSE_REFRESH,
+    CAUSE_UNLOADED,
     CallSite,
     ColumnLoadEvent,
     LoopSite,
@@ -323,7 +324,8 @@ def _note_read(statement: Any, site: CallSite | None) -> None:
         if len(_reads) < _MAX_READS:
             _reads[key] = (statement, site)
         _last_read = (statement, site)
-    elif entry[1] is site:
+    elif entry[1] == site:  # the same line, whichever line called it
+        _reads[key] = (statement, site)
         _last_read = (statement, site)
     else:
         _reads[key] = (statement, _AMBIGUOUS)
@@ -616,7 +618,7 @@ def column_load_of(
     elif instance.expired:
         cause, names = CAUSE_EXPIRED, ()
     elif only and set(only) <= instance.expired_attributes:
-        cause, names = CAUSE_EXPIRED, ()
+        cause, names = CAUSE_UNLOADED, ()
         base = _unselected_subclass_base(instance, only)
         if base is not None:
             cause = CAUSE_POLYMORPHIC
@@ -638,6 +640,7 @@ def column_load_of(
         entry=origin.entry,
         test_code=origin.test_code,
         call=origin.call,
+        path=origin.path,
     )
     return instance, load
 
@@ -721,6 +724,7 @@ def _relationship_load(
         origin.entry,
         origin.test_code,
         call=origin.call,
+        path=origin.path,
     )
 
 

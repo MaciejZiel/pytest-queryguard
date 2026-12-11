@@ -11,6 +11,8 @@ from .blocks import IgnoreBlock, Sieve, covering
 from .collector import QueryCollector, boundary
 from .events import (
     CAUSE_DEFERRED,
+    CAUSE_EXPIRED,
+    CAUSE_UNLOADED,
     ORM_SQLALCHEMY,
     CallSite,
     ColumnLoadEvent,
@@ -377,21 +379,38 @@ def _driven(items: Sequence[Any], key: Callable[[Any], object] = id) -> bool:
     It does when each of them ran in a call that test code made into the
     application (``StatementEvent.call``: a pass of a loop in the test, a
     fixture or a factory making its objects one by one, a test helper called
-    per case), and each call ran one of them (distinct by ``key``): the
-    application does the work once per call, as it does in production for
-    each request or job. A call that ran two is a loop (or a repetition) of
-    the application itself, however short, and keeps the finding the
-    application's.
+    per case), more than one call took part, and no call ran them in a loop
+    of its own: within one call, each line of the application (``_line_of``)
+    ran one of them (distinct by ``key``). The application does a fixed
+    amount of work per call, once or once on each of a few lines (a release
+    that reads the talks of the new schedule and of the previous one), as it
+    does in production for each request or job. A call that ran two at one
+    line is a loop (or a repetition) of the application itself, however
+    short, and keeps the finding the application's; so does a call whose
+    lines part at a call of another function, a method per item
+    (``_dispatched``).
     """
-    calls: dict[int, object] = {}
+    calls: dict[int, dict[object, object]] = {}
     for item in items:
         call = item.call
         if call is None:
             return False
+        lines = calls.setdefault(call, {})
         value = key(item)
-        if calls.setdefault(call, value) != value:
+        if lines.setdefault(_line_of(item), value) != value:
             return False
-    return len(calls) > 1
+    if len(calls) < 2:
+        return False
+    for lines in calls.values():
+        if len(lines) > 1 and _dispatched({p for p in lines if p is not None}):
+            return False
+    return True
+
+
+def _line_of(item: Any) -> object:
+    """Where in one call of the application ``item`` ran (see _driven): its
+    call path (``StatementEvent.path``, ``RelationshipLoadEvent.path``)."""
+    return item.path
 
 
 def _hidden(
@@ -622,11 +641,18 @@ def _column_load_findings(
             attrs = load.attributes
         # subclass columns left out by queries of two base classes need the
         # option on each query: one finding per queried class
-        key = (load.owner, attrs, load.cause, load.base, load.single_table)
+        # whole instances and some columns expired count together; the
+        # finding is "expired" only when every load was a whole instance
+        cause = CAUSE_EXPIRED if load.cause == CAUSE_UNLOADED else load.cause
+        key = (load.owner, attrs, cause, load.base, load.single_table)
         groups.setdefault(key, []).append(load)
     units = _units(collector, scoped)
     found: list[ColumnLoadFinding] = []
     for (owner, attrs, cause, base, single_table), all_loads in groups.items():
+        if cause == CAUSE_EXPIRED and any(
+            load.cause == CAUSE_UNLOADED for load in all_loads
+        ):
+            cause = CAUSE_UNLOADED
         label = _column_label(owner, attrs, cause)
         best: list[ColumnLoadEvent] | None = None
         best_keys = 0

@@ -68,7 +68,31 @@ def test_repeat_message() -> None:
         f"  kind: repeated-statement  label: {sql}",
         "  docs: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#repeated-statement",
         "  fix: fetch all rows in one query (WHERE id IN (...)) instead of in a loop",
+        "       here: WHERE customer.id IN (...) with every value, then match",
+        "       the rows on customer.id",
     ]
+
+
+@pytest.mark.parametrize(
+    ("sql", "column"),
+    [
+        ('SELECT "t"."id" FROM "t" WHERE "t"."id" = %s LIMIT ?', "t.id"),
+        ("SELECT t.id FROM t WHERE t.x = :x_1", "t.x"),
+        ("SELECT u.id FROM users AS u WHERE u.email = $1 ORDER BY u.id", "u.email"),
+        ("SELECT t.id FROM t WHERE t.x = ? AND t.y = ?", None),
+        ("SELECT t.id FROM t WHERE t.x > ?", None),
+        ("SELECT t.id FROM t WHERE t.a IN (SELECT b.a FROM b WHERE b.c = ?)", None),
+    ],
+)
+def test_the_repeat_fix_names_a_single_key_column(sql: str, column: str | None) -> None:
+    lines = format_findings([RepeatFinding(sql, 5, None)]).splitlines()
+    named = [line for line in lines if line.startswith("       here:")]
+    if column is None:
+        assert named == []
+    else:
+        assert named == [
+            f"       here: WHERE {column} IN (...) with every value, then match"
+        ]
 
 
 @pytest.mark.parametrize(

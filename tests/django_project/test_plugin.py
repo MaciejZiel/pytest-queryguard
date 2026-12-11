@@ -476,6 +476,82 @@ def test_a_loop_of_the_test_that_calls_the_application_once_per_pass(
     )
 
 
+TEST_LOOPS_OVER_LINES = """
+import os
+import sys
+
+from tests.django_project.library.models import Book, Tag
+from tests.django_project.library.seed import seed
+from tests.django_project.library.services import place_order, shelf_changes
+
+
+def test_two_lookups_per_call(db):
+    seed()
+    for pk in range(1, 7):
+        assert place_order(pk)
+
+
+def test_two_relationship_loads_per_call(db):
+    seed()
+    for author_id in range(2, 7):
+        shelf_changes(author_id)
+
+
+def test_a_receiver_of_an_installed_library(db):
+    seed()
+    sys.path.insert(0, os.path.abspath("venv/lib/site-packages"))
+    import fakeaudit
+
+    tag = Tag.objects.create(name="new")
+    try:
+        for book in Book.objects.all()[:6]:
+            book.tags.add(tag)
+    finally:
+        fakeaudit.disconnect()
+"""
+
+FAKE_AUDIT = """
+from django.db.models.signals import m2m_changed
+
+from tests.django_project.library.models import Tag
+
+
+def log_m2m_changes(sender, instance, action, pk_set, **kwargs):
+    if action == "post_add":
+        list(Tag.objects.filter(pk__in=pk_set))
+
+
+m2m_changed.connect(log_m2m_changes, dispatch_uid="fakeaudit")
+
+
+def disconnect():
+    m2m_changed.disconnect(dispatch_uid="fakeaudit")
+"""
+
+
+def test_a_loop_of_the_test_over_calls_that_query_on_separate_lines(
+    project: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # pretalx: each release that a loop of the test makes reads the talks of
+    # two schedules on lines of their own; paperless-ngx: a loop of the test
+    # adds a tag to each document, and the audit log's receiver (an
+    # installed library, not the project) runs a query per call. The
+    # repetition is the test code's: left out by default.
+    monkeypatch.setenv("PYTEST_ADDOPTS", INNER_ADDOPTS)
+    audit = project.path / "venv" / "lib" / "site-packages" / "fakeaudit"
+    audit.mkdir(parents=True)
+    (audit / "__init__.py").write_text(FAKE_AUDIT)
+    project.makepyfile(test_lines=TEST_LOOPS_OVER_LINES)
+    result = _run(project, "test_lines.py", "--queryguard-json=out.json")
+    result.assert_outcomes(passed=3)
+    tests = json.loads((project.path / "out.json").read_text())["tests"]
+    assert all(value["findings"] == [] for value in tests.values())
+    result.stdout.fnmatch_lines(["*N+1 findings in test code left out (3 tests)*"])
+    failed = _run(project, "test_lines.py", "-o", "queryguard_test_code=fail")
+    failed.assert_outcomes(failed=3)
+    failed.stdout.fnmatch_lines(["*Author.books was lazy-loaded*"])
+
+
 THREADS = """
 import threading
 

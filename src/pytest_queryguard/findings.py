@@ -102,7 +102,7 @@ class Finding:
     ``kind`` and ``label`` say what was found: for ``relationship-load`` the
     relationship (``Order.customer``), for ``repeated-statement`` the
     normalized statement, for ``column-load`` the class and the deferred
-    attributes (``Child.blob``) or its cause (``Parent (expired)``), for ``write-loop`` the normalized
+    attributes (``Child.blob``) or its cause (``Parent (expired)``, ``Parent (deferred or expired)``), for ``write-loop`` the normalized
     INSERT, UPDATE or DELETE, for ``unused-eager-load`` the relationship
     (``Order.customer``), for ``unused-columns`` the class (``Customer``), for ``queryset-len``
     the call and the model (``len(Book)``, ``bool(Book)``), for
