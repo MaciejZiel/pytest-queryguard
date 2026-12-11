@@ -23,8 +23,8 @@ class CallSite:
 
     ``callers`` are the application lines that called it, innermost first, up
     to the test (``queryguard_stack_depth`` of them), as seen the first time
-    the line ran in the measurement. They are not part of the location's
-    identity.
+    the line ran along the same callers in the measurement. They are not
+    part of the location's identity.
     """
 
     filename: str
@@ -37,9 +37,8 @@ class CallSite:
 class LoopSite:
     """Where a statement that blocked a running event loop ran (sync_in_async.py).
 
-    ``site`` is the first application frame, with the callers of this run
-    (a ``CallSite`` shared by the runs of one line has the callers of its
-    first run, which may be another path: a worker thread's). ``function``
+    ``site`` is the first application frame, with the callers of this run.
+    ``function``
     is what a fix changes: the application's ``async def`` (or async
     generator) nearest to the statement on the stack, at its running line.
     With none on the stack and no ``site`` either (no line of the
@@ -181,7 +180,11 @@ def read_key(load: RelationshipLoadEvent) -> object:
 
 # What made the instance load columns again.
 CAUSE_DEFERRED = "deferred"  # a deferred column, or one a query option left out
-CAUSE_EXPIRED = "expired"  # expired by commit(), expire() or expire_all()
+CAUSE_EXPIRED = "expired"  # the whole instance: commit(), expire(obj) or expire_all()
+# Some columns only: a session.expire(obj, [names]), or a query whose rows did
+# not have them (from_statement(), an aliased subquery). SQLAlchemy marks both
+# the same way, so the plugin does not tell them apart.
+CAUSE_UNLOADED = "deferred or expired"
 CAUSE_REFRESH = "refresh"  # session.refresh() without attribute names
 # columns of a subclass that a query of its base class did not select
 # (joined- or single-table inheritance without with_polymorphic)

@@ -108,6 +108,12 @@ pip install "pytest-queryguard[django]"
 python manage.py test
 ```
 
+Use this runner, not pytest-django, when the settings switch to test values
+by looking at the command line (`if sys.argv[1:2] == ["test"]:`, as
+healthchecks does for its mail settings and fast password hasher): under
+pytest those overrides never apply, and tests fail or slow down for reasons
+that have nothing to do with the plugin.
+
 `QueryGuardRunner` is Django's `DiscoverRunner` with each test measured as
 the pytest plugin measures it: `setUp()`, the test method, `tearDown()` and
 the cleanups. `setUpClass()`, `setUpTestData()` and Django's own database

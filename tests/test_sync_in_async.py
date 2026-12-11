@@ -569,7 +569,7 @@ def test_blocking_needs_a_running_loop_and_a_sync_driver() -> None:
         here = sync_in_async._blocks_loop(sync)
         elsewhere = await asyncio.to_thread(sync_in_async._blocks_loop, sync)
         # this coroutine is test code, of no request: nothing is reported
-        reported = sync_in_async._blocking(sync)
+        reported = sync_in_async._check(sync) is not None
         return here, elsewhere, sync_in_async._blocks_loop(async_), reported
 
     test_code = callsite.TestCode()
