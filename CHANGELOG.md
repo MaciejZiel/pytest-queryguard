@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-11
+
+Fixes for `manage.py test`: a test that fails, raises or skips on its own is
+reported for its own outcome alone, and a loop in a test method is no longer
+reported as the application's N+1 under `python manage.py test`. Empty ini
+values under pytest 7 no longer stop the run, and a `column-load` finding for
+partly expired instances is labelled `(deferred or expired)`.
+
 ### Changed
 
 - A `column-load` finding for columns that are marked expired while the rest of the instance is loaded is labelled `Model (deferred or expired)` instead of `Model (expired)`, with a hint that names both fixes. SQLAlchemy marks the columns the same way after `session.expire(obj, ["name"])` and after a query whose rows did not have them (`from_statement()` with fewer columns, an entity aliased to a subquery), so `(expired)` and its `expire_on_commit=False` hint were misleading for the second case. Whole instances expired by `commit()`, `expire(obj)` or `expire_all()` keep the `(expired)` label. Reloads of both kinds of one class still count together towards `queryguard_column_load_threshold`. An ignore pattern or baseline entry written for the old label of such a finding needs the new one.
@@ -3603,7 +3611,8 @@ First release.
 - An internal error disables the plugin with a single warning instead of
   failing the test suite.
 
-[Unreleased]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.0rc3...v1.2.0
 [1.2.0rc3]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.0rc2...v1.2.0rc3
 [1.2.0rc2]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.0rc1...v1.2.0rc2
