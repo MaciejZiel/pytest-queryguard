@@ -296,6 +296,29 @@ def test_instances_and_querysets_still_pickle_and_copy() -> None:
     assert clone.pk == books[1].pk
 
 
+def test_a_copied_prefetch_keeps_its_own_results() -> None:
+    # TestCase.setUpTestData deep-copies its attributes for each test; the
+    # copy of a prefetched relation must fetch into itself (django-zeal#89)
+    with measure():
+        author = Author.objects.prefetch_related("books").get(pk=1)
+        clone = copy.deepcopy(author)
+        books = [b.pk for b in clone.books.all()]
+    assert books == [b.pk for b in author.books.all()] == [1, 2, 3]
+
+
+def test_iterating_a_prefetch_leaves_its_filter_deferred() -> None:
+    # a copy saved as a new row must not get the original row's related
+    # objects: the related manager's filter stays deferred (django-zeal#90)
+    with measure():
+        original = Author.objects.prefetch_related("books").get(pk=1)
+        assert len(list(original.books.all())) == 3
+        clone = copy.deepcopy(original)
+        clone.pk = None
+        clone._state.adding = True
+        clone.save()
+        assert clone.books.count() == 0
+
+
 def test_instances_are_never_compared() -> None:
     owner = Author.objects.get(pk=1)
     for i in range(3):

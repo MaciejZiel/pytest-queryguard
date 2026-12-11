@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import inspect
+import sys
+from collections.abc import Iterator
 
 import pytest
 
 from pytest_queryguard.callsite import find_callsite
+from pytest_queryguard.events import CallSite
 
 
 def test_callsite_points_to_test_file() -> None:
@@ -108,6 +111,130 @@ def test_different_lines_give_different_callsites() -> None:
     assert first is not None and second is not None
     assert first != second
     assert second.lineno == first.lineno + 1
+
+
+def _where() -> object:
+    return find_callsite()
+
+
+def test_a_line_called_from_two_places_has_the_callers_of_each() -> None:
+    first = _where()
+    second = _where()
+    assert isinstance(first, CallSite) and isinstance(second, CallSite)
+    assert first == second  # one location
+    assert first.callers and second.callers
+    assert second.callers[0].lineno == first.callers[0].lineno + 1
+
+
+def _through_helper() -> object:
+    return _where()
+
+
+def test_a_line_called_through_a_shared_helper_has_the_callers_of_each() -> None:
+    # both paths reach the line from the same helper's line: they differ
+    # further out, in a caller that is shown too
+    first = _through_helper()
+    second = _through_helper()
+    assert isinstance(first, CallSite) and isinstance(second, CallSite)
+    assert len(first.callers) >= 2 and len(second.callers) >= 2
+    assert first.callers[0] == second.callers[0]  # the helper's line
+    assert second.callers[1].lineno == first.callers[1].lineno + 1
+
+
+def _rows() -> Iterator[object]:
+    while True:
+        yield _where()
+
+
+def _resume(rows: Iterator[object]) -> object:
+    return next(rows)
+
+
+def _resume_again(rows: Iterator[object]) -> object:
+    return next(rows)
+
+
+def test_a_generator_resumed_from_two_places_has_the_callers_of_each() -> None:
+    # the generator's frame is the same object at the same instruction both
+    # times, but the frames above it are not
+    rows = _rows()
+    first = _resume(rows)
+    second = _resume_again(rows)
+    assert isinstance(first, CallSite) and isinstance(second, CallSite)
+    assert [c.function for c in first.callers[:2]] == ["_rows", "_resume"]
+    assert [c.function for c in second.callers[:2]] == ["_rows", "_resume_again"]
+
+
+def test_the_callers_shown_are_those_of_the_n_plus_one(
+    pytester: pytest.Pytester,
+) -> None:
+    # to_entity() reads the relationship for a new object in create(), then
+    # for each row of search(): the finding's callers are search's, not those
+    # of the create() that ran the line first
+    pytester.makepyfile(
+        appmod="""
+        from sqlalchemy import ForeignKey, create_engine, select
+        from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
+
+
+        class Base(DeclarativeBase):
+            pass
+
+
+        class Server(Base):
+            __tablename__ = "server"
+            id: Mapped[int] = mapped_column(primary_key=True)
+            tags: Mapped[list["Tag"]] = relationship()
+
+
+        class Tag(Base):
+            __tablename__ = "tag"
+            id: Mapped[int] = mapped_column(primary_key=True)
+            server_id: Mapped[int] = mapped_column(ForeignKey("server.id"))
+
+
+        engine = create_engine("sqlite://")
+        Base.metadata.create_all(engine)
+
+
+        def to_entity(server):
+            return [tag.id for tag in server.tags]
+
+
+        def create():
+            with Session(engine) as session:
+                server = Server()
+                session.add(server)
+                session.flush()
+                entity = to_entity(server)
+                session.commit()
+                return entity
+
+
+        def search():
+            with Session(engine) as session:
+                return [to_entity(s) for s in session.scalars(select(Server))]
+        """,
+        test_app="""
+        from appmod import create, search
+
+
+        def test_search():
+            create()
+            create()
+            search()
+        """,
+    )
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider")
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(
+        [
+            "*first at appmod.py:* in to_entity",
+            "*called from appmod.py:* in search",
+            "*called from test_app.py:* in test_search",
+        ]
+    )
+    assert "in create" not in result.stdout.str()
 
 
 def test_callsite_cache_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -278,4 +405,43 @@ def test_an_installed_app_under_the_venv_stdlib_prefix_is_a_library(
     assert not callsite._known_library(app)
     assert callsite._known_library(
         "/venv/lib/python3.13/site-packages/sqlalchemy/orm/session.py"
+    )
+
+
+SCRIPT = """
+import sys
+import unittest
+
+from pytest_queryguard import callsite
+
+
+class Walk(unittest.TestCase):
+    def test_walk(self):
+        names = [f.f_code.co_name for f in callsite._app_frames(sys._getframe())]
+        print("FRAMES", names)
+
+
+class AsyncWalk(unittest.IsolatedAsyncioTestCase):
+    async def test_walk(self):
+        names = [f.f_code.co_name for f in callsite._app_frames(sys._getframe())]
+        print("FRAMES", names)
+
+
+def main():
+    unittest.main(module=__name__, exit=False, verbosity=0)
+
+
+if __name__ == "__main__":
+    main()
+"""
+
+
+def test_the_walk_stops_at_unittest_without_pytest(pytester: pytest.Pytester) -> None:
+    # manage.py test and python -m unittest run tests with no pluggy frame
+    # above them: the script that started the run is not the application
+    pytester.makepyfile(walk=SCRIPT)
+    result = pytester.run(sys.executable, "walk.py")
+    frames = [line for line in result.outlines + result.errlines if "FRAMES" in line]
+    assert frames == ["FRAMES ['test_walk']", "FRAMES ['test_walk']"], (
+        result.outlines + result.errlines
     )
