@@ -1,11 +1,11 @@
 # pytest-queryguard
 
-[![CI](https://github.com/MaciejZiel/pytest-queryguard/actions/workflows/ci.yml/badge.svg)](https://github.com/MaciejZiel/pytest-queryguard/actions/workflows/ci.yml)
-[![PyPI](https://img.shields.io/pypi/v/pytest-queryguard)](https://pypi.org/project/pytest-queryguard/)
-[![Python](https://img.shields.io/pypi/pyversions/pytest-queryguard)](https://pypi.org/project/pytest-queryguard/)
-[![License](https://img.shields.io/pypi/l/pytest-queryguard)](https://github.com/MaciejZiel/pytest-queryguard/blob/main/LICENSE)
+[![CI](https://github.com/MaciejZiel/pytest-queryguard/actions/workflows/ci.yml/badge.svg)](https://github.com/MaciejZiel/pytest-queryguard/actions/workflows/ci.yml) [![PyPI](https://img.shields.io/pypi/v/pytest-queryguard)](https://pypi.org/project/pytest-queryguard/)
+[![Python](https://img.shields.io/pypi/pyversions/pytest-queryguard)](https://pypi.org/project/pytest-queryguard/) [![License](https://img.shields.io/pypi/l/pytest-queryguard)](https://github.com/MaciejZiel/pytest-queryguard/blob/main/LICENSE)
 [![Docs](https://img.shields.io/badge/docs-maciejziel.github.io-blue)](https://maciejziel.github.io/pytest-queryguard/)
 <!-- mcp-name: io.github.MaciejZiel/pytest-queryguard (owner check of the MCP Registry, read from the PyPI description) -->
+
+![A test with an N+1 query fails under pytest-queryguard with the line to fix; after the fix it passes](https://raw.githubusercontent.com/MaciejZiel/pytest-queryguard/main/docs/assets/demo.gif)
 
 A pytest plugin that fails a test when the SQLAlchemy 2 or Django ORM code it runs sends one query per row (an
 N+1 query: a lazy load in a loop), and enforces query-count budgets (an `assertNumQueries` for SQLAlchemy).
