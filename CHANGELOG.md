@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-11
+
+Two fixes for `manage.py test`: a test that fails, raises or skips on its own
+is reported for its own outcome alone, and a loop in a test method is no
+longer reported as the application's N+1 under `python manage.py test`.
+
 ### Fixed
 
 - Under `manage.py test` (`QueryGuardRunner` and `QueryGuardTestCase`), a test that failed, raised or called `skipTest()` in its body, failed in `setUp()`, `tearDown()` or a cleanup, or had a failing subtest also got its N+1 report as an extra failure, so a skipped test failed and a failing one was reported twice. unittest sets `_outcome.success` back to true for each cleanup, and the analysis runs as one, so it saw every test as passed. It now reads the test's failures, errors and skips from the result (its events in a `--parallel` worker; on Python 3.10, from the outcome), as the docs always said: such a test is reported for its own outcome alone. `@expectedFailure` and `@skip` were not affected.
@@ -3598,7 +3604,8 @@ First release.
 - An internal error disables the plugin with a single warning instead of
   failing the test suite.
 
-[Unreleased]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.0rc3...v1.2.0
 [1.2.0rc3]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.0rc2...v1.2.0rc3
 [1.2.0rc2]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.0rc1...v1.2.0rc2
