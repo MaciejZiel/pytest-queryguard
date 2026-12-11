@@ -17,6 +17,7 @@ from __future__ import annotations
 import importlib
 import importlib.abc
 import importlib.machinery
+import itertools
 import sys
 from collections.abc import Sequence
 from types import ModuleType
@@ -135,6 +136,7 @@ def _sqlalchemy() -> None:
         # (callsite._known_library), which makes a test's own loop the
         # application's (callsite.Origin.test_code)
         callsite.reset_internal()
+        _check_sqlalchemy_version(sys.modules["sqlalchemy"])
         listeners = _module("listeners")
         listeners.install()
         if _index_check:
@@ -151,6 +153,32 @@ def _sqlalchemy() -> None:
                 sync_in_async.enable()
     except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
         errors.fail(exc, "SQLAlchemy listeners (install)")
+
+
+# The oldest SQLAlchemy the listeners work with (pyproject.toml, _compat.py).
+OLDEST_SQLALCHEMY = (2, 0, 13)
+
+
+def _check_sqlalchemy_version(module: ModuleType) -> None:
+    """Raise errors.UnsupportedVersion for a SQLAlchemy older than 2.0.13.
+
+    pip keeps it out, but ``--no-deps``, a conda environment or a vendored
+    copy can still pair the plugin with SQLAlchemy 1.4, whose ORM internals
+    differ: the listeners would fail on the first query with an error that
+    reads like a bug. A version that does not parse is let through.
+    """
+    version = getattr(module, "__version__", None)
+    if not isinstance(version, str):
+        return
+    parts = []
+    for piece in version.split(".")[:3]:
+        digits = "".join(itertools.takewhile(str.isdigit, piece))
+        if not digits:
+            return
+        parts.append(int(digits))
+    if tuple(parts) < OLDEST_SQLALCHEMY:
+        needed = ".".join(map(str, OLDEST_SQLALCHEMY))
+        raise errors.UnsupportedVersion("SQLAlchemy", version, needed)
 
 
 class _AfterImport(importlib.abc.MetaPathFinder):

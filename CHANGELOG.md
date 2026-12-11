@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The `sync-in-async` check runs in the in-application mode: `sync_in_async="on"` (a new `Settings` field, `"off"` by default, experimental) reports a sync SQLAlchemy `Session` or `Engine` used inside a running event loop on every request of `QueryGuardASGI` and in `track()` units, one finding per application function, labelled and located as in tests (the nearest `async def` of the application), in the log, warnings, report callables, the panel and the page. The marked statements stay in each request's own collector, so concurrent requests keep their own findings ([In-application mode](docs/in-app.md#a-sync-session-in-async-code)).
+
+### Fixed
+
+- With SQLAlchemy older than 2.0.13 (possible with `pip install --no-deps`, a conda environment or a vendored copy), the plugin stopped measuring at the first query with an internal error and asked for a bug report. It now checks the version before installing its listeners and says which version it needs and which it found, also in the warnings and errors of `record_queries()`, `assert_no_nplusone()`, `assert_queries_do_not_grow()`, the `queryguard` fixture and `--queryguard-report`.
+
 ## [1.2.1] - 2026-12-11
 
 Fixes for `manage.py test`: a test that fails, raises or skips on its own is

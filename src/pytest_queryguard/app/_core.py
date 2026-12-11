@@ -45,6 +45,7 @@ Reporter = Callable[["RequestReport"], object]
 ReportTarget = str | Reporter
 _TARGETS = ("log", "warn")
 PAGE_REPORTS = ("off", "footer", "console")
+SYNC_IN_ASYNC_MODES = ("off", "on")
 _BAD_REPORT = "report must be 'log', 'warn', a callable or a sequence of them, got {!r}"
 
 
@@ -94,6 +95,11 @@ class Settings:
     middleware add a request's findings to its HTML response: as a footer
     element, or as a ``console.warn`` script (a footer when the response has
     a Content-Security-Policy). ``track()`` ignores it.
+
+    ``sync_in_async`` (``"off"`` or ``"on"``) adds the ``sync-in-async``
+    kind: a statement of a sync SQLAlchemy engine run while an asyncio event
+    loop is running in its thread (a sync ``Session`` in an ``async def``
+    endpoint), one finding per application function.
     """
 
     relationship_threshold: int = 2
@@ -109,6 +115,7 @@ class Settings:
     sample_rate: float = 1.0
     min_db_time: float = 0.0
     page_report: str = "off"
+    sync_in_async: str = "off"
     repeat_scope: str | None = None
 
     def __post_init__(self) -> None:
@@ -153,6 +160,11 @@ class Settings:
             raise ValueError(
                 f"page_report must be one of {', '.join(PAGE_REPORTS)}, "
                 f"got {self.page_report!r}"
+            )
+        if self.sync_in_async not in SYNC_IN_ASYNC_MODES:
+            raise ValueError(
+                f"sync_in_async must be one of {', '.join(SYNC_IN_ASYNC_MODES)}, "
+                f"got {self.sync_in_async!r}"
             )
         report = self.report
         if not isinstance(report, str) and not callable(report):
@@ -536,21 +548,27 @@ def _check(
     root = display_root()
     scope = SCOPE_SESSION if settings.scope == SCOPE_SESSION else SCOPE_TEST
     if report.db_time >= settings.min_db_time:
-        report.findings = tuple(
-            make_findings(
-                detect(
-                    collector,
-                    relationship_threshold=settings.relationship_threshold,
-                    repeat_threshold=settings.repeat_threshold,
-                    column_load_threshold=settings.column_load_threshold,
-                    small_repeat_threshold=settings.small_repeat_threshold,
-                    write_loop_threshold=settings.write_loop_threshold,
-                    scope=scope,
-                    sieve=Sieve(),
-                ),
-                cwd=root,
-            )
+        sieve = Sieve()
+        findings = make_findings(
+            detect(
+                collector,
+                relationship_threshold=settings.relationship_threshold,
+                repeat_threshold=settings.repeat_threshold,
+                column_load_threshold=settings.column_load_threshold,
+                small_repeat_threshold=settings.small_repeat_threshold,
+                write_loop_threshold=settings.write_loop_threshold,
+                scope=scope,
+                sieve=sieve,
+            ),
+            cwd=root,
         )
+        if settings.sync_in_async == "on" and collector.blocking:
+            # Only the SQLAlchemy listeners (_listeners.py) fill ``blocking``;
+            # imported here as the plugin imports its opt-in SQLAlchemy checks.
+            from .. import sync_in_async
+
+            findings.extend(sync_in_async.findings(collector, cwd=root, sieve=sieve))
+        report.findings = tuple(findings)
     if not report.problems:
         return
     parts = [f"queryguard: {report.name}"]

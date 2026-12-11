@@ -10,7 +10,7 @@ from .detectors import (
     WriteLoopFinding,
     normalize,
 )
-from .errors import Failure
+from .errors import Failure, UnsupportedVersion
 from .events import (
     CAUSE_DEFERRED,
     CAUSE_POLYMORPHIC,
@@ -983,8 +983,31 @@ def format_index_notes(
     return lines
 
 
+def disabled_warning(error: BaseException, failure: Failure | None) -> str:
+    """The QueryGuardInternalWarning text once a failure stopped measurement."""
+    if isinstance(error, UnsupportedVersion):
+        return f"pytest-queryguard disabled itself: {error}"
+    where = f" ({failure.source})" if failure is not None else ""
+    return (
+        f"pytest-queryguard disabled itself after an internal error: {error!r}{where}"
+    )
+
+
 def format_failure(failure: Failure) -> list[str]:
     """The session summary for a plugin error that stopped the measurement."""
+    if isinstance(failure.error, UnsupportedVersion):
+        old = failure.error
+        return [
+            (
+                f"pytest-queryguard needs {old.library} {old.needed} or newer; this "
+                f"environment has {old.library} {old.found}."
+            ),
+            (
+                "No test was checked for N+1 queries, budgets or missing indexes "
+                f"through {old.library}."
+            ),
+            f"Upgrade {old.library}, or run without the plugin (-p no:queryguard).",
+        ]
     lines = [
         f"pytest-queryguard stopped measuring after an error in the {failure.source}:",
         f"  {failure.summary}",
