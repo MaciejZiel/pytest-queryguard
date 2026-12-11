@@ -8,13 +8,13 @@
     "source": "github"
   },
   "websiteUrl": "https://maciejziel.github.io/pytest-queryguard/mcp.html",
-  "version": "1.1.0",
+  "version": "1.2.1",
   "packages": [
     {
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "pytest-queryguard",
-      "version": "1.1.0",
+      "version": "1.2.1",
       "runtimeHint": "python",
       "runtimeArguments": [
         {"type": "positional", "value": "-m"},
