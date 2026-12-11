@@ -158,8 +158,9 @@ also works outside pytest.
 ## The count must not grow: `assert_queries_do_not_grow()`
 
 Since 1.1.0. A list should send the same number of statements for 1 row as
-for 10. `assert_queries_do_not_grow(fn, sizes=(1, 10), *, setup=None)` runs
-`fn` once per size, each run in its own `record_queries()` block, and raises
+for 10.
+`assert_queries_do_not_grow(fn, sizes=(1, 10), *, setup=None, allow_empty=None)`
+runs `fn` once per size, each run in its own `record_queries()` block, and raises
 `QueryBudgetExceeded` when a statement (its shape without literals and
 parameters, its line and the relationship it loaded) runs more often at a
 larger size than at the smallest one:
@@ -197,6 +198,14 @@ def test_list_orders_does_not_grow(make_session):
   awaited; `fn` and `setup` may be coroutine functions or plain functions,
   and what they return is awaited when it is awaitable. The sync version
   raises `TypeError` when `fn` or `setup` returns an awaitable.
+- `allow_empty` (since 1.3.0): what happens when no statement ran at any
+  size, so nothing was compared (a mock, a cache, a connection the plugin does
+  not see; BEGIN, COMMIT and SAVEPOINT do not count). `None`, the default,
+  issues a `QueryGuardWarning` at the caller's line that names the likely
+  causes (under pytest, `queryguard_empty_growth = fail` or `off` changes
+  that for every call); `False` raises `QueryBudgetExceeded`; `True` passes
+  without a warning. No statement at some sizes only is not reported. See
+  [When no statement runs](recipes-query-count-scaling.md#when-no-statement-runs).
 - After an internal error it raises `RuntimeError` instead of comparing
   counts that may be incomplete, like `assert_no_nplusone()`.
 

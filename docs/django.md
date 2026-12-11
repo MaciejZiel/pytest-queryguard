@@ -108,6 +108,12 @@ pip install "pytest-queryguard[django]"
 python manage.py test
 ```
 
+Use this runner, not pytest-django, when the settings switch to test values
+by looking at the command line (`if sys.argv[1:2] == ["test"]:`, as
+healthchecks does for its mail settings and fast password hasher): under
+pytest those overrides never apply, and tests fail or slow down for reasons
+that have nothing to do with the plugin.
+
 `QueryGuardRunner` is Django's `DiscoverRunner` with each test measured as
 the pytest plugin measures it: `setUp()`, the test method, `tearDown()` and
 the cleanups. `setUpClass()`, `setUpTestData()` and Django's own database
@@ -273,7 +279,9 @@ whole. With `queryguard_scope = session`, statements outside a request also
 count per database connection, as a Session does for SQLAlchemy. Requests of
 the `AsyncClient` (and of an ASGI handler) count on their own too, on every
 supported Django version, and so do the requests of the live server
-(`live_server`, `LiveServerTestCase`), each in a thread of the server. A
+(`live_server`, `LiveServerTestCase`), each in a thread of the server, and
+the calls of django-ninja's `TestClient` and `TestAsyncClient`, which call the
+operation without Django's handler. A
 thread that runs test code (its target is a function of the test: a helper
 that runs a function in five threads to test a race) is a unit of its own as
 well, on its connection; a thread whose target is a function of the

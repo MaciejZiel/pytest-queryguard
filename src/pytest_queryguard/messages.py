@@ -10,11 +10,12 @@ from .detectors import (
     WriteLoopFinding,
     normalize,
 )
-from .errors import Failure
+from .errors import Failure, UnsupportedVersion
 from .events import (
     CAUSE_DEFERRED,
     CAUSE_POLYMORPHIC,
     CAUSE_REFRESH,
+    CAUSE_UNLOADED,
     ORM_DJANGO,
     Advice,
     CallSite,
@@ -491,6 +492,16 @@ def _column_block(
                 ".execution_options(populate_existing=True)"
             ),
         ]
+    elif finding.cause == CAUSE_UNLOADED:
+        head = (
+            f"  {owner} loaded columns on their own {count} (deferred or expired: "
+            "the query that loaded the instances left them out, or expire() "
+            "named them)"
+        )
+        fix = [
+            "  fix: select the columns in the statement or subquery the instances",
+            "       were loaded from, or do not expire() them before they are read",
+        ]
     else:
         head = (
             f"  {owner} had its columns reloaded {count}, "
@@ -857,6 +868,46 @@ def format_growth(
     return "\n".join(lines)
 
 
+def format_empty_growth(sizes: Iterable[int], *, fail: bool) -> str:
+    """``assert_queries_do_not_grow()`` when no statement ran at any size.
+
+    ``fail``: the text of the failure (``allow_empty=False``), not of the
+    warning that says how to make it one.
+    """
+    listed = ", ".join(str(size) for size in sizes)
+    lines = [
+        (
+            f"queryguard: no SQL statement ran at any size ({listed}): "
+            "there is nothing to compare"
+        ),
+        "",
+        "  The code sent no statement (BEGIN, COMMIT or SAVEPOINT at most)",
+        "  through SQLAlchemy or Django in this process, so a count that grows",
+        "  with the rows would not show. Usually:",
+        "  - a mock or a fake stands in for the database or the repository",
+        "  - a cache answered, filled before the first size or shared by all",
+        "  - the code talks to the database without SQLAlchemy or Django (a",
+        "    DB-API connection of its own) or in another process",
+        "  - fn returned a query that nothing ran: return its rows (.all())",
+        "",
+        "  Pass allow_empty=True when no statement is expected.",
+    ]
+    if not fail:
+        lines.extend(
+            [
+                "  Pass allow_empty=False to fail the test instead of warning;",
+                "  queryguard_empty_growth = fail or off sets it for every test.",
+            ]
+        )
+    lines.extend(
+        [
+            "",
+            f"  docs: {DOCS_URL}recipes-query-count-scaling.html#when-no-statement-runs",
+        ]
+    )
+    return "\n".join(lines)
+
+
 def _verification_line(verification: Verification) -> str:
     if verification.error is not None:
         return f"  hypopg: could not verify this index: {_truncate(verification.error)}"
@@ -998,8 +1049,31 @@ def format_index_notes(
     return lines
 
 
+def disabled_warning(error: BaseException, failure: Failure | None) -> str:
+    """The QueryGuardInternalWarning text once a failure stopped measurement."""
+    if isinstance(error, UnsupportedVersion):
+        return f"pytest-queryguard disabled itself: {error}"
+    where = f" ({failure.source})" if failure is not None else ""
+    return (
+        f"pytest-queryguard disabled itself after an internal error: {error!r}{where}"
+    )
+
+
 def format_failure(failure: Failure) -> list[str]:
     """The session summary for a plugin error that stopped the measurement."""
+    if isinstance(failure.error, UnsupportedVersion):
+        old = failure.error
+        return [
+            (
+                f"pytest-queryguard needs {old.library} {old.needed} or newer; this "
+                f"environment has {old.library} {old.found}."
+            ),
+            (
+                "No test was checked for N+1 queries, budgets or missing indexes "
+                f"through {old.library}."
+            ),
+            f"Upgrade {old.library}, or run without the plugin (-p no:queryguard).",
+        ]
     lines = [
         f"pytest-queryguard stopped measuring after an error in the {failure.source}:",
         f"  {failure.summary}",
