@@ -15,6 +15,7 @@ from .events import (
     CAUSE_DEFERRED,
     CAUSE_POLYMORPHIC,
     CAUSE_REFRESH,
+    CAUSE_UNLOADED,
     ORM_DJANGO,
     Advice,
     CallSite,
@@ -464,6 +465,16 @@ def _column_block(
                 f"       select({owner}).where({owner}.id.in_(ids))"
                 ".execution_options(populate_existing=True)"
             ),
+        ]
+    elif finding.cause == CAUSE_UNLOADED:
+        head = (
+            f"  {owner} loaded columns on their own {count} (deferred or expired: "
+            "the query that loaded the instances left them out, or expire() "
+            "named them)"
+        )
+        fix = [
+            "  fix: select the columns in the statement or subquery the instances",
+            "       were loaded from, or do not expire() them before they are read",
         ]
     else:
         head = (
