@@ -10,7 +10,7 @@ from .detectors import (
     WriteLoopFinding,
     normalize,
 )
-from .errors import Failure
+from .errors import Failure, UnsupportedVersion
 from .events import (
     CAUSE_DEFERRED,
     CAUSE_POLYMORPHIC,
@@ -284,9 +284,35 @@ def django_lookup(finding: RelationshipFinding) -> tuple[str, str, str]:
     else:
         root = owner
     steps.append((name, finding.scalar))
+    return root, *_django_method_lookup(steps)
+
+
+def _django_method_lookup(steps: Sequence[tuple[str, bool]]) -> tuple[str, str]:
+    """(method, lookup) loading the ``(name, scalar)`` steps from a query."""
     single = all(scalar for _, scalar in steps)
     method = "select_related" if single else "prefetch_related"
-    return root, method, "__".join(step for step, _ in steps)
+    return method, "__".join(step for step, _ in steps)
+
+
+def django_loader_query(
+    root: str,
+    path: Sequence[tuple[str, bool]],
+    manager: str = "objects",
+    lookups: Sequence[str] = (),
+) -> str:
+    """``Root.objects.select_related("a__b")`` loading each ``(label, scalar)`` step.
+
+    The Django fix of the static check (``pytest_queryguard.lint``), as the
+    plugin writes it: ``prefetch_related`` when a step is to-many.
+    ``manager``: the manager the query starts from. ``lookups``: the steps
+    as select_related() names them (the query name of a reverse one-to-one),
+    when they differ from the attributes of the labels.
+    """
+    steps = [(label.partition(".")[2], scalar) for label, scalar in path]
+    method, lookup = _django_method_lookup(steps)
+    if method == "select_related" and len(lookups) == len(steps):
+        lookup = "__".join(lookups)
+    return f'{root}.{manager}.{method}("{lookup}")'
 
 
 def _django_relationship_fix(finding: RelationshipFinding) -> list[str]:
@@ -842,6 +868,46 @@ def format_growth(
     return "\n".join(lines)
 
 
+def format_empty_growth(sizes: Iterable[int], *, fail: bool) -> str:
+    """``assert_queries_do_not_grow()`` when no statement ran at any size.
+
+    ``fail``: the text of the failure (``allow_empty=False``), not of the
+    warning that says how to make it one.
+    """
+    listed = ", ".join(str(size) for size in sizes)
+    lines = [
+        (
+            f"queryguard: no SQL statement ran at any size ({listed}): "
+            "there is nothing to compare"
+        ),
+        "",
+        "  The code sent no statement (BEGIN, COMMIT or SAVEPOINT at most)",
+        "  through SQLAlchemy or Django in this process, so a count that grows",
+        "  with the rows would not show. Usually:",
+        "  - a mock or a fake stands in for the database or the repository",
+        "  - a cache answered, filled before the first size or shared by all",
+        "  - the code talks to the database without SQLAlchemy or Django (a",
+        "    DB-API connection of its own) or in another process",
+        "  - fn returned a query that nothing ran: return its rows (.all())",
+        "",
+        "  Pass allow_empty=True when no statement is expected.",
+    ]
+    if not fail:
+        lines.extend(
+            [
+                "  Pass allow_empty=False to fail the test instead of warning;",
+                "  queryguard_empty_growth = fail or off sets it for every test.",
+            ]
+        )
+    lines.extend(
+        [
+            "",
+            f"  docs: {DOCS_URL}recipes-query-count-scaling.html#when-no-statement-runs",
+        ]
+    )
+    return "\n".join(lines)
+
+
 def _verification_line(verification: Verification) -> str:
     if verification.error is not None:
         return f"  hypopg: could not verify this index: {_truncate(verification.error)}"
@@ -983,8 +1049,31 @@ def format_index_notes(
     return lines
 
 
+def disabled_warning(error: BaseException, failure: Failure | None) -> str:
+    """The QueryGuardInternalWarning text once a failure stopped measurement."""
+    if isinstance(error, UnsupportedVersion):
+        return f"pytest-queryguard disabled itself: {error}"
+    where = f" ({failure.source})" if failure is not None else ""
+    return (
+        f"pytest-queryguard disabled itself after an internal error: {error!r}{where}"
+    )
+
+
 def format_failure(failure: Failure) -> list[str]:
     """The session summary for a plugin error that stopped the measurement."""
+    if isinstance(failure.error, UnsupportedVersion):
+        old = failure.error
+        return [
+            (
+                f"pytest-queryguard needs {old.library} {old.needed} or newer; this "
+                f"environment has {old.library} {old.found}."
+            ),
+            (
+                "No test was checked for N+1 queries, budgets or missing indexes "
+                f"through {old.library}."
+            ),
+            f"Upgrade {old.library}, or run without the plugin (-p no:queryguard).",
+        ]
     lines = [
         f"pytest-queryguard stopped measuring after an error in the {failure.source}:",
         f"  {failure.summary}",
