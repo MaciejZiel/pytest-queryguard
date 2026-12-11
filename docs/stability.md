@@ -91,10 +91,11 @@ release.
 
 | What | Format key | Public | Not public |
 |---|---|---|---|
-| Baseline file (`--queryguard-baseline`, see [Baseline](baseline.md)) | `"version": 1` | `findings`, each with `kind`, `label`, `file`, `function` (the identity of a finding; since 1.1.0 the label of a `repeated-statement`, `write-loop` or `missing-index` entry is written and compared without what depends on the database, and a label in the full form still matches, see [Baseline](baseline.md#what-an-entry-is)) | the order of the entries |
+| Baseline file (`--queryguard-baseline`, see [Baseline](baseline.md)) | `"version": 1` | `findings`, each with `kind`, `label`, `file`, `function` (the identity of a finding; since 1.1.0 the label of a `repeated-statement`, `write-loop` or `missing-index` entry is written and compared without what depends on the database, since 1.3.0 also without the column list of a SELECT, and a label in the full form still matches, see [Baseline](baseline.md#what-an-entry-is)) | the order of the entries |
 | Budget file (`--queryguard-budgets`, see [Budgets](budgets.md#lock-todays-counts-the-budget-file)) | `"format": 1` | `budgets`: test node id to a number of queries | the order of the entries |
 | Query counts (`--queryguard-json`, see [CI](ci.md#query-counts-as-json)) | `"format": 1` | the keys documented there: `tool`, `complete`, and per test `statements`, `by_verb`, `db_time`, `truncated`, `max_queries_marker`, `findings` (`kind`, `label`, `count`, `file`, `function`, `line`, `stack`, `baselined`) | `tool.version`, the text of a finding's `message`, the order of tests and findings |
 | SARIF file (`--queryguard-sarif`, see [SARIF](sarif.md)) | SARIF 2.1.0 | the rule ids `queryguard/<kind>`, one per finding kind; the fingerprint key `queryguardIdentity/v1` in `partialFingerprints` and the identity it hashes, so code scanning alerts stay the same alerts after an upgrade; the result `properties` `count`, `label`, `tests` and `peakCount` | rule names, descriptions and help, message text, `primaryLocationLineHash`, `codeFlows`, `fixes` (experimental, see below) |
+| GitLab Code Quality report (`--queryguard-codequality`, since 1.3.0, see [CI](ci.md#gitlab-code-quality)) | none (a JSON array, GitLab's format) | the keys `description`, `check_name` (`queryguard/<kind>`), `fingerprint` (the same hash of the identity as the SARIF `queryguardIdentity/v1`, with the repository path of the file when pytest runs in a subdirectory), `severity` (`major`, `minor` or `info`, as documented there) and `location` (`path`, `lines.begin`) | the text of `description`, the order of the issues |
 | In-app panel's JSON (`<panel_path>/requests.json`, see [In-application mode](in-app.md#the-panel)) | `"format": 1` | `version`, `watched_engines` (the number of watched SQLAlchemy engines), `watched_django` (whether Django is watched), `internal_error` and `requests`, each request with the keys of `RequestReport.to_dict()`: `id`, `name`, `method`, `path`, `route`, `status`, `started`, `duration`, `statement_count`, `truncated`, `db_time`, `budget`, `over_budget`, `error`, `statements` (`sql`, `duration`, `relationship`, `file`, `line`, `function`) and `findings` (`kind`, `label`, `file`, `line`, `function`, `count`, `message`) | the value of `version` (the package version), the `message` text; the panel's own page is served by the same release and does not check `format` |
 
 A new fingerprint key (`queryguardIdentity/v2`) would close every open alert
@@ -110,6 +111,11 @@ The command-line tools:
   with the `--key` before `-->`), by which the action finds its own comment,
   are public. The rest of the Markdown report is written for people and is
   not.
+- `python -m pytest_queryguard.baseline_diff OLD NEW` (since 1.3.0, see
+  [Baseline](baseline.md#keep-it-from-growing-in-ci)): its arguments and its
+  exit status (0 when NEW adds no entry to OLD, 1 when it does, 2 when a file
+  cannot be read or the arguments are wrong) are public. What it prints is
+  written for people and is not.
 - `python -m pytest_queryguard.trend` and `python -m pytest_queryguard.lint`
   are experimental, see below.
 
@@ -140,13 +146,15 @@ follows them too:
   (`--no-queryguard-index-check`, `--no-queryguard-strict`,
   `--no-queryguard-show-patch`); of the two, the last one on the command line
   wins. Flags without an ini option (`--queryguard-report`,
-  `--queryguard-json`, `--queryguard-sarif`, `--queryguard-write-patch`, the
+  `--queryguard-json`, `--queryguard-sarif`, `--queryguard-codequality`,
+  `--queryguard-write-patch`, the
   two `--queryguard-update-*` flags) are about one run, not about the project.
 - Options with a fixed set of values ignore case and surrounding spaces.
   How strongly a check reports is always spelled `off`, `warn` or `fail`
   (`queryguard_mode`, `queryguard_cartesian_load`,
   `queryguard_unused_eager_load`, `queryguard_unused_columns`,
-  `queryguard_queryset_len`, `queryguard_sync_in_async`);
+  `queryguard_queryset_len`, `queryguard_sync_in_async`,
+  `queryguard_empty_growth`);
   `queryguard_hypopg` takes `auto`, `on` or `off`.
 - Finding kinds are lowercase words joined by hyphens (`relationship-load`).
   They are part of a finding's identity (baseline, SARIF fingerprint,
@@ -269,7 +277,10 @@ replacement and the release that removes it:
 The plugin does not add exit codes of its own. A test it fails is a failed
 test (pytest exits with 1), and an invalid option value is a usage error
 (pytest exits with 4). The compare tool exits with 0, or 2 when a file
-cannot be read or the arguments are wrong. The experimental trend exits the
+cannot be read or the arguments are wrong. The baseline check
+(`baseline_diff`) exits with 1 when the new baseline has an entry the old
+one does not, 2 when a file cannot be read or the arguments are wrong, and
+0 otherwise. The experimental trend exits the
 same way (with `--skip-unreadable` it leaves out a file it cannot read and
 exits with 2 only when none could be read). The experimental static check
 exits with 2 when the `--models` modules cannot be imported (or define no
@@ -291,7 +302,8 @@ cannot parse is skipped with a message.
   statement. Attributes that start with an underscore on public objects (for
   example on a `NPlusOneDetected` raised by strict mode) are internal too.
 - Environment variables. The plugin reads none of its own; it reads
-  `GITHUB_WORKSPACE` (to make SARIF paths relative to the repository) and
+  `GITHUB_WORKSPACE` (to make SARIF paths relative to the repository),
+  `CI_PROJECT_DIR` (the same for the GitLab Code Quality report) and
   `PYTEST_ADDOPTS` (to tell a partial run from a full one), as set by GitHub
   Actions and pytest. `PYTEST_QUERYGUARD_MCP_ROOTDIR` is set by the MCP server
   for the pytest it starts, and `-p pytest_queryguard.mcp` is how that pytest
@@ -397,7 +409,9 @@ command-line flags are marked `EXPERIMENTAL` in `pytest --help`.
   `queryguard/queryset-len` in SARIF), Django only. See
   [Django](django.md#queryset-len-experimental).
 - `queryguard_sync_in_async` and the `sync-in-async` finding kind (rule
-  `queryguard/sync-in-async` in SARIF), SQLAlchemy only. See
+  `queryguard/sync-in-async` in SARIF), SQLAlchemy only, and the
+  in-application mode's `sync_in_async` setting (since 1.3.0): its values
+  and what it reports. See
   [How detection works](how-detection-works.md#sync-in-async).
 - The missing-index check on MySQL and MariaDB (tested in CI on MySQL 8.4 and
   MariaDB 11.8; see [the MySQL and MariaDB page](index-check-mysql.md)).

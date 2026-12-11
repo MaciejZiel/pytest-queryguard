@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+import sys
 from collections.abc import Iterator
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from pytest_queryguard import listeners, plugin
+from pytest_queryguard import backends, errors, listeners, plugin, record_queries
 from pytest_queryguard.collector import QueryCollector, pop, push
-from pytest_queryguard.messages import format_failure
+from pytest_queryguard.messages import disabled_warning, format_failure
+from pytest_queryguard.warnings import QueryGuardInternalWarning
 
 # pytester runs sessions in-process, so the outer plugin sees their queries too.
 pytestmark = pytest.mark.allow_nplusone
@@ -201,3 +203,102 @@ def test_format_failure_without_a_location() -> None:
         "  ValueError: x",
     ]
     assert not any("raised at" in line for line in lines)
+
+
+@pytest.mark.parametrize("version", ["1.4.54", "1.3.24", "2.0.12", "2.0.0b4", "0.9"])
+def test_an_old_sqlalchemy_is_refused(version: str) -> None:
+    module = ModuleType("sqlalchemy")
+    module.__version__ = version  # type: ignore[attr-defined]
+    with pytest.raises(errors.UnsupportedVersion) as raised:
+        backends._check_sqlalchemy_version(module)
+    assert (raised.value.found, raised.value.needed) == (version, "2.0.13")
+
+
+@pytest.mark.parametrize(
+    "version", ["2.0.13", "2.0.50", "2.1.0b2", "2.1.10", "3.0.0", "dev", None]
+)
+def test_a_supported_or_unknown_sqlalchemy_is_let_through(version: str | None) -> None:
+    module = ModuleType("sqlalchemy")
+    if version is not None:
+        module.__version__ = version  # type: ignore[attr-defined]
+    backends._check_sqlalchemy_version(module)
+
+
+def test_an_old_sqlalchemy_stops_measuring_before_any_listener(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    old = ModuleType("sqlalchemy")
+    old.__version__ = "1.4.54"  # type: ignore[attr-defined]
+    imported: list[str] = []
+    monkeypatch.setattr(backends, "_sqlalchemy_installed", False)
+    monkeypatch.setitem(sys.modules, "sqlalchemy", old)
+    monkeypatch.setattr(backends, "_module", imported.append)
+    backends._sqlalchemy()
+    failure = errors.internal_failure()
+    # cleared before the plugin's own teardown sees it and warns
+    errors.reset()
+    assert imported == []
+    assert failure is not None
+    assert isinstance(failure.error, errors.UnsupportedVersion)
+    assert failure.source == "SQLAlchemy listeners (install)"
+
+
+def test_format_failure_asks_for_an_upgrade_not_a_bug_report() -> None:
+    error = errors.UnsupportedVersion("SQLAlchemy", "1.4.54", "2.0.13")
+    lines = format_failure(errors.Failure("a step", error, None))
+    assert lines == [
+        (
+            "pytest-queryguard needs SQLAlchemy 2.0.13 or newer; this environment "
+            "has SQLAlchemy 1.4.54."
+        ),
+        (
+            "No test was checked for N+1 queries, budgets or missing indexes "
+            "through SQLAlchemy."
+        ),
+        "Upgrade SQLAlchemy, or run without the plugin (-p no:queryguard).",
+    ]
+
+
+def test_the_warning_for_an_old_version_is_not_an_internal_error() -> None:
+    error = errors.UnsupportedVersion("SQLAlchemy", "1.4.54", "2.0.13")
+    failure = errors.Failure("SQLAlchemy listeners (install)", error, None)
+    assert disabled_warning(error, failure) == (
+        "pytest-queryguard disabled itself: SQLAlchemy 1.4.54 is older than 2.0.13"
+    )
+    bug = RuntimeError("boom")
+    assert disabled_warning(bug, errors.Failure("a step", bug, None)) == (
+        "pytest-queryguard disabled itself after an internal error: "
+        "RuntimeError('boom') (a step)"
+    )
+
+
+def test_a_query_log_of_an_old_sqlalchemy_asks_for_an_upgrade() -> None:
+    upgrade = (
+        "pytest-queryguard needs SQLAlchemy 2.0.13 or newer; this environment "
+        "has SQLAlchemy 1.4.54"
+    )
+    try:
+        with (
+            pytest.warns(QueryGuardInternalWarning, match=upgrade),
+            record_queries() as log,
+        ):
+            errors.fail(
+                errors.UnsupportedVersion("SQLAlchemy", "1.4.54", "2.0.13"),
+                "SQLAlchemy listeners (install)",
+            )
+        with pytest.raises(RuntimeError) as raised:
+            log.assert_no_nplusone()
+    finally:
+        # cleared before the plugin's own teardown sees it and warns
+        errors.reset()
+    assert str(raised.value) == (
+        f"the query log may be incomplete, so it cannot be checked: {upgrade}"
+    )
+    assert "internal error" not in str(raised.value)
+
+
+def test_stopped_recording_names_an_internal_error() -> None:
+    assert errors.stopped_recording(RuntimeError("boom")) == (
+        "pytest-queryguard stopped recording after an internal error: "
+        "RuntimeError('boom')"
+    )
