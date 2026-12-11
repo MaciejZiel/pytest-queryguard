@@ -70,9 +70,10 @@ def _classify(filename: str) -> bool:
 def reset_internal() -> None:
     """Classify the files again: a library of ``_INTERNAL_PACKAGES`` was
     imported after the first classification (the Django integration)."""
-    global _prefixes, _application_prefixes
+    global _prefixes, _application_prefixes, _last_back
     _prefixes = None
     _application_prefixes = None
+    _last_back = None
     _internal.clear()
     _kinds.clear()
     _origins.clear()
@@ -176,15 +177,16 @@ def _greenlet_frames(parent: Any) -> Iterator[FrameType]:
         return
 
 
-# (filename, line, function) -> CallSite.  A suite runs the same few hundred
-# lines over and over, and CallSite is immutable, so one object per location
-# is shared instead of building a new one for every statement. Bounded, so
-# generated code cannot grow it without limit. Emptied when a measurement
-# starts (new_measurement()), so that the first statement of each line in it
-# builds a new CallSite with that run's callers. The in-app mode passes a cache
-# of each unit's own instead (find_callsite(sites)): its units overlap.
-Sites = dict[tuple[str, int, str], CallSite]
-_sites: dict[tuple[str, int, str], CallSite] = {}
+# (filename, line, function, (file, line, ...) of the callers shown) -> CallSite.
+# A suite runs the same few hundred lines over and over, and CallSite is
+# immutable, so one object per location and callers is shared instead of
+# building a new one for every statement. Bounded, so generated code cannot
+# grow it without limit. Emptied when a measurement starts
+# (new_measurement()), so that the sites of each measurement are its own.
+# The in-app mode passes a cache of each unit's own instead
+# (find_callsite(sites)): its units overlap.
+Sites = dict[tuple[str, int, str, tuple[object, ...]], CallSite]
+_sites: Sites = {}
 _MAX_SITES = 4096
 DEFAULT_STACK_DEPTH = 3
 _stack_depth = DEFAULT_STACK_DEPTH
@@ -196,8 +198,9 @@ def new_measurement() -> None:
     The CallSite objects already handed out keep their callers: an outer
     measurement's events are not changed by an inner one starting.
     """
-    global _last_view
+    global _last_view, _last_back
     _sites.clear()
+    _last_back = None
     _view_sites.clear()
     _last_view = None
     _calls.clear()
@@ -210,8 +213,9 @@ def end_measurement() -> None:
     """Let go of the frames kept for the measurement that ended (_last_view):
     a frame keeps its locals alive, and the test may check that they are
     collected."""
-    global _last_view
+    global _last_view, _last_back
     _last_view = None
+    _last_back = None
     _calls.clear()
 
 
@@ -222,14 +226,29 @@ def swap_stack_depth(depth: int) -> int:
     return old
 
 
-_hook_prefix: str | None = None
+_hook_prefix: tuple[str, ...] | None = None
+# unittest's files that call a test method, setUp() and tearDown(): the walk
+# stops there as at pluggy's, also when no pluggy frame is above them
+# (``manage.py test``, ``python -m unittest``), so the script that started the
+# run (manage.py's main()) is never taken for the application.
+_TEST_CALLERS = ("case.py", "async_case.py")
 
 
-def _hook_caller() -> str:
-    """The directory of pluggy, which calls the test function and the fixtures."""
+def _hook_caller() -> tuple[str, ...]:
+    """The directory of pluggy, which calls the test function and the fixtures,
+    and the files of unittest that call a test case's methods."""
     global _hook_prefix
     if _hook_prefix is None:
-        _hook_prefix = os.path.normcase(_package_dir(_HOOK_PACKAGE) or "")
+        prefixes = [_package_dir(_HOOK_PACKAGE) or ""]
+        # from the standard library's folder: unittest need not be imported
+        # yet, and importing it here would import asyncio
+        unittest_dir = Path(sysconfig.get_paths()["stdlib"]) / "unittest"
+        for name in _TEST_CALLERS:
+            file = unittest_dir / name
+            prefixes += [str(file), str(file.resolve())]
+        _hook_prefix = tuple(
+            dict.fromkeys(os.path.normcase(prefix) for prefix in prefixes if prefix)
+        )
     return _hook_prefix
 
 
@@ -1139,21 +1158,88 @@ def read_path() -> tuple[tuple[str, int], ...]:
     return path[-_MAX_READ_PATH:]
 
 
+# The calling frame of the last _site() call, its instruction, the stack
+# depth and the callers' part of the key. A frame that is not a generator's or
+# a coroutine's runs once, so while it is at the same instruction the frames
+# above it are those it had: a loop's statements skip the walk. Kept until
+# the measurement ends (end_measurement()), as _last_view; not for the in-app
+# mode's caches, which no measurement end lets go of.
+_last_back: tuple[FrameType, int, int, tuple[object, ...]] | None = None
+
+
 def _site(frame: FrameType, sites: Sites) -> CallSite:
+    global _last_back
     code = frame.f_code
-    key = (code.co_filename, frame.f_lineno, code.co_name)
+    name = code.co_name
+    outer = _outer(frame) if name in _INLINED else frame
+    # keyed by the callers shown too: a line reached along two paths (a
+    # to_entity() helper called by create() and by a search loop, directly or
+    # through a shared helper) gets the callers of each, not those of
+    # whichever ran first
+    back = outer.f_back
+    apps: list[FrameType] | None = None
+    last = _last_back
+    if (
+        last is not None
+        and last[0] is back
+        and back is not None
+        and last[1] == back.f_lasti
+        and last[2] == _stack_depth
+    ):
+        callers = last[3]
+    else:
+        apps = _caller_frames(back, _stack_depth)
+        found: list[object] = []
+        for app in apps:
+            found.append(app.f_code.co_filename)
+            found.append(app.f_lineno)
+        callers = tuple(found)
+        if (
+            sites is _sites
+            and back is not None
+            and not back.f_code.co_flags & _SUSPENDABLE
+        ):
+            _last_back = (back, back.f_lasti, _stack_depth, callers)
+    key = (code.co_filename, frame.f_lineno, name, callers)
     site = sites.get(key)
     if site is None:
+        if apps is None:
+            apps = _caller_frames(back, _stack_depth)
         if len(sites) >= _MAX_SITES:
             sites.clear()
-        outer = _outer(frame) if key[2] in _INLINED else frame
         site = sites[key] = CallSite(
-            filename=key[0],
-            lineno=key[1],
+            filename=code.co_filename,
+            lineno=frame.f_lineno,
             function=outer.f_code.co_name,
-            callers=_callers(outer.f_back, _stack_depth),
+            callers=tuple(_frame_site(app) for app in apps),
         )
     return site
+
+
+def _caller_frames(frame: FrameType | None, depth: int) -> list[FrameType]:
+    """``list(islice(_app_frames(frame), depth))``, walked inline: it runs for
+    every statement (_site)."""
+    found: list[FrameType] = []
+    if depth <= 0:
+        return found
+    kinds = _kinds
+    while frame is not None:
+        code = frame.f_code
+        try:
+            kind = kinds[code.co_filename]
+        except KeyError:
+            kind = _kind(code.co_filename)
+        kind &= ~_SPECIAL
+        if kind == _HOOK:
+            break
+        if kind == _APP and not _is_session_method(frame):
+            if code.co_name in _INLINED:
+                frame = _outer(frame)
+            found.append(frame)
+            if len(found) == depth:
+                break
+        frame = frame.f_back
+    return found
 
 
 # A request that reaches the database with no line of the project between

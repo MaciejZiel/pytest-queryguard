@@ -48,7 +48,7 @@ In short, the kinds and what they do by default:
 | [`column-load`](#column-load) | 5 or more objects of one class reloading columns (deferred, expired, subclass) | fails |
 | [`cartesian-load`](#cartesian-load) | one SELECT that joins two collections side by side | warns (`queryguard_cartesian_load`) |
 | [`write-loop`](#write-loop) | one INSERT, UPDATE or DELETE per row | off (`queryguard_write_loop_threshold`) |
-| [`sync-in-async`](#sync-in-async) | a sync Session's statement run inside a running event loop | off (`queryguard_sync_in_async`), experimental |
+| [`sync-in-async`](#sync-in-async) | a sync Session's statement run inside a running event loop | off (`queryguard_sync_in_async`; in the application `sync_in_async`), experimental |
 | [`missing-index`](#missing-index) | a SELECT no index can serve | off (`--queryguard-index-check`) |
 | [`unused-eager-load`](#unused-eager-load-experimental) | an eager-loaded relationship the test never reads | off, experimental |
 | [`unused-columns`](#unused-columns-experimental) | wide rows of which the test reads few columns | off, experimental |
@@ -278,12 +278,16 @@ before.
 ### column-load
 
 At least `queryguard_column_load_threshold` (default 5) instances of one class
-each go back to the database for columns they already have a row for. There
-are three causes, and the report tells them apart: a deferred column
-(`deferred()`, `defer()`, `load_only()`), where the hint is
-`undefer(Model.column)`; attributes expired by `commit()`, `expire()` or
-`expire_all()`, where the hint is `expire_on_commit=False` (a `refresh()` in a
-loop gets its own hint); and the columns of a subclass that a query of its base
+each go back to the database for columns they already have a row for. The
+report tells these causes apart: a deferred column (`deferred()`, `defer()`,
+`load_only()`), where the hint is `undefer(Model.column)`; whole instances
+expired by `commit()`, `expire(obj)` or `expire_all()`, where the hint is
+`expire_on_commit=False` (a `refresh()` in a loop gets its own hint); some
+columns marked expired while the rest of the instance is loaded, where the
+label says `deferred or expired` because SQLAlchemy marks the two cases the
+same way: a `session.expire(obj, ["name"])`, or a query whose rows did not
+have the columns (`from_statement()` with fewer columns, an entity aliased to
+a subquery of some of them), and the hint names both fixes; and the columns of a subclass that a query of its base
 class left out (joined- or single-table inheritance: `select(Employee)` does
 not select `Engineer.language`), where the hint is `selectin_polymorphic` or
 `polymorphic_load="selectin"` for a table of their own, and `with_polymorphic`
@@ -294,7 +298,7 @@ the columns. The hint names that class. A `session.expire(obj, [...])` of
 subclass columns of an object loaded through a base-class query gets the
 subclass hint too. The label is the class and its deferred columns
 (`Book.summary`) or the class and the cause (`Book (expired)`,
-`Book (refresh)`, `Engineer (polymorphic)`). `session.refresh(obj, ["name"])` is a refresh too, although
+`Book (deferred or expired)`, `Book (refresh)`, `Engineer (polymorphic)`). `session.refresh(obj, ["name"])` is a refresh too, although
 it expires the names before loading them.
 
 #### Refresh after a write
@@ -702,7 +706,8 @@ Not reported:
 
 `warn` only warns; `fail` fails the test in `fail` mode. Django is not
 checked: its ORM raises `SynchronousOnlyOperation` in async code by itself.
-The in-application mode does not run this check yet.
+In the [in-application mode](in-app.md#a-sync-session-in-async-code),
+`sync_in_async="on"` runs the check on every request (since 1.3.0).
 
 ### missing-index
 

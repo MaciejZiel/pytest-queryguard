@@ -11,6 +11,8 @@ from .blocks import IgnoreBlock, Sieve, covering
 from .collector import QueryCollector, boundary
 from .events import (
     CAUSE_DEFERRED,
+    CAUSE_EXPIRED,
+    CAUSE_UNLOADED,
     ORM_SQLALCHEMY,
     CallSite,
     ColumnLoadEvent,
@@ -639,11 +641,18 @@ def _column_load_findings(
             attrs = load.attributes
         # subclass columns left out by queries of two base classes need the
         # option on each query: one finding per queried class
-        key = (load.owner, attrs, load.cause, load.base, load.single_table)
+        # whole instances and some columns expired count together; the
+        # finding is "expired" only when every load was a whole instance
+        cause = CAUSE_EXPIRED if load.cause == CAUSE_UNLOADED else load.cause
+        key = (load.owner, attrs, cause, load.base, load.single_table)
         groups.setdefault(key, []).append(load)
     units = _units(collector, scoped)
     found: list[ColumnLoadFinding] = []
     for (owner, attrs, cause, base, single_table), all_loads in groups.items():
+        if cause == CAUSE_EXPIRED and any(
+            load.cause == CAUSE_UNLOADED for load in all_loads
+        ):
+            cause = CAUSE_UNLOADED
         label = _column_label(owner, attrs, cause)
         best: list[ColumnLoadEvent] | None = None
         best_keys = 0
