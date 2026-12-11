@@ -35,6 +35,8 @@ queryguard: N+1 detected
 
 Python 3.10+, pytest 8+, SQLAlchemy 2.0.13+; tested on SQLite, PostgreSQL 14 to 18, MySQL 8.4 and MariaDB 11.8. Django ORM support (no longer experimental since 1.1.0): [Django](https://maciejziel.github.io/pytest-queryguard/django.html). Django projects that run `manage.py test` instead of pytest can use its test runner (experimental): [Without pytest](https://maciejziel.github.io/pytest-queryguard/django.html#without-pytest-managepy-test). [Coding agents](https://maciejziel.github.io/pytest-queryguard/agents.html): a skill, an MCP server, [llms.txt](https://maciejziel.github.io/pytest-queryguard/llms.txt) and a Claude Code plugin, `claude plugin install pytest-queryguard --marketplace MaciejZiel/pytest-queryguard`.
 
+**Real-world finds:** run on other projects' test suites, it found N+1 queries that upstream pull requests now fix: 161 queries down to 11 in ArchiveBox (merged), 122 to 8 in django-oscar, 118 to 7 in django-wiki, 89 to 12 in Apache Airflow ([full list](https://maciejziel.github.io/pytest-queryguard/real-world-finds.html) with links and status).
+
 ## What it catches
 
 | Check | Default | Fails a test when |
@@ -76,17 +78,15 @@ fail a test:
 | n-plus-one-sniffer `d4790f8`, a marker on every test | 115 of 135 | 30 of 143 | +22.9% |
 | nplusone 1.0.0 | does not import on SQLAlchemy 2.1; 1 of 135 on 2.0 | | |
 
-The corpus was written by the author of pytest-queryguard, and its scenarios
-without a problem include the shapes this plugin was taught to leave alone,
-so read the table with that bias. What it does show: pytest-queryguard fails
-tests with no marker, option or fixture; it reports loops of Core `select()`
-and `text()` statements as well as lazy loads; and it rarely flags fixed
-code. The [accuracy page](https://maciejziel.github.io/pytest-queryguard/accuracy.html#results-default-configuration)
-has the corpus measured again with the current code and its defaults: 117 of
-the 121 scenarios with a problem the default rules can report are flagged,
-and 2 of the 157 without one. Where the others are ahead (Django support, runs of 2 to 4 identical
-statements by default, exact SQL snapshots) is on the
-[same page](https://maciejziel.github.io/pytest-queryguard/comparison.html#where-the-others-are-ahead).
+The corpus was written by the author of pytest-queryguard, and its scenarios without a problem include the
+shapes this plugin was taught to leave alone, so read the table with that bias. What it does show:
+pytest-queryguard fails tests with no marker, option or fixture; it reports loops of Core `select()` and
+`text()` statements as well as lazy loads; and it rarely flags fixed code. The [accuracy
+page](https://maciejziel.github.io/pytest-queryguard/accuracy.html#results-default-configuration) has the
+corpus measured again with the current code and its defaults: 117 of the 121 scenarios with a problem the
+default rules can report are flagged, and 2 of the 157 without one. Where the others are ahead (Django
+support, runs of 2 to 4 identical statements by default, exact SQL snapshots) is on the [same
+page](https://maciejziel.github.io/pytest-queryguard/comparison.html#where-the-others-are-ahead).
 
 ## Quick start
 
