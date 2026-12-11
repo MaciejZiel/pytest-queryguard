@@ -53,7 +53,7 @@ pages = [
 [[section]]
 title = "Adopting it"
 pages = [
-  { title = "CI and GitHub Action", file = "ci.md", description = "Run pytest-queryguard in CI and upload its findings to GitHub code scanning with the GitHub Action or a SARIF file." },
+  { title = "CI and GitHub Action", file = "ci.md", description = "Run pytest-queryguard in CI and show its findings in GitHub code scanning (the GitHub Action or a SARIF file) or in GitLab merge requests (a Code Quality report)." },
   { title = "Baseline", file = "baseline.md", description = "Record existing findings in a baseline file so that only new N+1 queries and missing indexes fail." },
   { title = "SARIF output", file = "sarif.md", description = "The SARIF 2.1.0 file pytest-queryguard writes for GitHub code scanning: fields, paths, fingerprints and upload rules." },
 ]
