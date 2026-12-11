@@ -87,8 +87,9 @@ as stale ignores, so they do not outlive the code.
 
 ## My integration test makes several requests and fails with repeated-statement
 
-Each request of a test client (Starlette, FastAPI, Litestar, Flask, Django)
-is counted on its own, so a test that sends five requests is no loop. Up to
+Each request of a test client (Starlette, FastAPI, Litestar, Flask, Django,
+django-ninja) is counted on its own, so a test that sends five requests is no
+loop. Up to
 1.2.0rc2 only the requests of Django's test client always were.
 
 For other units of work the repeat rules count everything one test runs. A
