@@ -3,7 +3,7 @@
 pytest-queryguard was run on the test suites of open-source Django and
 SQLAlchemy projects. Where a finding grew with the number of rows, I wrote a
 test that loads the page with 1 row and with several, fixed the code and
-opened a pull request upstream. These are the 19 pull requests so far
+opened a pull request upstream. These are the 20 pull requests so far
 that are about query counts; 2 are merged and the rest are waiting for the
 maintainers.
 
@@ -15,6 +15,7 @@ links go to the live pull requests.
 | pretix | organizer order and invoice lists in the API, 50 orders | 367 → 25 | [#6856](https://github.com/pretix/pretix/pull/6856) | In&nbsp;review |
 | django-guardian | orphan permission cleanup, 200 permissions | 202 → 3 | [#1080](https://github.com/django-guardian/django-guardian/pull/1080) | In&nbsp;review |
 | ArchiveBox | crawl admin list, 50 crawls | 161 → 11 | [#2017](https://github.com/ArchiveBox/ArchiveBox/pull/2017) | Merged |
+| Apache Superset | chart list API, 20 charts | 133 → 55 | [#47365](https://github.com/apache/superset/pull/47365) | In&nbsp;review |
 | django-oscar | catalogue page, 20 products | 122 → 8 | [#4659](https://github.com/django-oscar/django-oscar/pull/4659) | In&nbsp;review |
 | django-wiki | article with 20 children | 118 → 7 | [#1433](https://github.com/django-wiki/django-wiki/pull/1433) | In&nbsp;review |
 | Tandoor Recipes | food list, 20 foods | 92 → 14 | [#4997](https://github.com/TandoorRecipes/recipes/pull/4997) | In&nbsp;review |
