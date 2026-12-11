@@ -45,7 +45,7 @@ EXPECTED_ALL = ["QueryGuardRunner", "QueryGuardTestCase"]
 REPEAT_LABEL = "SELECT ... FROM library_book WHERE library_book.id = ? LIMIT ?"
 
 # The QUERYGUARD setting: its keys, the ini options' names without the
-# "queryguard_" prefix, and their defaults
+# "queryguard_" prefix (but NOT_INI), and their defaults
 EXPECTED_SETTINGS = {
     "mode": "fail",
     "relationship_threshold": 2,
@@ -61,7 +61,11 @@ EXPECTED_SETTINGS = {
     "max_events": 10_000,
     "stack_depth": 3,
     "baseline": None,
+    "json": None,
 }
+
+# The keys of QUERYGUARD that are no ini option: pytest has only the flag
+NOT_INI = {"json": "--queryguard-json"}
 
 # Django and the databases the support is tested on (the "django" job of
 # .github/workflows/ci.yml), as (Django, database)
@@ -124,6 +128,13 @@ def test_the_runner_is_a_discover_runner_with_its_option() -> None:
     assert parser.parse_args(
         ["--queryguard-update-baseline"]
     ).queryguard_update_baseline
+    report = init.parameters["queryguard_json"]
+    assert report.kind is inspect.Parameter.KEYWORD_ONLY
+    assert report.default is None
+    assert parser.parse_args([]).queryguard_json is None
+    assert parser.parse_args(["--queryguard-json", "a.json"]).queryguard_json == (
+        "a.json"
+    )
 
 
 def test_the_test_case_mixin_wraps_run() -> None:
@@ -160,10 +171,11 @@ def test_settings_defaults_are_the_ini_options_defaults() -> None:
     # an unset queryguard_scope is "test"
     ini = {**EXPECTED_INI, "queryguard_scope": "test"}
 
+    keys = [key for key in EXPECTED_SETTINGS if key not in NOT_INI]
     assert {
-        f"queryguard_{key}": as_ini(key, value)
-        for key, value in EXPECTED_SETTINGS.items()
-    } == {f"queryguard_{key}": ini[f"queryguard_{key}"] for key in EXPECTED_SETTINGS}
+        f"queryguard_{key}": as_ini(key, EXPECTED_SETTINGS[key]) for key in keys
+    } == {f"queryguard_{key}": ini[f"queryguard_{key}"] for key in keys}
+    assert not {f"queryguard_{key}" for key in NOT_INI} & set(EXPECTED_INI)
 
 
 @pytest.mark.allow_nplusone

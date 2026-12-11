@@ -193,7 +193,7 @@ same defaults and values: `mode` (`fail`, `warn`, `off`),
 `relationship_threshold`, `repeat_threshold`, `small_repeat_threshold`,
 `column_load_threshold`, `write_loop_threshold`, `scope`, `test_code`,
 `queryset_len` (since 1.2.0), `fail_on`, `ignore` (a list of [ignore patterns](ignoring.md)),
-`max_events`, `stack_depth` and `baseline` (since 1.3.0, see below). `python manage.py test --queryguard-mode=warn`
+`max_events`, `stack_depth`, `baseline` and `json` (since 1.3.0, see below). `python manage.py test --queryguard-mode=warn`
 overrides `mode`; the command line wins over `QUERYGUARD`, which wins over
 the defaults. `pytest.ini` and `pyproject.toml` are not read. An unknown name
 or a bad value stops the run with `ImproperlyConfigured` before the test
@@ -252,19 +252,46 @@ test database is created; `--queryguard-update-baseline` replaces it. With
 the `QueryGuardTestCase` mixin under another runner the file is applied to
 the findings, but there is no stale list and no update.
 
+**JSON report** (since 1.3.0). `python manage.py test --queryguard-json=queryguard.json`,
+or `QUERYGUARD = {"json": "queryguard.json"}` for every run (the command
+line wins), writes the [per-test query counts](ci.md#query-counts-as-json)
+that pytest's `--queryguard-json` writes: the same format, read by
+`python -m pytest_queryguard.compare` and `python -m pytest_queryguard.trend`.
+Each test is keyed by the node id pytest gives it,
+`library/tests.py::BookTests::test_book_lines`, with the path relative to
+the current directory, so a file written by `manage.py test` compares with
+one written by pytest from the same directory, and a project can switch
+runners without losing its history. pytest's ids are relative to its
+rootdir (the directory of `pyproject.toml` or `pytest.ini`): with
+`manage.py` in a subdirectory of it, run `manage.py test` from the rootdir
+(`python backend/manage.py test`) or the ids differ by that prefix. A test without such
+a file (a module outside the current directory, a doctest, a class defined
+in a function) keeps unittest's dotted id, `library.tests.BookTests.test_book_lines`.
+A test class imported into a second test module is one entry, under the
+module that defines it: Django runs it once, where pytest collects it in
+each module.
+As under pytest, the subtests of a test are one entry, a test skipped by its
+decorator has an entry and one of a skipped class has none, a test that fails
+is counted, and `complete` is false when the run stopped early
+(`--failfast`, Ctrl-C), a test module failed to import, or measurement
+failed. `max_queries_marker` is always false: the runner has no marker. A
+path that cannot be written is reported after the run, which keeps its
+outcome. With the mixin under another runner no file is written.
+
 **`--parallel`** works, with `fork`, `spawn` and `forkserver` workers: each
 worker measures its tests and the failures come back as any test failure;
 warnings are printed by the worker. With a baseline, each worker filters its
 own findings and sends what it found to the main process, which lists the
-stale entries or writes the file once, as a serial run does. A `QueryGuardRunner` subclass with a
+stale entries or writes the file once, as a serial run does; the entries of
+the JSON report travel the same way, and the main process writes one file,
+the same as a serial run's. A `QueryGuardRunner` subclass with a
 `parallel_test_suite` of its own must subclass `QueryGuardParallelTestSuite`;
 otherwise the run stops with `ImproperlyConfigured`, as its workers would
 measure nothing.
 
 **Not available without pytest** (yet): the `max_queries` marker and the
-budget file (the `max_queries()` context manager works),
-`--queryguard-json`, SARIF, the end-of-run summary, strict mode and
-the index check. They need pytest-django and the plugin. The runner (new in
+budget file (the `max_queries()` context manager works), SARIF, the
+end-of-run summary, strict mode and the index check. They need pytest-django and the plugin. The runner (new in
 1.1.0) is [experimental](stability.md#experimental), unlike the rest of the
 Django support: its settings and reports may change in a minor release. See the [design note](design-django-runner.md).
 
@@ -554,7 +581,7 @@ that reads a relation without its `select_related()` or `prefetch_related()`
 lookup. It follows one function at a time; see
 [Static check](static-check.md#django).
 
-`QueryGuardRunner` (`manage.py test`) has no JSON, SARIF, budget
+`QueryGuardRunner` (`manage.py test`) has no SARIF, budget
 files, strict mode or index check yet: that is a gap of the runner, not of
 the Django support, see
 [Without pytest](#without-pytest-managepy-test).

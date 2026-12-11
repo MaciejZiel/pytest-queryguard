@@ -524,6 +524,12 @@ tests started running more queries before anything fails.
 - With pytest-xdist the controller writes one file with the tests of every
   worker. With `queryguard_mode = off` nothing is measured and `tests` is
   empty.
+- Django's own runner writes the same file (since 1.3.0):
+  `python manage.py test --queryguard-json=queryguard.json` with
+  `QueryGuardRunner`, also with `--parallel`. Its tests have the node ids
+  pytest gives them, so a file from `manage.py test` compares with one from
+  pytest run in the same directory. See
+  [Django](django.md#without-pytest-managepy-test).
 - `format` changes only when an existing field changes meaning; new fields
   may be added.
 

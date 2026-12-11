@@ -2955,13 +2955,12 @@ def _write_json(
     path = settings.json_path
     if path is None:
         return
-    try:
-        version = importlib.metadata.version("pytest-queryguard")
-    except importlib.metadata.PackageNotFoundError:
-        version = "unknown"
     complete = _counts_complete(session, settings, exitstatus)
     try:
-        testjson.write(path, testjson.document(settings.tests, version, complete))
+        testjson.write(
+            path,
+            testjson.document(settings.tests, testjson.tool_version(), complete),
+        )
     except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
         settings.json_failed = (
             f"could not write {_shown(path, settings.rootpath)}: {exc}"
