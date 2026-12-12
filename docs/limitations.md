@@ -79,6 +79,17 @@
   are counted, unlike pytest fixtures.
 - A non-strict `xfail` test that has an N+1 is reported as xfailed rather
   than XPASS, because the N+1 failure looks like the expected failure.
+- A test that fails on its own (a failed `assert`, an exception, a budget of
+  the `queryguard` fixture) is not checked for N+1s: its own failure is
+  reported alone, and its `--queryguard-json` entry has its statement counts
+  and an empty `findings` list. A regression test that compares query counts
+  (the count for 3 rows against the count for 30, an exact `num_queries()`)
+  therefore fails before the fix without naming the lazy loads that make the
+  count grow. Run it with `--queryguard-strict`, which raises at the first
+  N+1 and reports it, or call the same code from a test that does not assert
+  the count to see every N+1 at once. A failing test is checked only when
+  strict mode raised in it, also when the test then failed with another
+  error.
 - `INSERT`, `UPDATE` and `DELETE` never count towards the repeated-statement
   rule: at cursor level a unit-of-work flush cannot be told apart from an
   application write. Row-by-row writes from one source line can be reported

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+
+- [Limitations](docs/limitations.md), [How detection works](docs/how-detection-works.md)
+  and the `--queryguard-json` section of [CI](docs/ci.md) say that a test
+  that fails on its own (a failed `assert`, an exception) is not checked for
+  N+1s, so its JSON entry has statement counts and an empty `findings` list.
+  A regression test that compares query counts fails that way before the
+  fix: run it with `--queryguard-strict`, or call the code from a test that
+  does not assert the count, to see the lazy loads. Before, only the budget
+  pages and the query-count recipe said so.
+
 ## [1.2.1] - 2026-12-11
 
 Fixes for `manage.py test`: a test that fails, raises or skips on its own is
