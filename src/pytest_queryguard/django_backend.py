@@ -25,8 +25,11 @@ process (and again for a new import of Django, as pytester sessions make):
   (``create_reverse_many_to_one_manager``, ``create_forward_many_to_many_manager``):
   their ``get_queryset()`` marks the query (``_Load`` on ``Query.__dict__``,
   which ``Query.clone()`` copies), and ``SQLCompiler.execute_sql`` reads the
-  mark when such a query runs: ``author.books.all()``, ``.filter()``,
-  ``.count()``; a prefetched relation answers from its cache and runs nothing;
+  mark when such a query runs: ``author.books.all()``, ``.count()``,
+  ``.exists()``; a prefetched relation answers from its cache and runs
+  nothing. ``QuerySet._chain`` turns the mark of a queryset built from it
+  (``.filter()``, ``.select_related()``, ``.values()``, ...) into
+  ``_Through``: a query of its own, which the cache cannot serve;
 - ``DeferredAttribute.__get__``: a field left out by ``.only()``/``.defer()``
   (a non-data descriptor: called only when the value is not loaded);
 - ``ModelIterable.__iter__``: which query line loaded each instance, so lazy
@@ -155,6 +158,28 @@ class _Load(_Frozen):
         self.label = label
         self.key = key
         self.origin = origin
+
+
+class _Through(_Frozen):
+    """The mark of a queryset built from a related manager's
+    (``author.books.filter(...)``, ``.select_related(...)``, ``.values()``):
+    no read of the relation, which ``prefetch_related()`` could serve, but a
+    query of its own; ``label`` names the relation and ``origin`` (the
+    _Load's) the query that loaded the parent, for the fix."""
+
+    __slots__ = ("key", "label", "origin")
+
+    def __init__(self, label: str, key: object, origin: _Origin | None) -> None:
+        self.label = label
+        self.key = key
+        self.origin = origin
+
+
+# The mark of the queryset whose statement is about to run in this context,
+# when it was built from a related manager's (StatementEvent.through).
+_through: ContextVar[_Through | None] = ContextVar(
+    "queryguard_django_through", default=None
+)
 
 
 # The load whose SELECT is about to run in this context: (its event, the
@@ -366,6 +391,8 @@ def _install() -> None:
         queryset, "__bool__", lambda o: _counting(o, queryset, queryset_len.HOW_BOOL)
     )
     _patch(queryset, "count", _count)
+    # a queryset built from a related manager's is a query of its own
+    _patch(queryset, "_chain", _chain)
     # ... but the receivers of the signals such a write sends (post_save of
     # author.books.create(), post_delete of a queryset's delete()) are the
     # application's code: their reads are reads
@@ -688,6 +715,12 @@ def _record(
         orm=ORM_DJANGO,
         call=origin.call,
     )
+    through = None if write else _through.get()
+    if through is not None:
+        stmt.through, stmt.through_parent = through.label, through.key
+        parent = _parent(through.origin)
+        stmt.through_from = None if parent is None else parent.callsite
+        stmt.through_lookup = _through_lookup(through.label, parent)
     for target in targets:
         target.add_statement(stmt)
     if full and not write:
@@ -1062,6 +1095,49 @@ def _in_request(original: Callable[..., Any]) -> Callable[..., Any]:
     return method
 
 
+def ninja_call(original: Callable[..., Any]) -> Callable[..., Any]:
+    """One scope per call of django-ninja's test clients (``_call`` of
+    ``TestClient`` and ``TestAsyncClient``), as ``_on_request_started``.
+
+    They call the operation directly, with no Django handler around it, so
+    no ``request_started`` is sent: a test's loop over requests would count
+    as a loop of the application. Always a new scope: one left set by an
+    earlier request (a streamed body never read to its end sends no
+    ``request_finished``) is not this call's.
+    """
+    if inspect.iscoroutinefunction(original):
+
+        @functools.wraps(original)
+        async def call_async(self: Any, *args: Any, **kwargs: Any) -> Any:
+            token = _begin_ninja_request()
+            try:
+                return await original(self, *args, **kwargs)
+            finally:
+                if token is not None:
+                    _request.reset(token)
+
+        return call_async
+
+    @functools.wraps(original)
+    def call(self: Any, *args: Any, **kwargs: Any) -> Any:
+        token = _begin_ninja_request()
+        try:
+            return original(self, *args, **kwargs)
+        finally:
+            if token is not None:
+                _request.reset(token)
+
+    return call
+
+
+def _begin_ninja_request() -> Any:
+    try:
+        return _request.set(collector.RequestScope(next(errors.scopes)))
+    except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
+        _fail(exc, "Django integration (django-ninja test client)")
+        return None
+
+
 def _body_in_request(original: Callable[..., Any]) -> Callable[..., Any]:
     """A streamed body of the sync test client, read in its request's scope.
 
@@ -1272,6 +1348,7 @@ def _relationship_event(
         orm=ORM_DJANGO,
         call=path.call,
         read_path=_read_path(),
+        path=path.path,
     ), path
 
 
@@ -1459,6 +1536,7 @@ def _deferred_get(original: Callable[..., Any]) -> Callable[..., Any]:
                 test_code=path.test_code,
                 orm=ORM_DJANGO,
                 call=path.call,
+                path=path.path,
             )
             pending: _Pending | None = (event, None, path, outer_frame_id())
         except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
@@ -1595,6 +1673,56 @@ def _mark(queryset: Any, manager: Any) -> None:
     )
 
 
+def _through_lookup(label: str, parent: ParentLoad | None) -> tuple[str, str]:
+    """(query class, lookup) of the parent query a Prefetch of the relation
+    ``label`` goes on: through the chain that loaded the parents when it is
+    known (``("Event", "schedules__talks")``), else the relation's own class."""
+    owner, _, name = label.partition(".")
+    if parent is None or parent.root is None:
+        return owner, name
+    steps = [label.partition(".")[2] for label, _ in parent.path]
+    return parent.root, "__".join([*steps, name])
+
+
+# The QuerySet methods that the relation's prefetch cache serves, though they
+# build a new queryset when there is none (``__getitem__``: indexing,
+# slicing, an ordered ``first()``; ``contains()``: ``filter(pk=...)``).
+_SERVED = frozenset({"__getitem__", "contains"})
+
+
+def _chain(original: Callable[[Any], Any]) -> Callable[[Any], Any]:
+    """``QuerySet._chain``: the queryset that every method building a new
+    one from it starts from (``filter()``, ``select_related()``,
+    ``order_by()``, ``values()``, ``get()``, an unordered ``first()``, ...).
+    Built from a related manager's queryset, it runs a query that the
+    relation's prefetch cache cannot serve: the mark of a read of the
+    relation (_Load, which ``Query.clone()`` copies) becomes _Through. Not
+    for indexing and slicing (``author.books.all()[0]``, an ordered
+    ``first()``) or ``contains()``, which the cache serves (_SERVED)."""
+    filename = original.__code__.co_filename
+
+    def chain(self: Any) -> Any:
+        clone = original(self)
+        try:
+            marks = clone._query.__dict__
+            mark = marks.get(_MARK)
+            if isinstance(mark, _Load):
+                # the QuerySet methods on the way here (filter() calls
+                # _filter_or_exclude(), which calls _chain())
+                frame: FrameType | None = sys._getframe(1)
+                while frame is not None and frame.f_code.co_filename == filename:
+                    if frame.f_code.co_name in _SERVED:
+                        break
+                    frame = frame.f_back
+                else:
+                    marks[_MARK] = _Through(mark.label, mark.key, mark.origin)
+        except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
+            _fail(exc, "Django integration (queryset chain)")
+        return clone
+
+    return chain
+
+
 def _execute_sql(
     original: Callable[..., Any], writes: tuple[type, ...]
 ) -> Callable[..., Any]:
@@ -1602,6 +1730,21 @@ def _execute_sql(
         if not _measuring():
             return original(self, *args, **kwargs)
         mark = self.query.__dict__.get(_MARK)
+        if isinstance(mark, _Through):
+            # the SELECTs of a write (a delete's collector, a manager's
+            # set()) are the write's bookkeeping, as for _Load below
+            if (
+                isinstance(self, writes)
+                or _writing.get()
+                or _unit.get() is not None
+                or _failed()
+            ):
+                return original(self, *args, **kwargs)
+            token = _through.set(mark)
+            try:
+                return original(self, *args, **kwargs)
+            finally:
+                _through.reset(token)
         if (
             mark is None
             or not isinstance(mark, _Load)
@@ -1626,6 +1769,7 @@ def _execute_sql(
                 orm=ORM_DJANGO,
                 call=path.call,
                 read_path=_read_path(),
+                path=path.path,
             )
             pending: _Pending | None = (
                 event,

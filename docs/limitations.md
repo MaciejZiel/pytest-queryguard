@@ -18,10 +18,12 @@
   `Session` (see [Calls on separate lines](how-detection-works.md#calls-on-separate-lines)),
   and a loop in the test that calls the application once per pass, where
   each call runs the statement once, is test code's repetition (see
-  [Loops of the test](how-detection-works.md#loops-of-the-test)). A loop in
-  the test whose calls each run the statement twice or more is reported as
-  the application's, also when the second run is no loop (a helper that
-  looks one row up twice). The other way round, a loop of the application
+  [Loops of the test](how-detection-works.md#loops-of-the-test)), also when
+  each call runs it once on each of a few lines. A loop in the test whose
+  calls each run the statement twice at one line is reported as the
+  application's, also when that is no loop over rows (a lookup helper that
+  a function of the application calls twice from one line, a retry). The
+  other way round, a loop of the application
   that the test's data gives one row per call (a customer with one order,
   in a loop of the test over customers) is taken for the test's repetition:
   give the test two rows, or set `queryguard_test_code = fail`. A generator
@@ -50,7 +52,15 @@
 - Everything in `site-packages` counts as library code. If your application
   is installed non-editable (for example `pip install .` in a Docker CI
   image), its frames are skipped too, and call sites point to the test file
-  instead of the application line.
+  instead of the application line. Such an application is still told from
+  test code when its source is in the rootdir (or its `src` folder) under
+  the same name, or when it was installed from a path inside the project;
+  one installed from elsewhere (a wheel built in another repository, an
+  image built without the source) that the test calls directly is taken
+  for a library, as a settings store or an audit log is, and its N+1s for
+  the test code's (see [Test code](how-detection-works.md#test-code)). So is
+  a framework that runs your project's declarations and is not in the list
+  there. Set `queryguard_test_code = fail` to report them.
 - A call site is the first stack frame that is not SQLAlchemy, pytest, the
   standard library or `site-packages`. When a SQLAlchemy callable is handed to
   a worker thread directly, as in `await asyncio.to_thread(session.execute,
@@ -77,7 +87,7 @@
   `queryguard_ignore` or use `pytester.runpytest_subprocess()`.
 - Of a unittest test case only the test method is measured: `setUp()`,
   `tearDown()`, `asyncSetUp()`, `asyncTearDown()` and the cleanups are left
-  out, as pytest fixtures are (since 1.3.0;
+  out, as pytest fixtures are (since 1.4.0;
   `queryguard_measure_unittest_setup = true` measures them too). The plugin
   wraps those methods on each test case instance, so set-up done another way
   (an override of `run()` or `__call__()`, a decorator on the test method)
@@ -85,6 +95,17 @@
   are not counted either.
 - A non-strict `xfail` test that has an N+1 is reported as xfailed rather
   than XPASS, because the N+1 failure looks like the expected failure.
+- A test that fails on its own (a failed `assert`, an exception, a budget of
+  the `queryguard` fixture) is not checked for N+1s: its own failure is
+  reported alone, and its `--queryguard-json` entry has its statement counts
+  and an empty `findings` list. A regression test that compares query counts
+  (the count for 3 rows against the count for 30, an exact `num_queries()`)
+  therefore fails before the fix without naming the lazy loads that make the
+  count grow. Run it with `--queryguard-strict`, which raises at the first
+  N+1 and reports it, or call the same code from a test that does not assert
+  the count to see every N+1 at once. A failing test is checked only when
+  strict mode raised in it, also when the test then failed with another
+  error.
 - `INSERT`, `UPDATE` and `DELETE` never count towards the repeated-statement
   rule: at cursor level a unit-of-work flush cannot be told apart from an
   application write. Row-by-row writes from one source line can be reported

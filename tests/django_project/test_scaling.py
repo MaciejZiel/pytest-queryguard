@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from django.db import transaction
 
 from pytest_queryguard import (
     QueryBudgetExceeded,
+    QueryGuardWarning,
     assert_queries_do_not_grow,
     assert_queries_do_not_grow_async,
 )
@@ -81,6 +83,35 @@ def test_a_lookup_per_row_gets_the_django_repeat_fix() -> None:
 
     with pytest.raises(QueryBudgetExceeded, match="in_bulk"):
         assert_queries_do_not_grow(names, sizes=(1, 5), setup=make_books)
+
+
+@pytest.mark.django_db
+def test_a_cached_result_recorded_nothing() -> None:
+    cache: dict[str, list[str]] = {}
+
+    def cached_lines(_: None) -> list[str]:
+        return cache.setdefault("lines", [])  # never reaches the database
+
+    with pytest.warns(QueryGuardWarning, match="no SQL statement ran at any size"):
+        assert_queries_do_not_grow(cached_lines, sizes=(1, 10), setup=make_books)
+    with pytest.raises(QueryBudgetExceeded, match="no SQL statement ran at any size"):
+        assert_queries_do_not_grow(
+            cached_lines, sizes=(1, 10), setup=make_books, allow_empty=False
+        )
+    logs = assert_queries_do_not_grow(
+        cached_lines, sizes=(1, 10), setup=make_books, allow_empty=True
+    )
+    assert [log.count for log in logs.values()] == [0, 0]
+
+
+@pytest.mark.django_db
+def test_a_cached_result_inside_atomic_recorded_nothing() -> None:
+    def cached_lines(_: None) -> list[str]:
+        with transaction.atomic():  # a SAVEPOINT and its RELEASE, no query
+            return []
+
+    with pytest.warns(QueryGuardWarning, match="no SQL statement ran at any size"):
+        assert_queries_do_not_grow(cached_lines, sizes=(1, 10), setup=make_books)
 
 
 @pytest.mark.django_db(transaction=True)

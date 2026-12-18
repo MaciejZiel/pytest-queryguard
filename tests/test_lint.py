@@ -801,7 +801,10 @@ def test_errors(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert lint.main(["--models", MODULE, "missing"]) == 2
     assert "missing does not exist" in capsys.readouterr().err
     with pytest.raises(SystemExit):
-        lint.main(["app"])  # --models is required
+        lint.main(["app"])  # --models (or --django-settings) is required
+    assert "one of --models or --django-settings is required" in (
+        capsys.readouterr().err
+    )
 
 
 def test_a_many_to_one_whose_targets_were_loaded_first(models: lint.Models) -> None:

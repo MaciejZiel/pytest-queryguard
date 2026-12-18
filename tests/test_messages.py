@@ -68,7 +68,31 @@ def test_repeat_message() -> None:
         f"  kind: repeated-statement  label: {sql}",
         "  docs: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#repeated-statement",
         "  fix: fetch all rows in one query (WHERE id IN (...)) instead of in a loop",
+        "       here: WHERE customer.id IN (...) with every value, then match",
+        "       the rows on customer.id",
     ]
+
+
+@pytest.mark.parametrize(
+    ("sql", "column"),
+    [
+        ('SELECT "t"."id" FROM "t" WHERE "t"."id" = %s LIMIT ?', "t.id"),
+        ("SELECT t.id FROM t WHERE t.x = :x_1", "t.x"),
+        ("SELECT u.id FROM users AS u WHERE u.email = $1 ORDER BY u.id", "u.email"),
+        ("SELECT t.id FROM t WHERE t.x = ? AND t.y = ?", None),
+        ("SELECT t.id FROM t WHERE t.x > ?", None),
+        ("SELECT t.id FROM t WHERE t.a IN (SELECT b.a FROM b WHERE b.c = ?)", None),
+    ],
+)
+def test_the_repeat_fix_names_a_single_key_column(sql: str, column: str | None) -> None:
+    lines = format_findings([RepeatFinding(sql, 5, None)]).splitlines()
+    named = [line for line in lines if line.startswith("       here:")]
+    if column is None:
+        assert named == []
+    else:
+        assert named == [
+            f"       here: WHERE {column} IN (...) with every value, then match"
+        ]
 
 
 @pytest.mark.parametrize(
@@ -539,6 +563,43 @@ def test_relationship_message_counts_other_parent_sites() -> None:
     assert "  parents loaded at a.py:3 in f and 2 other places" in lines
     # No known chain: the hint is the relationship's own class, as before.
     assert lines[-1] == "       select(Order).options(selectinload(Order.customer))"
+
+
+def test_loads_for_the_same_rows_get_one_note() -> None:
+    # pretix: the order list's four lazy loads of count 2 were one loop
+    # over the orders; paperless: four, of count 3. The note puts them
+    # together, which no single finding does.
+    rows = CallSite(filename="/work/project/app/views.py", lineno=12, function="list")
+    other = CallSite(filename="/work/project/app/views.py", lineno=40, function="get")
+    findings = [
+        RelationshipFinding("Order.event", 2, None, None, True, parent_site=rows),
+        RelationshipFinding("Event.organizer", 1, None, None, True, parent_site=rows),
+        RelationshipFinding("Order.lines", 2, None, None, parent_site=rows),
+        # parents from more than one line: not certain to be the same rows
+        RelationshipFinding(
+            "Order.customer",
+            2,
+            None,
+            None,
+            True,
+            parent_site=rows,
+            other_parent_sites=1,
+        ),
+        # alone at its line: nothing to put together
+        RelationshipFinding("Invoice.order", 5, None, None, True, parent_site=other),
+        RepeatFinding("SELECT 1", 4, None),
+    ]
+    lines = format_findings(findings, cwd=CWD).splitlines()
+    assert lines[:5] == [
+        "queryguard: N+1 detected",
+        "",
+        "  3 relationship loads below have their parents from one query,",
+        "  at app/views.py:12: Order.event, Event.organizer, Order.lines",
+        "  together 5 queries; one change to that query can load them all",
+    ]
+    assert sum("have their parents from one query" in line for line in lines) == 1
+    one = format_findings(findings[:1], cwd=CWD)
+    assert "from one query" not in one
 
 
 def _timed(sql: str, duration: float | None, line: int = 7) -> StatementEvent:

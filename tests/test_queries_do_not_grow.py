@@ -16,6 +16,7 @@ from sqlalchemy.pool import StaticPool
 
 from pytest_queryguard import (
     QueryBudgetExceeded,
+    QueryGuardWarning,
     QueryLog,
     assert_queries_do_not_grow,
     assert_queries_do_not_grow_async,
@@ -327,6 +328,121 @@ def test_an_internal_error_is_not_a_verdict(monkeypatch: pytest.MonkeyPatch) -> 
         assert_queries_do_not_grow(fn)
 
 
+def _no_statements(size: int) -> list[str]:
+    return []  # a mock or a cache: nothing reaches the database
+
+
+def test_no_statement_at_any_size_warns_with_the_causes() -> None:
+    with pytest.warns(QueryGuardWarning) as record:
+        logs = assert_queries_do_not_grow(_no_statements, sizes=(1, 10))
+    assert [log.count for log in logs.values()] == [0, 0]
+    assert len(record) == 1
+    assert record[0].filename == __file__  # the caller's line, not the plugin's
+    message = str(record[0].message)
+    assert message.splitlines()[0] == (
+        "queryguard: no SQL statement ran at any size (1, 10): "
+        "there is nothing to compare"
+    )
+    assert "a mock or a fake" in message
+    assert "a cache" in message
+    assert "allow_empty=True" in message
+    assert "allow_empty=False" in message
+
+
+def test_no_statement_at_any_size_fails_with_allow_empty_false() -> None:
+    with pytest.raises(QueryBudgetExceeded) as info:
+        assert_queries_do_not_grow(_no_statements, sizes=(1, 10), allow_empty=False)
+    message = str(info.value)
+    assert message.startswith("queryguard: no SQL statement ran at any size")
+    assert "allow_empty=True" in message
+    assert "allow_empty=False" not in message
+    assert message.splitlines()[-1].endswith(
+        "/recipes-query-count-scaling.html#when-no-statement-runs"
+    )
+
+
+def test_no_statement_at_any_size_passes_with_allow_empty_true() -> None:
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        logs = assert_queries_do_not_grow(_no_statements, allow_empty=True)
+    assert [log.count for log in logs.values()] == [0, 0]
+
+
+@pytest.mark.parametrize("allow_empty", [None, False, True])
+def test_statements_at_some_size_are_not_empty(allow_empty: bool | None) -> None:
+    engine = _engine()
+    warm: list[int] = []
+
+    def cached(size: int) -> None:
+        if not warm:  # only the first size reaches the database
+            with engine.connect() as conn:
+                conn.execute(text("select 1"))
+            warm.append(1)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        logs = assert_queries_do_not_grow(cached, allow_empty=allow_empty)
+    assert [log.count for log in logs.values()] == [1, 0]
+
+
+def test_only_transaction_control_at_every_size_is_empty() -> None:
+    engine = _engine()
+
+    def cached_in_a_savepoint(size: int) -> None:
+        with engine.connect() as conn, conn.begin(), conn.begin_nested():
+            pass  # SAVEPOINT and RELEASE, and the answer from a cache
+
+    with pytest.warns(QueryGuardWarning, match="no SQL statement ran") as record:
+        logs = assert_queries_do_not_grow(cached_in_a_savepoint)
+    assert record[0].filename == __file__
+    assert all(log.count > 0 for log in logs.values())
+
+
+def test_allow_empty_does_not_hide_growth() -> None:
+    engine = _engine()
+
+    def per_row(size: int) -> None:
+        with engine.connect() as conn:
+            for _ in range(size):
+                conn.execute(text("select 1"))
+
+    with pytest.raises(QueryBudgetExceeded, match="1 at size 1, 3 at size 3"):
+        assert_queries_do_not_grow(per_row, sizes=(1, 3), allow_empty=True)
+
+
+def test_allow_empty_must_be_a_bool_or_none() -> None:
+    with pytest.raises(TypeError, match="allow_empty must be True, False or None"):
+        assert_queries_do_not_grow(_no_statements, allow_empty="yes")  # type: ignore[arg-type]
+
+
+def test_async_no_statement_at_any_size() -> None:
+    async def nothing(size: int) -> None:
+        await asyncio.sleep(0)
+
+    async def main() -> None:
+        with pytest.warns(QueryGuardWarning, match="no SQL statement ran") as record:
+            await assert_queries_do_not_grow_async(nothing)
+        assert record[0].filename == __file__
+        with pytest.raises(QueryBudgetExceeded, match="no SQL statement ran"):
+            await assert_queries_do_not_grow_async(nothing, allow_empty=False)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            await assert_queries_do_not_grow_async(nothing, allow_empty=True)
+        with pytest.raises(TypeError, match="allow_empty"):
+            await assert_queries_do_not_grow_async(nothing, allow_empty=1)  # type: ignore[arg-type]
+
+    asyncio.run(main())
+
+
+def test_async_run_by_the_event_loop_warns_at_the_line_that_runs_it() -> None:
+    async def nothing(size: int) -> None:
+        await asyncio.sleep(0)
+
+    with pytest.warns(QueryGuardWarning, match="no SQL statement ran") as record:
+        asyncio.run(assert_queries_do_not_grow_async(nothing))
+    assert record[0].filename == __file__
+
+
 _ASYNC_SESSIONS: list[AsyncSession] = []
 
 
@@ -443,3 +559,78 @@ def test_in_a_pytest_run_the_failure_points_at_the_test(
         ]
     )
     assert "scaling.py" not in result.stdout.str()
+
+
+def test_in_a_pytest_run_nothing_recorded_warns_at_the_test(
+    pytester: pytest.Pytester,
+) -> None:
+    pytester.makepyfile(
+        test_cached="""
+        from pytest_queryguard import assert_queries_do_not_grow
+
+
+        def test_cached():
+            assert_queries_do_not_grow(lambda size: [], sizes=(1, 3))
+        """
+    )
+    result = pytester.runpytest("-p", "no:randomly")
+    result.assert_outcomes(passed=1, warnings=1)
+    result.stdout.fnmatch_lines(
+        [
+            (
+                "*test_cached.py:5: QueryGuardWarning: queryguard: no SQL "
+                "statement ran at any size (1, 3): there is nothing to compare"
+            ),
+        ]
+    )
+    result = pytester.runpytest(
+        "-p", "no:randomly", "-W", "error::pytest_queryguard.QueryGuardWarning"
+    )
+    result.assert_outcomes(failed=1)
+    output = result.stdout.str()
+    assert "warnings.py" not in output
+    assert "scaling.py" not in output
+
+
+@pytest.mark.parametrize(
+    ("mode", "allow_empty", "outcome"),
+    [
+        ("fail", "None", {"failed": 1}),
+        ("FAIL ", "None", {"failed": 1}),
+        ("off", "None", {"passed": 1}),
+        ("warn", "None", {"passed": 1, "warnings": 1}),
+        ("fail", "True", {"passed": 1}),
+        ("off", "False", {"failed": 1}),
+    ],
+)
+def test_queryguard_empty_growth_sets_the_default(
+    pytester: pytest.Pytester, mode: str, allow_empty: str, outcome: dict[str, int]
+) -> None:
+    pytester.makeini(f"[pytest]\nqueryguard_empty_growth = {mode}\n")
+    pytester.makepyfile(
+        test_cached=f"""
+        from pytest_queryguard import assert_queries_do_not_grow
+
+
+        def test_cached():
+            assert_queries_do_not_grow(lambda size: [], allow_empty={allow_empty})
+        """
+    )
+    result = pytester.runpytest("-p", "no:randomly")
+    result.assert_outcomes(**outcome)
+    if "failed" in outcome:
+        result.stdout.fnmatch_lines(
+            ["*QueryBudgetExceeded: queryguard: no SQL statement ran at any size*"]
+        )
+
+
+def test_queryguard_empty_growth_rejects_a_bad_value(
+    pytester: pytest.Pytester,
+) -> None:
+    pytester.makeini("[pytest]\nqueryguard_empty_growth = maybe\n")
+    pytester.makepyfile("def test_nothing():\n    pass\n")
+    result = pytester.runpytest("-p", "no:randomly")
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    result.stderr.fnmatch_lines(
+        ["*queryguard_empty_growth must be one of off, warn, fail, got 'maybe'*"]
+    )

@@ -133,6 +133,18 @@ strict mode, which reports `clean_142` as it reports `clean_140`;
 the `relationship-load` rows below are 53 TP (strict: 53 TP, 2 FP); the
 other rows do not change.
 
+`clean_144_two_reads_per_call_in_a_test_loop` was added on 2026-12-06,
+from pretalx's suite: a loop of the test calls a function that reads the
+orders of two customers, and looks each up, on lines of their own (a release
+that reads the talks of the new schedule and of the previous one). Before
+the rule for calls that run a statement on a few lines it was a
+`relationship-load` and `repeated-statement` false positive in every
+configuration but `queryguard_scope = session`; now it is clean in every
+configuration except strict mode, which reports it as it reports
+`clean_142`. The strict `relationship-load` row is then 53 TP, 3 FP; no
+other row and no other scenario changes, and the Django corpus does not
+change.
+
 ## Results, default configuration
 
 117 of the 121 BUG scenarios that the default rules can report are flagged
@@ -834,6 +846,50 @@ job fails when the plugin broke something or when the project's tests did not
 run without the plugin either (a harness problem), and a last job puts one
 table of all projects on the run's page.
 
+### Results of 2026-12-06: current releases
+
+The projects were moved to their releases of December 2026 (SQLModel 0.0.50,
+the template 0.12.0, MLflow 3.18.0, SQLAdmin 0.33.0, Advanced Alchemy 1.12.0;
+FastAPI Users SQLAlchemy has had no release since 7.0.0) and run with
+1.2.0rc3 (`main` at ce0c77f), runs
+[47578502461](https://github.com/MaciejZiel/pytest-queryguard/actions/runs/47578502461),
+[47579632103](https://github.com/MaciejZiel/pytest-queryguard/actions/runs/47579632103)
+and
+[47580482825](https://github.com/MaciejZiel/pytest-queryguard/actions/runs/47580482825).
+MLflow's store tests are now a directory of 18 files instead of one file.
+
+| project | tag (commit) | Python, SQLAlchemy | tests without the plugin (pass/fail/skip) | changed by the plugin | internal warnings/errors | findings | wall time without / with |
+|---|---|---|---|---|---|---|---|
+| SQLModel | 0.0.50 (273cb2e) | 3.12, 2.1.10 | 330/1/0 | 0 | 0/0 | 0 | 5.8 s / 5.0 s |
+| full-stack FastAPI template | 0.12.0 (84c5a9e) | 3.14, 2.0.51, PostgreSQL 17 | 60/0/0 | 0 | 0/0 | 0 | 6.2 s / 6.3 s |
+| MLflow tracking store | v3.18.0 (ba41106) | 3.11, 2.0.58 | 3602/0/46 | 0 | 0/0 | 912 | 368.9 s / 394.1 s |
+| SQLAdmin | 0.33.0 (3c2f73b) | 3.12, 2.0.59 | 905/0/4 | 0 | 0/0 | 27 | 48.5 s / 47.4 s |
+| Advanced Alchemy (unit tests) | v1.12.0 (d00c03a) | 3.12, 2.0.51 | 1748/0/15 | 0 | 0/0 | 0 | 22.0 s / 21.2 s |
+| FastAPI Users SQLAlchemy | v7.0.0 (6397ace) | 3.12, 2.0.59 | 6/0/0 | 0 | 0/0 | 0 | 1.4 s / 1.3 s |
+
+The plugin changed no test's outcome and raised no internal warning or error.
+The one SQLModel test that failed without the plugin passed with it: a flaky
+test, not counted as a change. MLflow's 912 findings are 664
+`unused-columns` (experimental, on in this workflow), 135
+`repeated-statement`, 110 `relationship-load` and 3 `unused-eager-load`;
+SQLAdmin's 27 are 20 `unused-eager-load`, 5 `unused-columns`, 1
+`relationship-load` and 1 `repeated-statement`, the last two from deleting
+several selected rows one by one (`sqladmin/_queries.py`, `models.py`). These
+findings have not yet been read one by one as those of 2026-11-07 below were;
+until they are, this run counts for crashes, changed outcomes and overhead
+only, not for false positives.
+
+A first pass over MLflow's 245 `repeated-statement` and `relationship-load`
+findings, grouped by site rather than read one by one: 175 count statements
+across separate Sessions, since each store method opens its own (the message
+says so and points to `queryguard_scope = session`). Of the 70 within one
+Session, the largest group is `batch_get_trace_infos`, which lazy-loads each
+trace's tags, request metadata and assessments: a real N+1, with a fix
+proposed upstream ([mlflow#28458](https://github.com/mlflow/mlflow/pull/28458)).
+`list_scorers_across_experiments` loading each version's scorer is already
+changed on MLflow's `master`, and the skill deletion's are the ORM cascade
+loading each version's tags before it deletes them.
+
 ### Results of 2026-11-07
 
 Plugin `main` at 4e1a888 (0.8.0 plus the unreleased changes), runs
@@ -969,6 +1025,22 @@ and with the branch, run
 the same findings in every project (MLflow 114, SQLAdmin 51, the others none),
 no finding of test code left out, no test outcome changed and no internal
 warning.
+
+### Loops of the test and installed libraries (pretalx, paperless-ngx), 2026-12-06
+
+Run locally on Linux with Python 3.12 and SQLite, warn mode, `-n 2`: the
+API tests of [paperless-ngx](https://github.com/paperless-ngx/paperless-ngx)
+(437 tests) and the `orga`, `api` and `agenda` tests of
+[pretalx](https://github.com/pretalx/pretalx) (2075 tests), with `main` at
+ce0c77f and with the rule for calls that run a statement on a few lines and
+the one for installed libraries.
+
+| project | findings, `main` | findings, after | left out |
+|---|---|---|---|
+| paperless-ngx | 108 | 105 | 3 `repeated-statement`: loops of the test that add tags or delete objects one by one, whose django-auditlog receivers run a query per call |
+| pretalx | 607 | 602 | 3 `Schedule.talks` and 1 `repeated-statement`: a loop of the test releases six schedules, each release reads the talks of two schedules on lines of their own; 1 `repeated-statement`: the test reads settings on several lines through hierarkey |
+
+No other finding changed, and no test outcome.
 
 ## Known limits
 

@@ -7,7 +7,9 @@ pytest --queryguard-sarif=queryguard.sarif
 writes the findings of the run as [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html),
 the format GitHub code scanning reads. The existing `--queryguard-report`
 flag is unrelated and unchanged. The path is relative to the directory pytest
-was started from.
+was started from. For GitLab, `--queryguard-codequality=PATH` writes the same
+findings, with the same fingerprints, as a
+[Code Quality report](ci.md#gitlab-code-quality).
 
 ## What is in the file
 

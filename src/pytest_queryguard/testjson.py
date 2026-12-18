@@ -25,6 +25,7 @@ measurement stopped, so a consumer should not treat missing tests as gone.
 
 from __future__ import annotations
 
+import importlib.metadata
 import json
 import re
 from pathlib import Path
@@ -145,6 +146,14 @@ def merge(tests: Tests, other: Tests) -> None:
     """Add a pytest-xdist worker's entries (already plain JSON data)."""
     for nodeid, entry in other.items():
         tests[str(nodeid)] = entry
+
+
+def tool_version() -> str:
+    """The installed version of pytest-queryguard, for ``tool.version``."""
+    try:
+        return importlib.metadata.version("pytest-queryguard")
+    except importlib.metadata.PackageNotFoundError:
+        return "unknown"
 
 
 def document(tests: Tests, version: str, complete: bool) -> dict[str, Any]:

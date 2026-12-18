@@ -15,6 +15,7 @@ import pytest
 
 from pytest_queryguard import baseline
 from pytest_queryguard.baseline import portable, portable_sql, portable_table
+from pytest_queryguard.findings import Finding
 
 pytestmark = pytest.mark.allow_nplusone
 
@@ -27,6 +28,8 @@ OLD_FILE = (
 )
 
 SQLITE_21 = "SELECT customers.id, customers.name FROM customers WHERE customers.id = ?"
+# what the baseline keeps of it: the select list changes when a column is added
+PORTABLE = "SELECT ... FROM customers WHERE customers.id = ?"
 
 
 @pytest.mark.parametrize(
@@ -68,7 +71,8 @@ SQLITE_21 = "SELECT customers.id, customers.name FROM customers WHERE customers.
     ],
 )
 def test_one_statement_has_one_label_everywhere(sql: str) -> None:
-    assert portable_sql(sql) == SQLITE_21
+    assert baseline._portable_names(sql) == SQLITE_21
+    assert portable_sql(sql) == PORTABLE
 
 
 @pytest.mark.parametrize(
@@ -153,9 +157,13 @@ def test_one_statement_has_one_label_everywhere(sql: str) -> None:
         ),
     ],
 )
-def test_portable_sql(sql: str, expected: str) -> None:
-    assert portable_sql(sql) == expected
-    assert portable_sql(expected) == expected  # applying it again changes nothing
+def test_portable_names(sql: str, expected: str) -> None:
+    assert baseline._portable_names(sql) == expected
+    assert baseline._portable_names(expected) == expected  # again changes nothing
+    # the select list goes after the names: the result is the same either way
+    portable = portable_sql(sql)
+    assert portable == portable_sql(expected)
+    assert portable_sql(portable) == portable
 
 
 @pytest.mark.parametrize(
@@ -191,7 +199,7 @@ def test_a_file_written_before_1_1_reads_into_the_portable_form() -> None:
     assert identities == {
         ("missing-index", "customers", "test_a.py", "test_repeat"),
         ("relationship-load", "Order.customer", "test_a.py", "test_loop"),
-        ("repeated-statement", SQLITE_21, "test_a.py", "test_repeat"),
+        ("repeated-statement", PORTABLE, "test_a.py", "test_repeat"),
         (
             "write-loop",
             "INSERT INTO customers (id, name) VALUES (?, ?)",
@@ -207,7 +215,7 @@ def test_dumps_writes_the_portable_form() -> None:
     assert entries == [
         {
             "kind": "repeated-statement",
-            "label": SQLITE_21,
+            "label": PORTABLE,
             "file": "test_a.py",
             "function": "test_repeat",
         }
@@ -265,7 +273,7 @@ def test_an_update_of_an_old_file_writes_the_portable_form_without_churn(
     # the repeat and the lazy load stay; the two this project lacks go
     result.stdout.fnmatch_lines(["*2 entries (0 added, 2 removed)"])
     labels = {e["label"] for e in json.loads(path.read_text())["findings"]}
-    assert labels == {"Order.customer", SQLITE_21}
+    assert labels == {"Order.customer", PORTABLE}
     again = project.runpytest("--queryguard-baseline=qg.json")
     again.assert_outcomes(passed=2)
     again.stdout.no_fnmatch_line("*stale baseline*")
@@ -282,4 +290,280 @@ def test_the_json_report_marks_an_old_entry_as_baselined(
     assert all(f["baselined"] for f in findings)
     # the report keeps the label as the finding has it
     labels = [f["label"] for f in findings]
-    assert any(portable_sql(label) == SQLITE_21 for label in labels)
+    assert any(portable_sql(label) == PORTABLE for label in labels)
+
+
+# --- a column added to a table keeps the entry (the select list is not kept) ---
+
+PARENT_LOAD = "SELECT t.id, t.name FROM t WHERE t.parent_id = ?"
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (PARENT_LOAD, "SELECT t.id, t.name, t.extra FROM t WHERE t.parent_id = ?"),
+        # SQLAlchemy 2.0's labels and a driver's placeholders, as recorded
+        (
+            "SELECT t.id AS t_id, t.name AS t_name FROM t WHERE t.parent_id = %s",
+            "SELECT t.id, t.name, t.extra FROM t WHERE t.parent_id = ?",
+        ),
+        (
+            "SELECT DISTINCT t.id, t.name FROM t WHERE t.parent_id = ?",
+            "SELECT DISTINCT t.id, t.name, t.extra FROM t WHERE t.parent_id = ?",
+        ),
+        # a joined eager load with LIMIT: SQLAlchemy selects the parent's
+        # columns in a subquery, and the outer list repeats them
+        (
+            (
+                "SELECT anon_1.id, anon_1.name, c_1.id AS id_1 FROM (SELECT t.id AS "
+                "id, t.name AS name FROM t WHERE t.parent_id = ? LIMIT ?) AS anon_1 "
+                "LEFT OUTER JOIN c AS c_1 ON anon_1.id = c_1.t_id"
+            ),
+            (
+                "SELECT anon_1.id, anon_1.name, anon_1.extra, c_1.id AS id_1 FROM "
+                "(SELECT t.id AS id, t.name AS name, t.extra AS extra FROM t "
+                "WHERE t.parent_id = ? LIMIT ?) AS anon_1 "
+                "LEFT OUTER JOIN c AS c_1 ON anon_1.id = c_1.t_id"
+            ),
+        ),
+        # a column added to the table a joined eager load brings in
+        (
+            (
+                "SELECT t.id, t.name, c_1.id AS id_1 FROM t LEFT OUTER JOIN c AS c_1 "
+                "ON t.id = c_1.t_id WHERE t.parent_id = ?"
+            ),
+            (
+                "SELECT t.id, t.name, c_1.id AS id_1, c_1.extra FROM t LEFT OUTER "
+                "JOIN c AS c_1 ON t.id = c_1.t_id WHERE t.parent_id = ?"
+            ),
+        ),
+    ],
+)
+def test_a_column_added_to_a_table_keeps_the_label(before: str, after: str) -> None:
+    assert portable_sql(before) == portable_sql(after)
+
+
+def test_a_column_added_to_a_table_keeps_the_baseline_entry() -> None:
+    recorded = ("repeated-statement", PARENT_LOAD, "app/items.py", "load_children")
+    text = baseline.dumps([recorded])
+    finding = _repeat(
+        "SELECT t.id, t.name, t.extra FROM t WHERE t.parent_id = ?",
+        "app/items.py",
+        "load_children",
+    )
+    new, known = baseline.split([finding], baseline.parse(text, Path("qg.json")))
+    assert (new, known) == ([], [finding])
+
+
+def _repeat(label: str, file: str = "a.py", function: str = "f") -> Finding:
+    return Finding(
+        kind="repeated-statement",
+        label=label,
+        file=file,
+        function=function,
+        message="",
+    )
+
+
+def test_two_statements_that_differ_only_in_columns_share_one_entry() -> None:
+    # select(Item.id) and select(Item.name) with the same WHERE in one function
+    a = _repeat(PARENT_LOAD)
+    b = _repeat("SELECT t.extra FROM t WHERE t.parent_id = ?")
+    assert baseline.key(a) == baseline.key(b)
+    entries = json.loads(baseline.dumps([a.identity, b.identity]))["findings"]
+    assert len(entries) == 1
+    recorded = baseline.parse(baseline.dumps([a.identity]), Path("qg.json"))
+    assert baseline.split([a, b], recorded) == ([], [a, b])
+
+
+def test_subqueries_in_the_list_on_other_tables_keep_other_entries() -> None:
+    orders = _repeat(
+        "SELECT t.a, (SELECT count(*) FROM orders WHERE orders.cid = t.id) AS n "
+        "FROM t WHERE t.id = ?"
+    )
+    payments = _repeat(
+        "SELECT t.a, (SELECT count(*) FROM payments WHERE payments.cid = t.id) AS n "
+        "FROM t WHERE t.id = ?"
+    )
+    recorded = baseline.parse(baseline.dumps([orders.identity]), Path("qg.json"))
+    assert baseline.split([orders, payments], recorded) == ([payments], [orders])
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        (PARENT_LOAD, "SELECT ... FROM t WHERE t.parent_id = ?"),
+        ("select t.a from t", "select ... from t"),
+        # DISTINCT, ALL and DISTINCT ON (...) stay
+        ("SELECT DISTINCT t.a FROM t", "SELECT DISTINCT ... FROM t"),
+        ("SELECT ALL t.a FROM t", "SELECT ALL ... FROM t"),
+        (
+            "SELECT DISTINCT ON (lower(t.a)) t.a, t.b FROM t WHERE t.x = ?",
+            "SELECT DISTINCT ON (lower(t.a)) ... FROM t WHERE t.x = ?",
+        ),
+        # a subquery keeps its place, with its own list collapsed
+        (
+            "SELECT t.a FROM t WHERE t.id IN (SELECT u.t_id FROM u WHERE u.x = ?)",
+            "SELECT ... FROM t WHERE t.id IN (SELECT ... FROM u WHERE u.x = ?)",
+        ),
+        (
+            "SELECT count(*) AS n FROM (SELECT t.a, t.b FROM t WHERE t.x = ?) AS anon_1",
+            "SELECT count(*) AS n FROM (SELECT ... FROM t WHERE t.x = ?) AS anon_1",
+        ),
+        # a subquery in the list stays, after the list: it reads another table
+        (
+            "SELECT t.a, (SELECT count(*) FROM u WHERE u.t = t.id) AS n FROM t",
+            "SELECT ..., (SELECT count(*) FROM u WHERE u.t = t.id) FROM t",
+        ),
+        (
+            (
+                "SELECT t.a, coalesce((SELECT sum(p.x) FROM p WHERE p.t = t.id), ?) "
+                "AS s, t.b, (SELECT u.a, u.b FROM u WHERE u.id IN (SELECT v.u FROM v)) "
+                "AS z FROM t"
+            ),
+            (
+                "SELECT ..., (SELECT sum(p.x) FROM p WHERE p.t = t.id), "
+                "(SELECT ... FROM u WHERE u.id IN (SELECT ... FROM v)) FROM t"
+            ),
+        ),
+        (
+            "SELECT DISTINCT ON (t.a) t.a, (SELECT u.a FROM u) AS q FROM t",
+            "SELECT DISTINCT ON (t.a) ..., (SELECT ... FROM u) FROM t",
+        ),
+        # an alias named like a keyword (Django's .annotate(order=...))
+        (
+            (
+                'SELECT t.a AS "order", t.b AS "limit", t.c AS "from", '
+                't.d AS "select" FROM t WHERE t.id = ?'
+            ),
+            "SELECT ... FROM t WHERE t.id = ?",
+        ),
+        # a list that names no column of a table does not change with one
+        (
+            "SELECT count(*) AS count_1 FROM t WHERE t.parent_id = ?",
+            "SELECT count(*) AS count_1 FROM t WHERE t.parent_id = ?",
+        ),
+        ("SELECT ? AS a FROM t WHERE t.id = ? LIMIT ?", None),
+        ("SELECT * FROM t WHERE t.id = ?", None),
+        ("SELECT id, name FROM t WHERE id = ?", None),
+        ("SELECT EXTRACT(year FROM t.c) FROM t", None),
+        # no FROM at the list's own depth
+        ("SELECT ?", None),
+        ("SELECT ? UNION SELECT a.x FROM a", "SELECT ? UNION SELECT ... FROM a"),
+        (
+            "(SELECT t.a FROM t) UNION (SELECT u.a FROM u)",
+            "(SELECT ... FROM t) UNION (SELECT ... FROM u)",
+        ),
+        # FROM in a function, in IS DISTINCT FROM, a comment or a quoted name
+        ("SELECT t.a, EXTRACT(year FROM t.c) AS y FROM t", "SELECT ... FROM t"),
+        ("SELECT t.a IS DISTINCT FROM t.b AS d FROM t", "SELECT ... FROM t"),
+        ("/* from ( */ SELECT t.a FROM t", "/* from ( */ SELECT ... FROM t"),
+        ('SELECT t."from", "c d".x FROM t, "c d"', 'SELECT ... FROM t, "c d"'),
+        # WITH: only a SELECT statement
+        (
+            "WITH q AS (SELECT t.a FROM t) SELECT q.a FROM q",
+            "WITH q AS (SELECT ... FROM t) SELECT ... FROM q",
+        ),
+        ("WITH q AS (SELECT t.a FROM t) INSERT INTO u (a) SELECT q.a FROM q", None),
+        # other statements are unchanged
+        ("INSERT INTO u (a) SELECT t.a FROM t", None),
+        ("UPDATE t SET a=? WHERE t.id IN (SELECT u.id FROM u)", None),
+        ("DELETE FROM t WHERE t.id IN (SELECT u.id FROM u)", None),
+        # unbalanced text does not raise
+        ("SELECT DISTINCT ON (t.a", None),
+        ("SELECT t.a FROM (SELECT u.a FROM u", "SELECT ... FROM (SELECT ... FROM u"),
+        ("SELECT t.a) FROM t", None),
+    ],
+)
+def test_select_lists(sql: str, expected: str | None) -> None:
+    expected = sql if expected is None else expected
+    assert portable_sql(sql) == expected
+    assert portable_sql(expected) == expected  # applying it again changes nothing
+
+
+# the models after a migration that adds a column to customers
+WITH_NOTE = MODELS.replace(
+    "    name: Mapped[str]\n",
+    "    name: Mapped[str]\n    note: Mapped[str | None]\n",
+    1,
+)
+
+
+def test_a_migration_that_adds_a_column_keeps_the_baseline(
+    project: pytest.Pytester,
+) -> None:
+    assert WITH_NOTE != MODELS
+    project.runpytest(
+        "--queryguard-baseline=qg.json", "--queryguard-update-baseline"
+    ).assert_outcomes(passed=2)
+    project.makepyfile(qgmodels=WITH_NOTE)
+    result = project.runpytest("--queryguard-baseline=qg.json")
+    result.assert_outcomes(passed=2)
+    assert "N+1 detected" not in result.stdout.str()
+    result.stdout.no_fnmatch_line("*stale baseline*")
+    again = project.runpytest(
+        "--queryguard-baseline=qg.json", "--queryguard-update-baseline"
+    )
+    again.stdout.fnmatch_lines(["*2 entries (0 added, 0 removed)"])
+
+
+def test_a_file_with_the_full_select_list_matches_after_a_migration(
+    project: pytest.Pytester,
+) -> None:
+    # written by 1.1 or 1.2, which kept the columns, before note was added
+    path = project.path / "qg.json"
+    path.write_text(
+        baseline.dumps(
+            [("relationship-load", "Order.customer", "test_a.py", "test_loop")]
+        ).replace(
+            "  ]",
+            '    ,{"kind": "repeated-statement", "label": "' + SQLITE_21 + '", '
+            '"file": "test_a.py", "function": "test_repeat"}\n  ]',
+        )
+    )
+    assert SQLITE_21 in path.read_text()
+    project.makepyfile(qgmodels=WITH_NOTE)
+    result = project.runpytest("--queryguard-baseline=qg.json")
+    result.assert_outcomes(passed=2)
+    assert "N+1 detected" not in result.stdout.str()
+    result.stdout.no_fnmatch_line("*stale baseline*")
+    # an update writes the entry once, in the short form, as kept
+    update = project.runpytest(
+        "--queryguard-baseline=qg.json", "--queryguard-update-baseline"
+    )
+    update.stdout.fnmatch_lines(["*2 entries (0 added, 0 removed)"])
+    labels = {e["label"] for e in json.loads(path.read_text())["findings"]}
+    assert labels == {"Order.customer", PORTABLE}
+
+
+TWO_LISTS = """
+from sqlalchemy import select
+from qgmodels import Customer, make_sync_session
+
+
+def test_two_lists():
+    session = make_sync_session()
+    for name in ("customer 1", "customer 2") * 3:
+        session.scalars(select(Customer.id).where(Customer.name == name)).all()
+        session.scalars(select(Customer.name).where(Customer.name == name)).all()
+"""
+
+
+def test_statements_that_differ_only_in_columns_share_an_entry_in_a_run(
+    pytester: pytest.Pytester,
+) -> None:
+    pytester.makepyfile(qgmodels=MODELS, test_b=TWO_LISTS)
+    update = pytester.runpytest(
+        "--queryguard-baseline=qg.json", "--queryguard-update-baseline"
+    )
+    update.stdout.fnmatch_lines(["*qg.json: 1 entry (1 added, 0 removed)"])
+    result = pytester.runpytest(
+        "--queryguard-baseline=qg.json", "--queryguard-json=out.json"
+    )
+    result.assert_outcomes(passed=1)
+    result.stdout.no_fnmatch_line("*stale baseline*")
+    tests = json.loads((pytester.path / "out.json").read_text())["tests"]
+    findings = [f for test in tests.values() for f in test["findings"]]
+    # the report keeps both, each with its own label, both baselined
+    assert len({f["label"] for f in findings}) == 2
+    assert all(f["baselined"] for f in findings)

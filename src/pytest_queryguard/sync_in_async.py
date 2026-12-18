@@ -71,19 +71,12 @@ def _check(conn: Any) -> LoopSite | None:
     that serves the application, else None (see the module's docstring).
 
     Called by the cursor listener (``listeners.sync_in_async_check``) for
-    each statement while the check is on.
+    each statement while the check is on, and by the in-app listener for
+    each statement of a unit whose settings have ``sync_in_async="on"``.
     """
     if not _blocks_loop(conn):
         return None
     return find_loop_site()
-
-
-def _blocking(conn: Any) -> bool:
-    """True when a statement of ``conn`` run now is reported: ``_check``
-    for a caller that records no LoopSite, such as an in-application
-    listener that only sets ``StatementEvent.blocking`` (the finding then
-    names the statement's call site)."""
-    return _blocks_loop(conn) and find_loop_site() is not None
 
 
 def enable() -> None:

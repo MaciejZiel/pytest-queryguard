@@ -157,6 +157,11 @@ class Finding:
     # module, conftest.py, a factory or a helper under tests/), not in the
     # application; see queryguard_test_code. Not part of the identity.
     test_code: bool = field(default=False, compare=False)
+    # For ``relationship-load`` findings whose parents were all loaded at one
+    # line: that line, as (file, line) with ``file`` shown like ``file``
+    # above. The report puts together the findings that load for the same
+    # rows (messages.format_findings). Not part of the identity.
+    parents: tuple[str, int] | None = field(default=None, compare=False)
 
     @property
     def identity(self) -> tuple[str, str, str | None, str | None]:

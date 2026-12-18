@@ -518,7 +518,11 @@ def test_the_repository_sources(models: lint.Models) -> None:
     report = lint.lint([root / "src", root / "tests", root / "examples"], models)
     assert report.files > 100
     assert report.errors == []
-    assert time.perf_counter() - started < 30
+    # The repository grows, and coverage's tracer (the CI job that measures
+    # coverage) makes the check about three times slower: the limit catches
+    # a pathological slowdown, not the runner or the tracer.
+    limit = 90 if "coverage" in sys.modules else 30
+    assert time.perf_counter() - started < limit
 
 
 # --- pathological modules ---

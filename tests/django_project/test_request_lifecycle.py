@@ -10,6 +10,7 @@ book; the six gets must be six scopes, so ``scope="session"`` sees no repeat.
 from __future__ import annotations
 
 import asyncio
+import sys
 from typing import Any
 
 import pytest
@@ -173,5 +174,76 @@ def test_an_error_half_way_through_a_body_ends_its_request() -> None:
             with pytest.raises(RuntimeError, match="body bug"):
                 b"".join(response)
         Author.objects.count()  # the test's own, after the requests
+    _expect_one_scope_per_request(collector)
+    _expect_test_code_outside(collector)
+
+
+def _ninja_client(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A stand-in for ``ninja.testing.client``: django-ninja's test clients
+    call the operation directly, with no Django handler (and no
+    request_started) around it."""
+    import types
+
+    from django.test import RequestFactory
+
+    module = types.ModuleType("ninja.testing.client")
+
+    class NinjaClientBase:
+        def __init__(self, view: Any) -> None:
+            self.view = view
+
+        def get(self, pk: int) -> Any:
+            return self._call(self.view, RequestFactory().get("/"), {"pk": pk})  # type: ignore[attr-defined]
+
+    class TestClient(NinjaClientBase):
+        # on the subclass, as in django-ninja
+        def _call(self, func: Any, request: Any, kwargs: dict[str, Any]) -> Any:
+            return func(request, **kwargs)
+
+    class TestAsyncClient(NinjaClientBase):
+        async def get(self, pk: int) -> Any:
+            return await self._call(self.view, RequestFactory().get("/"), {"pk": pk})
+
+        async def _call(self, func: Any, request: Any, kwargs: dict[str, Any]) -> Any:
+            return await func(request, **kwargs)
+
+    module.NinjaClientBase = NinjaClientBase  # type: ignore[attr-defined]
+    module.TestClient = TestClient  # type: ignore[attr-defined]
+    module.TestAsyncClient = TestAsyncClient  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "ninja.testing.client", module)
+    return module
+
+
+def test_ninja_test_client_requests_keep_their_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from .library.models import Author
+    from .library.views import one_book
+
+    client = _ninja_client(monkeypatch).TestClient(one_book)
+    with measure() as collector:
+        for pk in BOOKS:
+            assert client.get(pk).content
+        Author.objects.count()
+    _expect_one_scope_per_request(collector)
+    _expect_test_code_outside(collector)
+
+
+def test_ninja_async_test_client_requests_keep_their_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from .library.views import one_book_async
+
+    client = _ninja_client(monkeypatch).TestAsyncClient(one_book_async)
+
+    async def requests() -> None:
+        for pk in BOOKS:
+            assert (await client.get(pk)).content
+
+    from .library.models import Author
+
+    with measure() as collector:
+        asyncio.run(requests())
+        Author.objects.count()
     _expect_one_scope_per_request(collector)
     _expect_test_code_outside(collector)

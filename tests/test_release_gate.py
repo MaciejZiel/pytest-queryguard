@@ -423,3 +423,39 @@ def test_missing_oldest_pins_fail(gate: ModuleType) -> None:
     assert any(
         "oldest pytest and SQLAlchemy pins were not found" in p for p in problems
     )
+
+
+def _server(version: str, package: str | None = None) -> dict[str, object]:
+    return {
+        "version": version,
+        "packages": [
+            {"identifier": "pytest-queryguard", "version": package or version}
+        ],
+    }
+
+
+def test_server_json_names_the_newest_final_release(gate: ModuleType) -> None:
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert gate.check_server_json(gate.package_version(), changelog) == []
+    assert gate.check_server_json("1.2.0", GOOD, _server("1.2.0")) == []
+    # a pre-release keeps the newest final release, as the action pin does
+    rc = GOOD.replace(
+        "## [Unreleased]\n", "## [Unreleased]\n\n## [1.3.0rc1] - 2026-03-01\n"
+    )
+    assert gate.check_server_json("1.3.0rc1", rc, _server("1.2.0")) == []
+    assert gate.check_server_json("1.3.0rc1", rc, _server("1.3.0rc1")) != []
+
+
+@pytest.mark.parametrize(
+    ("server", "message"),
+    [
+        (_server("1.1.0"), "server.json says version 1.1.0; it must be 1.2.0"),
+        (_server("1.2.0", "1.1.0"), "PyPI package says 1.1.0; it must be 1.2.0"),
+        ({"version": "1.2.0", "packages": []}, "does not name the pytest-queryguard"),
+    ],
+)
+def test_a_stale_server_json_fails(
+    gate: ModuleType, server: dict[str, object], message: str
+) -> None:
+    problems = gate.check_server_json("1.2.0", GOOD, server)
+    assert any(message in problem for problem in problems), problems

@@ -178,6 +178,7 @@ COMMON = (
     "--queryguard-index-check",
     "--queryguard-report",
     "--queryguard-sarif=out.sarif",
+    "--queryguard-codequality=out-codequality.json",
     "--queryguard-baseline=qg.json",
     "-o",
     "queryguard_unused_eager_load=fail",
@@ -286,8 +287,14 @@ def _assert_user_tests_unaffected(
     return outcomes
 
 
-def _assert_reported_once(result: pytest.RunResult, message: str) -> None:
+def _assert_reported_once(
+    result: pytest.RunResult, message: str, writers: int = 1
+) -> None:
     """One warning and one summary section, or the section of a file writer.
+
+    ``writers`` is the number of file writers that share the step that raised
+    (the SARIF file and the Code Quality report share the path prefix): each
+    reports the error in its own section.
 
     The unused eager-load check turns only itself off, with its own warning.
     A ``record_queries()`` block that ends after the error adds its documented
@@ -301,14 +308,16 @@ def _assert_reported_once(result: pytest.RunResult, message: str) -> None:
         r"QueryGuardInternalWarning: pytest-queryguard disabled the unused", output
     )
     sections = output.count(STOPPED)
-    files = len(re.findall(r"queryguard (baseline|SARIF) could not write", output))
+    files = len(
+        re.findall(r"queryguard (baseline|SARIF|Code Quality) could not write", output)
+    )
     assert message in output, output[-3000:]
     notes = output.count("queryguard index check")  # a statement it could not explain
     shown = (len(stopped), len(eager_off), sections, files, notes)
     assert shown in (
         (1, 0, 1, 0, 0),
         (0, 1, 0, 0, 0),
-        (0, 0, 0, 1, 0),
+        (0, 0, 0, writers, 0),
         (0, 0, 0, 0, 1),
     ), f"(stopped, eager, sections, files, notes) = {shown}\n{output[-3000:]}"
 
@@ -374,7 +383,11 @@ REPORTS = [
     "sarif:build",
     "sarif:write",
     "sarif:workspace_prefix",
+    "codequality:build",
+    "codequality:write",
 ]
+# steps of both the SARIF and the Code Quality writer
+SHARED_BY_WRITERS = {"sarif:workspace_prefix"}
 HOOKS = [
     "plugin:_read_settings",
     "plugin:install",
@@ -411,7 +424,8 @@ def test_an_exception_never_changes_a_user_test(
     faults.undo()
     assert calls, f"{target} was never called: the suite does not reach it"
     _assert_user_tests_unaffected(result)
-    _assert_reported_once(result, f"injected into {target}")
+    writers = 2 if target in SHARED_BY_WRITERS else 1
+    _assert_reported_once(result, f"injected into {target}", writers)
     if target == "plugin:pop":
         # The collector stays on the stack, but every listener is off after
         # the error, so nothing reaches it.
@@ -474,6 +488,8 @@ UPDATE_TARGETS = [
     "plugin:_write_sarif",
     "plugin:_write_baseline_summary",
     "plugin:_write_sarif_summary",
+    "plugin:_write_codequality",
+    "plugin:_write_codequality_summary",
 ]
 
 

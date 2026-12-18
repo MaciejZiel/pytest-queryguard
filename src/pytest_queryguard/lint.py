@@ -2,6 +2,7 @@
 
     python -m pytest_queryguard.lint --models app.models
         [--format text|json|sarif|github] [--output FILE] PATHS...
+    python -m pytest_queryguard.lint --django-settings mysite.settings PATHS...
 
 The pytest plugin finds N+1 queries by watching what a test runs. This module
 reads source code instead, without a database and without running anything
@@ -9,7 +10,10 @@ but the model modules: it imports the modules named by ``--models`` to learn
 each mapped class's relationships and their loader strategy, then parses
 PATHS with :mod:`ast` and reports a loop over an ORM query that reads a
 ``lazy="select"`` relationship of the loaded objects when the query has no
-loader option for it.
+loader option for it. With ``--django-settings`` it sets Django up and reads
+the relations of every installed model instead (see ``lint_django``), and
+reports a loop over a queryset without the ``select_related()`` or
+``prefetch_related()`` lookup for a relation it reads.
 
 It is deliberately conservative: anything it cannot follow (a query built in
 another function, a variable assigned twice, an option it does not know) is
@@ -40,7 +44,7 @@ from typing import Any
 
 from . import sarif
 from .ignores import label_matches
-from .messages import loader_query
+from .messages import django_loader_query, loader_query
 
 RULE_ID = "queryguard/static-relationship-load"
 _PLUGIN_KIND = "relationship-load"  # the plugin's kind, as ignore() names it
@@ -78,6 +82,22 @@ _EXPIRING = frozenset(
     ("commit", "rollback", "close", "expire", "expire_all", "expunge",
      "expunge_all", "invalidate", "reset")
 )  # fmt: skip
+# QuerySet (and Manager) methods that return a queryset of the same objects.
+_QUERYSET_METHODS = frozenset(
+    ("all", "filter", "exclude", "order_by", "select_related", "prefetch_related",
+     "annotate", "alias", "distinct", "reverse", "defer", "only", "using",
+     "select_for_update", "none", "complex_filter", "extra", "fetch_mode",
+     "iterator", "aiterator", "get_queryset")
+)  # fmt: skip
+# Methods of a related manager that a prefetch_related() lookup answers, and
+# that run a query per object without one.
+_PREFETCHED = frozenset(("all", "count", "exists"))
+# Functions that leave the objects of a list given to them as they are.
+_HARMLESS = frozenset(
+    ("len", "list", "tuple", "sorted", "reversed", "enumerate", "iter", "print",
+     "bool", "zip", "any", "all", "sum", "min", "max", "set", "frozenset",
+     "isinstance", "id", "repr", "str")
+)  # fmt: skip
 _MAX_DEPTH = 50
 _MAX_GENERATORS = 20  # "for" clauses of one comprehension that are followed
 _LIBRARIES = frozenset(("sqlalchemy", "sqlmodel"))
@@ -99,7 +119,142 @@ class Relationship:
     key: str
     lazy: bool  # lazy="select" or "immediate": one query per parent object
     scalar: bool  # many-to-one or one-to-one
-    target: str  # full name of the target class
+    target: str  # full name of the target class ("" when it is not one class)
+    # a Django related manager (reverse foreign key, many-to-many): reading
+    # it runs nothing, its all(), count() or exists() runs the query
+    manager: bool = False
+    # Django: the name select_related() takes, when it is not ``key`` (the
+    # related_query_name of a reverse one-to-one)
+    query_name: str = ""
+    # Django: the relation of the target that leads back to this object,
+    # which Django sets when it loads the target (a foreign key of the
+    # objects of a reverse foreign key's manager, the other side of a
+    # one-to-one); "" for none
+    back: str = ""
+
+    @property
+    def lookup(self) -> str:
+        """The name of the relation in a select_related() lookup."""
+        return self.query_name or self.key
+
+
+@dataclass(frozen=True, slots=True)
+class Loads:
+    """What a Django queryset loads with its rows, as lookups split at ``__``.
+
+    ``select`` from ``select_related()``, ``prefetch`` from
+    ``prefetch_related()``; ``deep`` a ``Prefetch()`` with its own queryset
+    or ``to_attr``, which is taken as loading everything below it.
+    ``select_all``: ``select_related()`` without arguments (every non-null
+    foreign key), taken as loading everything until a ``select_related()``
+    with lookups or ``None`` replaces it, as Django does. ``everything``:
+    something it does not follow (``fetch_mode()``, a lookup in a variable),
+    for good.
+    """
+
+    everything: bool = False
+    select: frozenset[tuple[str, ...]] = frozenset()
+    prefetch: frozenset[tuple[str, ...]] = frozenset()
+    deep: frozenset[tuple[str, ...]] = frozenset()
+    select_all: bool = False
+
+    def covers(self, keys: Sequence[str], lookups: Sequence[str] | None = None) -> bool:
+        """Whether the lookups load the last step of ``keys`` with the rows.
+
+        ``lookups``: the same path as select_related() names it, when a step
+        has a query name of its own (``Relationship.lookup``).
+        """
+        if self.everything or self.select_all:
+            return True
+        path = tuple(keys)
+        query = path if lookups is None else tuple(lookups)
+        n = len(path)
+        return (
+            any(p[:n] == query for p in self.select)
+            or any(p[:n] == path for p in self.prefetch)
+            or any(path[: len(d)] == d for d in self.deep)
+        )
+
+    def joins(self, lookups: Sequence[str]) -> bool:
+        """Whether the path comes only from a select_related() join it names."""
+        path = tuple(lookups)
+        n = len(path)
+        return (
+            not (self.everything or self.select_all)
+            and any(p[:n] == path for p in self.select)
+            and not any(p[:n] == path for p in self.prefetch)
+            and not any(path[: len(d)] == d for d in self.deep)
+        )
+
+    def then(
+        self, method: str, args: Sequence[ast.expr], keywords: Sequence[ast.keyword]
+    ) -> Loads:
+        """The lookups after ``.method(*args, **keywords)`` of a queryset."""
+        unknown = replace(self, everything=True)
+        if method == "fetch_mode":  # Django 6.1: FETCH_PEERS, or RAISE
+            return unknown
+        if method in ("iterator", "aiterator"):
+            # without chunk_size, Django refuses to prefetch: the code raises
+            sized = args or any(k.arg in ("chunk_size", None) for k in keywords)
+            return self if sized or not (self.prefetch or self.deep) else unknown
+        if method not in ("select_related", "prefetch_related"):
+            return self
+        if keywords:
+            return unknown
+        if not args:
+            if method == "prefetch_related":
+                return self  # no lookups
+            return replace(self, select=frozenset(), select_all=True)
+        if (
+            len(args) == 1
+            and isinstance(args[0], ast.Constant)
+            and args[0].value is None
+        ):
+            # select_related(None) and prefetch_related(None) clear the lookups
+            if method == "select_related":
+                return replace(self, select=frozenset(), select_all=False)
+            return replace(self, prefetch=frozenset(), deep=frozenset())
+        select, prefetch, deep = set(self.select), set(self.prefetch), set(self.deep)
+        for arg in args:
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                path = tuple(arg.value.split("__"))
+                (select if method == "select_related" else prefetch).add(path)
+                continue
+            lookup = _prefetch_object(arg) if method == "prefetch_related" else None
+            if lookup is None:
+                return unknown
+            path, own = lookup
+            (deep if own else prefetch).add(path)
+        return replace(
+            self,
+            select=frozenset(select),
+            prefetch=frozenset(prefetch),
+            deep=frozenset(deep),
+            # select_related("a") after select_related() loads only "a"
+            select_all=self.select_all and method == "prefetch_related",
+        )
+
+
+def _prefetch_object(node: ast.expr) -> tuple[tuple[str, ...], bool] | None:
+    """(lookup, whether it has a queryset or to_attr) of ``Prefetch("a__b", ...)``."""
+    if not (isinstance(node, ast.Call) and _name(node.func) == "Prefetch"):
+        return None
+    starred = any(isinstance(arg, ast.Starred) for arg in node.args)
+    if starred or any(k.arg is None for k in node.keywords):  # *args, **kwargs
+        return None
+    values: dict[str, ast.expr] = dict(
+        zip(("lookup", "queryset", "to_attr"), node.args, strict=False)
+    )
+    values.update((k.arg, k.value) for k in node.keywords if k.arg is not None)
+    lookup = values.get("lookup")
+    if not (isinstance(lookup, ast.Constant) and isinstance(lookup.value, str)):
+        return None
+    own = any(
+        not (isinstance(value, ast.Constant) and value.value is None)
+        for key, value in values.items()
+        if key in ("queryset", "to_attr")
+    )
+    return tuple(lookup.value.split("__")), own
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,6 +265,13 @@ class MappedClass:
     attributes: frozenset[str]  # every mapped attribute key
     # association_proxy("rel", ...) by its key: reading it reads ``rel``
     proxies: dict[str, str] = field(default_factory=dict)
+    django: bool = False  # a Django model, read from its _meta
+    # Django: what the queryset of each manager (``objects``) loads
+    managers: dict[str, Loads] = field(default_factory=dict)
+    # ... and what the objects of a related manager (the default manager's
+    # queryset) and of a foreign key or one-to-one (the base manager's) load
+    default_loads: Loads | None = None
+    base_loads: Loads | None = None
 
 
 @dataclass(slots=True)
@@ -203,6 +365,9 @@ class Finding:
     function: str
     root: str  # the class the query loads
     path: tuple[tuple[str, bool], ...]  # (Class.relationship, scalar) per step
+    django: bool = False  # the fix is select_related() / prefetch_related()
+    manager: str = "objects"  # Django: the manager the query starts from
+    lookups: tuple[str, ...] = ()  # Django: the path as select_related() names it
 
     @property
     def relationship(self) -> str:
@@ -214,6 +379,8 @@ class Finding:
 
     @property
     def fix(self) -> str:
+        if self.django:
+            return django_loader_query(self.root, self.path, self.manager, self.lookups)
         return loader_query(self.root, self.path)
 
     def to_json(self) -> dict[str, Any]:
@@ -249,6 +416,8 @@ class _Query:
     session_name: str | None = None  # the variable it is reached through
     criteria_names: frozenset[str] = frozenset()  # the names in ``wheres``
     refreshes: bool = False  # populate_existing: loaded attributes are reset
+    loads: Loads | None = None  # a Django queryset: what it loads with the rows
+    manager: str = "objects"  # ... and the manager it starts from
 
     def at(self, node: ast.expr) -> _Query:
         """The query, with the line of the call that runs it."""
@@ -302,6 +471,13 @@ class _Query:
             return replace(self, filtered=True, limited=True)
         return self
 
+    def django(
+        self, method: str, args: Sequence[ast.expr], keywords: Sequence[ast.keyword]
+    ) -> _Query:
+        """The Django queryset after ``.method(*args, **keywords)``."""
+        loads = self.loads or Loads()
+        return replace(self, loads=loads.then(method, args, keywords))
+
     def includes(self, later: _Query) -> bool:
         """Whether this query returned (at least) the rows of ``later``, in its Session."""
         return (
@@ -326,6 +502,12 @@ class _Binding:
     by_hand: frozenset[str] = frozenset()
     # ... and in this loop itself: (line of the call, relationship)
     set_in_loop: tuple[tuple[int, str], ...] = ()
+    # Django: ``keys`` as select_related() names them
+    lookups: tuple[str, ...] = ()
+    # Django: (number of keys, loads) where the objects reached after that
+    # many steps come from a manager whose queryset loads more
+    step_loads: tuple[tuple[int, Loads], ...] = ()
+    back: str = ""  # Django: the relation back to the object of the outer loop
 
 
 @dataclass(frozen=True, slots=True)
@@ -421,11 +603,16 @@ def _mentions(node: ast.AST, name: str) -> bool:
 _Step = tuple[str, list[ast.expr], list[ast.keyword]]
 
 
-def _method_chain(node: ast.expr, name: str) -> list[_Step] | None:
-    """For ``name.a(...).b(...)`` of select() methods, [(a, args, keywords), ...]."""
+def _method_chain(
+    node: ast.expr, name: str, methods: frozenset[str] = _SELECT_METHODS
+) -> list[_Step] | None:
+    """For ``name.a(...).b(...)`` of select() methods, [(a, args, keywords), ...].
+
+    ``methods``: the methods it may have, those of select() by default.
+    """
     steps: list[_Step] = []
     while isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-        if node.func.attr not in _SELECT_METHODS:
+        if node.func.attr not in methods:
             return None
         steps.insert(0, (node.func.attr, node.args, node.keywords))
         node = node.func.value
@@ -492,7 +679,9 @@ class _Scope:
             return None
         return found
 
-    def steps(self, name: str, before: int) -> list[tuple[ast.expr, int]] | None:
+    def steps(
+        self, name: str, before: int, methods: frozenset[str] = _SELECT_METHODS
+    ) -> list[tuple[ast.expr, int]] | None:
         """``x = start`` then only ``x = x.method(...)``, all above line ``before``.
 
         The (value, line) of each assignment in source order, or None when the
@@ -507,7 +696,7 @@ class _Scope:
             return None
         first, *rest = found
         if _mentions(first[0], name) or not all(
-            _method_chain(value, name) is not None for value, _ in rest
+            _method_chain(value, name, methods) is not None for value, _ in rest
         ):
             return None
         return found
@@ -565,6 +754,12 @@ class _File:
             for node in self.tree.body
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
+        self.module_assigned = frozenset(_Scope(self.tree).assigned)
+        self.prefetches_by_hand = any(
+            isinstance(node, ast.Call)
+            and _name(node.func) == "prefetch_related_objects"
+            for node in ast.walk(self.tree)
+        )
 
     # -- names --
 
@@ -668,6 +863,8 @@ class _File:
         An alias is a variable assigned once in the function, or the call itself.
         """
         cls = self.mapped(node)
+        if cls is not None and cls.django:
+            return None  # a Django model in select() or query(): not followed
         if cls is not None or isinstance(node, ast.Attribute):
             return cls
         if isinstance(node, ast.Name):
@@ -683,7 +880,8 @@ class _File:
                 for name in ("aliased", "with_polymorphic")
             )
         ):
-            return self.mapped(node.args[0])
+            cls = self.mapped(node.args[0])
+            return None if cls is None or cls.django else cls
         return None
 
     def source(
@@ -696,12 +894,26 @@ class _File:
         if isinstance(node, ast.Name):
             found = scope.value(node.id, line)
             if found is None:
-                return None
+                return self.queryset_steps(node.id, scope, line, depth)
             return self.source(found[0], scope, found[1], depth + 1)
+        if isinstance(node, ast.Attribute):
+            # a Django manager: Book.objects
+            cls = self.mapped(node.value)
+            if cls is not None and cls.django:
+                loads = cls.managers.get(node.attr)
+                if loads is None or self.rebound(node.value, scope):
+                    return None
+                return "manager", _Query(
+                    cls, (), node.lineno, loads=loads, manager=node.attr
+                )
+        if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice):
+            # a slice of a Django queryset: Book.objects.all()[:10]
+            base = self.source(node.value, scope, line, depth + 1)
+            return base if base is not None and base[0] == "queryset" else None
         if isinstance(node, ast.Attribute) and node.attr == "query":
             # Flask-SQLAlchemy's Model.query
             cls = self.mapped(node.value)
-            if cls is not None and "query" not in cls.attributes:
+            if cls is not None and not cls.django and "query" not in cls.attributes:
                 # the scoped session of Flask-SQLAlchemy: the same for every class
                 return "query", _Query(cls, (), node.lineno, session="Model.query")
             return None
@@ -712,7 +924,7 @@ class _File:
             if not node.args:
                 return None
             inner = self.source(node.args[0], scope, line, depth + 1)
-            if inner is None or inner[0] == "rows":
+            if inner is None or inner[0] in ("rows", "manager"):
                 return None
             return "entities", inner[1]
         if not isinstance(func, ast.Attribute):
@@ -743,6 +955,10 @@ class _File:
         if base is None:
             return None
         kind, query = base
+        if kind in ("manager", "queryset"):
+            if method not in _QUERYSET_METHODS:
+                return None
+            return "queryset", query.django(method, node.args, node.keywords)
         if method == "scalars" and not node.args and kind == "rows":
             return "entities", query
         if method in _RESULT_METHODS:
@@ -750,6 +966,38 @@ class _File:
         if kind == "query" and method in _SELECT_METHODS:
             return kind, query.then(method, node.args, node.keywords)
         return None
+
+    def rebound(self, node: ast.expr, scope: _Scope) -> bool:
+        """Whether a name is assigned in the function or the module.
+
+        ``Book = apps.get_model("library", "Book")`` in a migration, or
+        another class of the same name: not the model it is taken for.
+        """
+        if not isinstance(node, ast.Name):
+            return False
+        return node.id in scope.assigned or node.id in self.module_assigned
+
+    def queryset_steps(
+        self, name: str, scope: _Scope, line: int, depth: int
+    ) -> tuple[str, _Query] | None:
+        """``qs = Book.objects.all()`` then only ``qs = qs.filter(...)`` and the like.
+
+        As for a statement built in steps: a lookup added in any step, also
+        in an ``if``, counts.
+        """
+        steps = scope.steps(name, line, _QUERYSET_METHODS)
+        if steps is None:
+            return None
+        (start, start_line), *rest = steps
+        found = self.source(start, scope, start_line, depth + 1)
+        if found is None or found[0] not in ("manager", "queryset"):
+            return None
+        query = found[1]
+        for value, _ in rest:
+            chain = _method_chain(value, name, _QUERYSET_METHODS) or []
+            for method, args, keywords in chain:
+                query = query.django(method, args, keywords)
+        return "queryset", query
 
     # -- loops --
 
@@ -765,15 +1013,23 @@ class _File:
             ]
             self.loaded = self.queried(node, scope)
             by_hand = self.by_hand(node)
+            # Django's prefetch_related_objects(objects, ...): which objects
+            # and lookups is not followed, so no Django loop is reported in a
+            # file that calls it
+            follow_django = not self.prefetches_by_hand
             for child in _children(node):
                 for loop in _loops(child):
                     var, iterable = _target(loop)
                     if var is None or iterable is None:
                         continue
                     found = self.source(iterable, scope, loop.line)
-                    if found is None or found[0] == "rows":
+                    if found is None or found[0] in ("rows", "manager"):
                         continue
                     query = found[1]
+                    if query.loads is not None and (
+                        not follow_django or self.passed_on(iterable, node, loop.line)
+                    ):
+                        continue
                     sets = by_hand.get(_loop_key(loop, iterable), [])
                     binding = _Binding(
                         query.cls,
@@ -786,14 +1042,41 @@ class _File:
                     )
                     self.loop(loop, var, binding, function)
 
+    def passed_on(self, iterable: ast.expr, node: ast.AST, line: int) -> bool:
+        """Whether a variable looped over was given to a function before the loop.
+
+        That function may set or prefetch what its objects load
+        (``prefetch_related_objects()`` in a helper); ``len()``, ``list()``
+        and the like do not.
+        """
+        if not isinstance(iterable, ast.Name):
+            return False
+        for child in _children(node):
+            if not (isinstance(child, ast.Call) and child.lineno < line):
+                continue
+            if isinstance(child.func, ast.Name) and child.func.id in _HARMLESS:
+                continue
+            values = [*child.args, *(k.value for k in child.keywords)]
+            if any(
+                isinstance(value, ast.Starred)
+                and isinstance(value.value, ast.Name)
+                and value.value.id == iterable.id
+                or isinstance(value, ast.Name)
+                and value.id == iterable.id
+                for value in values
+            ):
+                return True
+        return False
+
     def by_hand(self, node: ast.AST) -> dict[str, list[tuple[int, int, str]]]:
         """Per variable looped over, the relationships set on each of its objects.
 
         ``session.refresh(obj, ["rel"])`` or ``set_committed_value(obj, "rel",
         value)`` in a loop's body, with the loop variable, directly or through
-        a function of the same module that the loop calls with it: the later
-        loops over the same variable, and the reads after that call in the
-        same loop, find it loaded. (line of the loop, line of the call, name).
+        a function of the same module that the loop calls with it, or an
+        assignment ``obj.rel = value``: the later loops over the same
+        variable, and the reads after that call in the same loop, find it
+        loaded. (line of the loop, line of the call, name).
         """
         found: dict[str, list[tuple[int, int, str]]] = {}
         for child in _children(node):
@@ -801,13 +1084,21 @@ class _File:
                 var, iterable = _target(loop)
                 if var is None or iterable is None:
                     continue
+                sets = found.setdefault(_loop_key(loop, iterable), [])
                 for part in loop.body:
                     for call in ast.walk(part):
                         if isinstance(call, ast.Call):
-                            found.setdefault(_loop_key(loop, iterable), []).extend(
+                            sets.extend(
                                 (loop.line, call.lineno, key)
                                 for key in self.names_set(call, var)
                             )
+                        elif (
+                            isinstance(call, ast.Attribute)
+                            and isinstance(call.ctx, ast.Store)
+                            and isinstance(call.value, ast.Name)
+                            and call.value.id == var
+                        ):
+                            sets.append((loop.line, call.lineno, call.attr))
         return found
 
     def names_set(self, call: ast.Call, var: str, depth: int = 0) -> set[str]:
@@ -888,7 +1179,8 @@ class _File:
                 if query is not None and self.held(child, node, scope, query):
                     covered = _coverage(query.options, self.namespaces)
                     self.executed.append((query, covered))
-            if query is not None and not query.filtered:
+            # (not Django's: it has no identity map, a row is loaded again)
+            if query is not None and not query.filtered and not query.cls.django:
                 old = loaded.get(query.cls.full, child.lineno)
                 loaded[query.cls.full] = min(old, child.lineno)
         return loaded
@@ -902,7 +1194,9 @@ class _File:
         ends = _ends(statements, nested_loop=False)
         for node in loop.body:
             _collect(node, var, False, ends, names, inner)
-        covered = _coverage(binding.query.options, self.namespaces)
+        covered: _Covered | Loads = binding.query.loads or _coverage(
+            binding.query.options, self.namespaces
+        )
         for name in names:
             self.access(name, binding, function, covered)
         for nested in inner:
@@ -914,21 +1208,49 @@ class _File:
                 cls = self.models.classes.get(bound[1].target)
                 if cls is None:
                     continue
-                label = f"{bound[0].name}.{bound[1].key}"
+                rel, outer = bound[1], bound[2]
+                keys = (*outer.keys, rel.key)
+                loads = self.target_loads(rel)
                 child = _Binding(
                     cls,
-                    (*bound[2].path, (label, False)),
-                    (*bound[2].keys, bound[1].key),
+                    (*outer.path, (f"{bound[0].name}.{rel.key}", False)),
+                    keys,
                     binding.query,
                     nested.line,
+                    lookups=(*outer.lookups, rel.lookup),
+                    step_loads=outer.step_loads
+                    + (() if loads is None else ((len(keys), loads),)),
+                    back=rel.back,
                 )
                 self.loop(nested, nested_var, child, function)
+
+    def target_loads(
+        self,
+        rel: Relationship,
+        query: Loads | None = None,
+        lookups: tuple[str, ...] = (),
+    ) -> Loads | None:
+        """What the objects of a Django relation load by their manager.
+
+        None also for a step that the loop's query joins with
+        select_related(): those objects come from the join, without a manager.
+        """
+        target = self.models.classes.get(rel.target)
+        if target is None or (query is not None and query.joins(lookups)):
+            return None
+        return target.base_loads if rel.scalar else target.default_loads
 
     def follow(
         self, node: ast.expr, var: str, binding: _Binding
     ) -> tuple[MappedClass, Relationship, _Binding] | None:
-        """For ``var.a.b`` (relationships), the last class, relationship and path."""
+        """For ``var.a.b`` (relationships), the last class, relationship and path.
+
+        A Django related manager with its ``all()``: ``var.a.b.all()``.
+        """
         node = _unwrap(node)
+        called = _manager_call(node, ("all",))
+        if called is not None:
+            node = called
         attrs: list[str] = []
         while isinstance(node, ast.Attribute):
             attrs.insert(0, node.attr)
@@ -936,29 +1258,54 @@ class _File:
         if not (isinstance(node, ast.Name) and node.id == var) or not attrs:
             return None
         cls, path, keys = binding.cls, binding.path, binding.keys
+        lookups, step_loads, back = binding.lookups, binding.step_loads, binding.back
         if attrs[0] == "awaitable_attrs":
             attrs = attrs[1:]
         last: tuple[MappedClass, Relationship, _Binding] | None = None
         for i, attr in enumerate(attrs):
             rel = cls.relationships.get(attr)
-            if rel is None:
-                return None
-            last = (cls, rel, _Binding(cls, path, keys, binding.query, 0))
+            if rel is None or (back and attr == back):
+                return None  # (back to an object of an outer loop: not followed)
+            last = (
+                cls,
+                rel,
+                _Binding(
+                    cls,
+                    path,
+                    keys,
+                    binding.query,
+                    0,
+                    lookups=lookups,
+                    step_loads=step_loads,
+                ),
+            )
             if i < len(attrs) - 1:
                 if not rel.scalar:
                     return None
                 path = (*path, (f"{cls.name}.{attr}", True))
                 keys = (*keys, attr)
+                lookups = (*lookups, rel.lookup)
+                loads = self.target_loads(rel, binding.query.loads, lookups)
+                if loads is not None:
+                    step_loads = (*step_loads, (len(keys), loads))
+                back = rel.back
                 target = self.models.classes.get(rel.target)
                 if target is None:
                     return None
                 cls = target
+        if last is not None and last[1].manager != (called is not None):
+            return None  # a manager without all(), or all() of something else
         return last
 
     def access(
-        self, name: ast.Name, binding: _Binding, function: str, covered: _Covered
+        self,
+        name: ast.Name,
+        binding: _Binding,
+        function: str,
+        covered: _Covered | Loads,
     ) -> None:
         cls, path, keys = binding.cls, binding.path, binding.keys
+        lookups, step_loads, back = binding.lookups, binding.step_loads, binding.back
         node: ast.AST = name
         parent = self.parents.get(node)
         if (
@@ -972,9 +1319,32 @@ class _File:
             rel = cls.relationships.get(parent.attr if proxy is None else proxy)
             if rel is None or not isinstance(parent.ctx, ast.Load):
                 return
+            if back and rel.key == back:
+                # Django set it when it loaded this object: the object just
+                # come from (book.author in a loop over author.books.all())
+                return
+            if rel.manager:
+                # obj.tags runs nothing; obj.tags.all() (or count, exists) does,
+                # and a prefetch_related() lookup answers it, unless a method
+                # such as filter() makes a new query of it (not followed)
+                up = self.parents.get(parent)
+                call = self.parents.get(up) if up is not None else None
+                if not (
+                    isinstance(call, ast.Call)
+                    and _manager_call(call, _PREFETCHED) is parent
+                ):
+                    return
+                after = self.parents.get(call)
+                if (
+                    isinstance(after, ast.Attribute)
+                    and after.value is call
+                    and after.attr not in _PREFETCHED
+                ):
+                    return
             label = f"{cls.name}.{rel.key}"
             path = (*path, (label, rel.scalar))
             keys = (*keys, rel.key)
+            lookups = (*lookups, rel.lookup)
             # a many-to-one whose targets the function loaded (all of them,
             # without a filter) before the loop is usually answered from the
             # identity map, without a query (not
@@ -1010,13 +1380,25 @@ class _File:
                     for earlier, loads in self.executed
                 )
             )
-            if rel.lazy and not preloaded and not covered.covers(keys):
-                self.report(parent, binding, function, path, keys)
+            # Django: loaded by the manager an object on the way came from
+            preloaded = preloaded or any(
+                loads.covers(keys[n:], lookups[n:]) for n, loads in step_loads
+            )
+            if isinstance(covered, Loads):
+                loaded = covered.covers(keys, lookups)
+            else:
+                loaded = covered.covers(keys)
+            if rel.lazy and not preloaded and not loaded:
+                self.report(parent, binding, function, path, lookups)
             if not rel.scalar or proxy is not None:
                 return
             target = self.models.classes.get(rel.target)
             if target is None:
                 return
+            loads = self.target_loads(rel, binding.query.loads, lookups)
+            if loads is not None:
+                step_loads = (*step_loads, (len(keys), loads))
+            back = rel.back
             cls, node, parent = target, parent, self.parents.get(parent)
 
     def report(
@@ -1025,7 +1407,7 @@ class _File:
         binding: _Binding,
         function: str,
         path: tuple[tuple[str, bool], ...],
-        keys: tuple[str, ...],
+        lookups: tuple[str, ...],
     ) -> None:
         if self.in_ignore_block(node, path[-1][0]):
             return
@@ -1052,6 +1434,9 @@ class _File:
             function=function,
             root=binding.query.cls.name,
             path=path,
+            django=binding.query.loads is not None,
+            manager=binding.query.manager,
+            lookups=lookups,
         )
         old = self.findings.get(key)
         if old is None or (finding.line, finding.column) < (old.line, old.column):
@@ -1151,6 +1536,19 @@ def _functions(node: ast.AST, prefix: str) -> Iterator[tuple[ast.AST, str]]:
             break
         else:
             stack.pop()
+
+
+def _manager_call(node: ast.expr, methods: Iterable[str]) -> ast.expr | None:
+    """``x`` for ``x.method()`` without arguments, with ``method`` in ``methods``."""
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in methods
+        and not node.args
+        and not node.keywords
+    ):
+        return node.func.value
+    return None
 
 
 def _loop_key(loop: _Loop, iterable: ast.expr) -> str:
@@ -1569,12 +1967,15 @@ _SARIF_RULE = {
     },
     "fullDescription": {
         "text": "Static check: a loop over the objects of an ORM query reads a "
-        'lazy="select" relationship, and the query has no loader option for it, '
-        "so each object may run one more query."
+        'lazy="select" relationship (or a Django relation), and the query has no '
+        "loader option (select_related or prefetch_related lookup) for it, so "
+        "each object may run one more query."
     },
     "help": {
         "text": "Load the relationship with the parent query: joinedload() for a "
-        "many-to-one or one-to-one relationship, selectinload() for a collection.",
+        "many-to-one or one-to-one relationship, selectinload() for a collection; "
+        "with Django, select_related() for a foreign key or one-to-one, "
+        "prefetch_related() for a to-many relation.",
     },
     "helpUri": DOCS,
     "defaultConfiguration": {"level": sarif.LEVEL_WARNING},
@@ -1769,15 +2170,23 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m pytest_queryguard.lint",
         description="Experimental static check: lazy relationships read in a loop "
-        "over an ORM query (N+1). Imports the --models modules.",
+        "over an ORM query (N+1). Imports the --models modules, or sets Django "
+        "up with --django-settings.",
     )
     parser.add_argument("paths", nargs="+", type=Path, help="files or directories")
     parser.add_argument(
         "--models",
         action="append",
-        required=True,
+        default=[],
         metavar="MODULE",
-        help="module that defines (or imports) the mapped classes; repeatable",
+        help="module that defines (or imports) the SQLAlchemy mapped classes; "
+        "repeatable",
+    )
+    parser.add_argument(
+        "--django-settings",
+        metavar="MODULE",
+        help="Django settings module (mysite.settings): sets Django up and reads "
+        "the models of the installed apps",
     )
     parser.add_argument(
         "--format",
@@ -1787,11 +2196,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--output", type=Path, help="write the report here too")
     args = parser.parse_args(argv)
+    if not args.models and not args.django_settings:
+        parser.error("one of --models or --django-settings is required")
     # python -m puts the working directory on sys.path; a console script would not
     if "" not in sys.path and os.getcwd() not in sys.path:
         sys.path.insert(0, os.getcwd())
     try:
-        models = load_models(args.models)
+        models = load_models(args.models) if args.models else Models()
+        if args.django_settings:
+            from .lint_django import load_django_models
+
+            load_django_models(args.django_settings, models)
         report = lint(args.paths, models)
     except LintError as exc:
         print(f"pytest-queryguard lint: {exc}", file=sys.stderr)
@@ -1816,4 +2231,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # the main() of pytest_queryguard.lint, not of this copy run as __main__:
+    # lint_django imports that one, and raises its LintError
+    from pytest_queryguard.lint import main as _main
+
+    raise SystemExit(_main())

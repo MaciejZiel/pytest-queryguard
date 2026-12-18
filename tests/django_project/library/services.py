@@ -4,7 +4,7 @@ import threading
 
 from django.db import connection
 
-from .models import Book, Publisher
+from .models import Author, Book, Publisher
 
 LIMIT = 10
 
@@ -25,6 +25,16 @@ def title_and_author(pk: int) -> str:
 def tag_counts(author_id: int) -> list[int]:
     """The tags of each book of an author, counted one book at a time."""
     return [book.tags.count() for book in Book.objects.filter(author_id=author_id)]
+
+
+def shelf_changes(author_id: int) -> int:
+    """A release: the books of an author and of the one before, read on lines
+    of their own (two relationship loads per call, no loop)."""
+    author = Author.objects.get(pk=author_id)
+    previous = Author.objects.get(pk=author_id - 1)
+    new = {book.title for book in author.books.all()}
+    old = {book.title for book in previous.books.all()}
+    return len(new ^ old)
 
 
 def place_order(pk: int) -> str:

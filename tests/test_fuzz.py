@@ -14,6 +14,7 @@ import time
 
 import pytest
 
+from pytest_queryguard.baseline import _collapse_select_lists, portable_sql
 from pytest_queryguard.detectors import normalize
 from pytest_queryguard.indexes import equality_column, hint_column
 
@@ -189,6 +190,41 @@ def test_normalize_idempotence_gap_is_limited_to_glued_keywords() -> None:
     glued = "SELECT 1 WHERE $7iN(9)"
     assert normalize(normalize(glued)) != normalize(glued)
     assert normalize("SELECT 1 WHERE $7 iN (9)") == "SELECT ? WHERE ? IN (...)"
+
+
+# ------------------------------------------------------- baseline labels
+
+
+def test_portable_sql_is_idempotent_on_generated_statements() -> None:
+    rng = random.Random(SEED + 5)
+    for _ in range(ROUNDS):
+        once = portable_sql(normalize(" ".join(_statement(rng))))
+        assert portable_sql(once) == once
+
+
+def test_select_list_collapse_is_idempotent_on_character_soup() -> None:
+    # the whole portable form is not (its name rules read soup two ways), but
+    # the step that leaves out the select list is, and never raises
+    rng = random.Random(SEED + 6)
+    for _ in range(ROUNDS * 20):
+        once = _collapse_select_lists(_soup(rng).replace("N", " SELECT t.a FROM "))
+        assert _collapse_select_lists(once) == once
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT DISTINCT ON (" * 5000,
+        "SELECT " + "(" * 20_000 + "t.a FROM t",
+        "(SELECT t.a, " * 5000 + " FROM t" + ")" * 5000,
+        "SELECT t.a FROM t WHERE " + "t.b IN (SELECT u.a FROM u WHERE " * 3000,
+    ],
+    ids=["distinct-on", "open-parens", "nested-lists", "nested-subqueries"],
+)
+def test_select_list_collapse_is_fast_on_adversarial_input(sql: str) -> None:
+    start = time.perf_counter()
+    _collapse_select_lists(sql)
+    assert time.perf_counter() - start < 3.0
 
 
 # ------------------------------------------------- plan condition parsing

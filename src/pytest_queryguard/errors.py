@@ -27,6 +27,30 @@ scopes = itertools.count(1)
 _SCOPE_ATTR = "_queryguard_scope"
 
 
+class UnsupportedVersion(Exception):  # not an error of the plugin's own
+    """A library the plugin hooks is older than the oldest version it supports.
+
+    Recorded like a listener's failure, so measurement stops the same way, but
+    the summary asks for an upgrade instead of a bug report.
+    """
+
+    def __init__(self, library: str, found: str, needed: str) -> None:
+        super().__init__(f"{library} {found} is older than {needed}")
+        self.library = library
+        self.found = found
+        self.needed = needed
+
+
+def stopped_recording(error: BaseException) -> str:
+    """Why the plugin stopped recording, for the API's warnings and errors."""
+    if isinstance(error, UnsupportedVersion):
+        return (
+            f"pytest-queryguard needs {error.library} {error.needed} or newer; "
+            f"this environment has {error.library} {error.found}"
+        )
+    return f"pytest-queryguard stopped recording after an internal error: {error!r}"
+
+
 @dataclass(frozen=True, slots=True)
 class Failure:
     """What went wrong inside the plugin, for the warning and the summary."""

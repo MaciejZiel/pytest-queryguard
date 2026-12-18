@@ -23,7 +23,7 @@ Django's ``setUpTestData()`` run before the measurement starts, as before.
 
 ``queryguard_measure_unittest_setup = true`` (``settings.QUERYGUARD
 ["measure_unittest_setup"]`` for the Django runner) measures the whole call
-again, as up to 1.2.
+again, as up to 1.3.
 """
 
 from __future__ import annotations

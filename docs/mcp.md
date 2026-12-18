@@ -37,6 +37,10 @@ With uv, `claude mcp add queryguard -- uv run python -m pytest_queryguard.mcp`.
 for everyone who works on the project. The
 [Claude Code plugin](agents.md#claude-code-plugin) installs the skill only,
 not this server, because the server must run with the project's interpreter.
+For the same reason the [official MCP Registry](https://registry.modelcontextprotocol.io/)
+entry (`io.github.MaciejZiel/pytest-queryguard`, from `server.json`) names
+`python -m pytest_queryguard.mcp`, not `uvx`: install the plugin in the
+project first.
 
 Cursor, in `.cursor/mcp.json` of the project:
 

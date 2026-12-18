@@ -29,7 +29,7 @@ pip install pytest-queryguard
 ```
 
 It is on by default: there is nothing to import or configure. These pages
-describe 1.2.1, see [Getting started](getting-started.md#install). If pytest
+describe 1.3.0, see [Getting started](getting-started.md#install). If pytest
 does not know an option, check the [changelog](../CHANGELOG.md) for the
 release that added it.
 
@@ -59,11 +59,11 @@ Coming from another tool: [nplusone](migrating-from-nplusone.md),
 
 ## Real-world finds
 
-Run on other projects' test suites, it found N+1 queries that upstream pull
-requests now fix: 161 queries down to 11 in ArchiveBox (merged), 122 to 8 in
-django-oscar, 118 to 7 in django-wiki, 89 to 12 in Apache Airflow. The
-[full list](real-world-finds.md) has before and after counts, links and the
-status of each pull request.
+Run on other projects' test suites, it found N+1 queries that merged upstream
+fixes removed: 451 queries down to 26 in Django Debug Toolbar, 367 to 25 in
+pretix, 246 to 12 in Galaxy, 161 to 11 in ArchiveBox. 9 of 32 such pull
+requests are merged so far. The [full list](real-world-finds.md) has before
+and after counts, links and the status of each pull request.
 
 ## Where to go
 

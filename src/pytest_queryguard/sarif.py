@@ -250,8 +250,8 @@ def fingerprint(identity: Identity) -> str:
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
-def repo_path(file: str | None) -> str | None:
-    """The rootdir-relative path for a result location, or None.
+def rootdir_path(file: str | None) -> str | None:
+    """The rootdir-relative path of a finding's file as posix text, or None.
 
     Files outside the rootdir are reported by the interpreter as absolute
     paths, which mean nothing in a repository.
@@ -260,8 +260,15 @@ def repo_path(file: str | None) -> str | None:
         return None
     if PurePosixPath(file).is_absolute() or PureWindowsPath(file).is_absolute():
         return None
-    path = PurePosixPath(file.replace("\\", "/")).as_posix()
-    if _SURROGATE.search(path):
+    return PurePosixPath(file.replace("\\", "/")).as_posix()
+
+
+def repo_path(file: str | None) -> str | None:
+    """The rootdir-relative path for a result location (a URI), or None."""
+    path = rootdir_path(file)
+    if path is None:
+        return None
+    if SURROGATE.search(path):
         # a file name that is not valid UTF-8 (surrogateescape): its bytes,
         # percent-encoded, which a URI can carry
         return urllib.parse.quote(os.fsencode(path), safe="/")
@@ -269,7 +276,7 @@ def repo_path(file: str | None) -> str | None:
 
 
 # A lone surrogate: a path that is not valid UTF-8 (surrogateescape).
-_SURROGATE = re.compile("[\ud800-\udfff]")
+SURROGATE = re.compile("[\ud800-\udfff]")
 
 
 def workspace_prefix(rootdir: Path | None, workspace: str | None) -> str:
@@ -440,7 +447,7 @@ def build(
     """
     results: list[dict[str, Any]] = []
     omitted = 0
-    for identity in sorted(store, key=_sort_key):
+    for identity in sorted(store, key=sort_key):
         finding, level = store[identity]
         if finding.kind not in _RULES:
             omitted += 1
@@ -471,7 +478,7 @@ def build(
     return document, omitted
 
 
-def _sort_key(identity: Identity) -> tuple[str, str, str, str, bool, bool]:
+def sort_key(identity: Identity) -> tuple[str, str, str, str, bool, bool]:
     kind, label, file, function = identity
     return (kind, label, file or "", function or "", file is None, function is None)
 
@@ -481,7 +488,7 @@ def dumps(document: Mapping[str, Any]) -> str:
     # A lone surrogate left in a message (a path that is not valid UTF-8, its
     # location already percent-encoded) becomes U+FFFD: the file stays valid
     # UTF-8 JSON for every consumer.
-    return _SURROGATE.sub("\ufffd", text)
+    return SURROGATE.sub("\ufffd", text)
 
 
 def write(path: Path, document: Mapping[str, Any]) -> None:

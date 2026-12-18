@@ -46,6 +46,32 @@ def lookups(session, names):
 def order_page(session, order_id):
     lookup(session, "c0")
     return session.get(Order, order_id).customer.name
+
+
+def lookup_twice(session, first, second):
+    lookup(session, first)
+    return lookup(session, second)
+
+
+def _customer_name(order):
+    return order.customer.name
+
+
+def _customer_label(order):
+    return "customer: " + order.customer.name
+
+
+HANDLERS = [_customer_name, _customer_label]
+
+
+def describe(session, order_ids):
+    return [HANDLERS[i % 2](session.get(Order, o)) for i, o in enumerate(order_ids)]
+
+
+def order_counts(session, first_id, second_id):
+    first = len(session.get(Customer, first_id).orders)
+    second = len(session.get(Customer, second_id).orders)
+    return first, second
 """
 
 TEST_LOOP = """
@@ -62,8 +88,9 @@ SUMMARY = [
     "*= queryguard: test code =*",
     (
         "1 N+1 finding in test code left out (1 test): the statements ran only in "
-        "test modules, conftest.py, factories or helpers under tests/, or once in "
-        "each call that a loop of the test made into the application."
+        "test modules, conftest.py, factories, helpers under tests/ and the "
+        "libraries they called, or once per line in each call that a loop of the "
+        "test made into the application."
     ),
     (
         "To see it: pytest -o queryguard_test_code=warn, or set queryguard_test_code "
@@ -446,6 +473,146 @@ def test_requests_in_a_loop_of_the_test_are_the_test_codes(project: Any) -> None
     result.stdout.fnmatch_lines(["*Order.customer was lazy-loaded*"])
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        # two lookups per call, on separate lines of the application
+        "    for name in ['c1', 'c2', 'c3']:\n        lookup_twice(session, name, 'c0')",
+        # the orders of two customers per call, read on separate lines, each
+        # pass in a Session of its own (the collections are not loaded yet)
+        (
+            "    for first, second in [(1, 2), (2, 3), (3, 1)]:\n"
+            "        order_counts(make_sync_session(), first, second)"
+        ),
+    ],
+    ids=["statement", "lazy-load"],
+)
+def test_a_loop_of_the_test_over_calls_on_separate_lines_is_the_test_codes(
+    project: Any, body: str
+) -> None:
+    # pretalx: a loop of the test releases six schedules, and each release
+    # reads the talks of two schedules on lines of their own: three passes
+    # times two runs, no loop of the application
+    project.makepyfile(
+        test_a="from qgmodels import make_sync_session\n"
+        "from shop import lookup_twice, order_counts\n\n\n"
+        "def test_loop():\n"
+        "    session = make_sync_session()\n" + body + "\n"
+    )
+    result = project.runpytest()
+    result.assert_outcomes(passed=1)
+    result.stdout.fnmatch_lines(["*N+1 finding* in test code left out*"])
+    result = project.runpytest("-o", "queryguard_test_code=fail")
+    result.assert_outcomes(failed=1)
+
+
+def test_a_loop_of_the_application_that_calls_a_method_per_item(project: Any) -> None:
+    # each call reads the customer of two orders in two functions, called from
+    # one line of a loop of the application: its N+1, not two separate lines
+    project.makepyfile(
+        test_a="""
+        from qgmodels import make_sync_session
+        from shop import describe
+
+
+        def test_loop():
+            for ids in [(10, 20), (11, 21), (30, 20)]:
+                describe(make_sync_session(), ids)
+        """
+    )
+    result = project.runpytest()
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["*Order.customer was lazy-loaded*"])
+
+
+SETTINGS = """
+from sqlalchemy import select
+from qgmodels import Customer
+
+
+def setting(session, name):
+    # a settings store that reads its rows again on every access
+    for _ in range(2):
+        session.scalars(select(Customer).where(Customer.name == name)).first()
+    return name
+"""
+
+STRAIGHT_LINE = """
+import os
+import sys
+# absolute: Python 3.10 keeps the import finder of a relative entry
+# across runs, so it would look in the previous test's directory
+sys.path.insert(0, os.path.abspath("venv/lib/site-packages"))
+from fakesettings import setting
+from qgmodels import make_sync_session
+
+
+def test_settings():
+    session = make_sync_session()
+    assert setting(session, "c1")
+    assert setting(session, "c2")
+    assert setting(session, "c3")
+"""
+
+
+def test_an_installed_library_the_test_calls_is_the_test_codes(project: Any) -> None:
+    # pretalx: the test reads a setting on several lines, and the settings
+    # library reads the store again each time. No line of the project runs:
+    # the library is not the application, as the ORM is not
+    installed = project.path / "venv" / "lib" / "site-packages"
+    (installed / "fakesettings").mkdir(parents=True)
+    (installed / "fakesettings" / "__init__.py").write_text(SETTINGS)
+    project.makepyfile(test_a=STRAIGHT_LINE)
+    result = project.runpytest()
+    result.assert_outcomes(passed=1)
+    result.stdout.fnmatch_lines(SUMMARY)
+    # the project's own package installed into site-packages (tox) is the
+    # application, with no line of "your code" on the stack
+    (project.path / "src" / "fakesettings").mkdir(parents=True)
+    (project.path / "src" / "fakesettings" / "__init__.py").write_text(SETTINGS)
+    result = project.runpytest()
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["*the same statement ran 6 times*"])
+    result.stdout.no_fnmatch_line("*in test code left out*")
+
+
+@pytest.mark.parametrize(
+    ("body", "reported"),
+    [
+        ("    for name in NAMES:\n        lookup(session, name)", False),
+        ("    for name in NAMES[:3]:\n        lookups(session, [name, name])", True),
+    ],
+    ids=["once-per-pass", "a-loop-per-pass"],
+)
+def test_a_loop_of_the_test_into_the_installed_application(
+    project: Any, body: str, reported: bool
+) -> None:
+    # the test's line calls the installed application directly: each call of
+    # it is a pass, as when the application is not installed
+    installed = project.path / "venv" / "lib" / "site-packages"
+    installed.mkdir(parents=True)
+    (installed / "installedshop.py").write_text(APP)
+    (project.path / "src").mkdir()
+    (project.path / "src" / "installedshop.py").write_text(APP)
+    project.makepyfile(
+        test_a="import os\n"
+        "import sys\n"
+        "sys.path.insert(0, os.path.abspath('venv/lib/site-packages'))\n"
+        "from installedshop import lookup, lookups\n"
+        "from qgmodels import make_sync_session\n\n"
+        "NAMES = ['c1', 'c2', 'c3', 'c4', 'c5']\n\n\n"
+        "def test_loop():\n"
+        "    session = make_sync_session()\n" + body + "\n"
+    )
+    result = project.runpytest()
+    if reported:
+        result.assert_outcomes(failed=1)
+        result.stdout.fnmatch_lines(["*the same statement ran 6 times*"])
+    else:
+        result.assert_outcomes(passed=1)
+        result.stdout.fnmatch_lines(SUMMARY)
+
+
 # ------------------------------------------------------------ the classes
 
 
@@ -482,6 +649,61 @@ def test_test_code_classifies_files(tmp_path: Path) -> None:
         str(repo / "app" / "views.py"),
         frame,  # type: ignore[arg-type]
     )
+
+
+def test_an_installed_package_may_be_the_application(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    (root / "src" / "shop").mkdir(parents=True)
+    (root / "src" / "shop" / "__init__.py").write_text("")
+    (root / "tools.py").write_text("")
+    installed = "/venv/lib/python3.13/site-packages/"
+    old = callsite.swap_test_code(callsite.TestCode(str(root)))
+    try:
+        # the project, installed from its source in the rootdir (tox)
+        assert callsite._may_be_the_application(installed + "shop/views.py")
+        assert callsite._may_be_the_application(installed + "tools.py")
+        # a framework that runs the project's declarations
+        assert callsite._may_be_the_application(installed + "fastapi/routing.py")
+        assert callsite._may_be_the_application(
+            installed + "graphql/execution/execute.py"
+        )
+        # a library the code uses: a settings store, an audit log
+        assert not callsite._may_be_the_application(installed + "hierarkey/proxy.py")
+        assert not callsite._may_be_the_application(installed + "auditlog/models.py")
+    finally:
+        callsite.swap_test_code(old)
+    # the folders of the rootdir that hold no Python are no packages
+    (root / "docs").mkdir()
+    (root / "docs" / "index.md").write_text("")
+    assert "docs" not in callsite.TestCode(str(root)).packages()  # type: ignore[operator]
+    # without a rootdir, any installed package
+    old = callsite.swap_test_code(callsite.TestCode())
+    try:
+        assert callsite._may_be_the_application(installed + "hierarkey/proxy.py")
+    finally:
+        callsite.swap_test_code(old)
+
+
+def test_a_distribution_installed_from_the_project_is_the_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # a package of a monorepo, installed non-editable from a folder of the
+    # project that is not its src (PEP 610's direct_url.json says where from)
+    root = tmp_path / "repo"
+    (root / "packages" / "shop").mkdir(parents=True)
+    site = tmp_path / "site-packages"
+    for name, origin in (("shop", root / "packages" / "shop"), ("other", tmp_path)):
+        info = site / f"{name}-1.0.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text(f"Name: {name}\nVersion: 1.0\n")
+        (info / "top_level.txt").write_text(f"{name}\n")
+        url = json.dumps({"url": origin.as_uri(), "dir_info": {}})
+        (info / "direct_url.json").write_text(url)
+    monkeypatch.syspath_prepend(str(site))
+    packages = callsite.TestCode(str(root)).packages()
+    assert packages is not None
+    assert "shop" in packages
+    assert "other" not in packages
 
 
 def test_a_factory_class_makes_its_module_test_code(
@@ -533,6 +755,9 @@ def test_an_installed_application_called_from_the_test_is_reported(
     installed = project.path / "venv" / "lib" / "site-packages"
     installed.mkdir(parents=True)
     (installed / "installedshop.py").write_text(APP)
+    # the project's source, as tox installs it from
+    (project.path / "src").mkdir()
+    (project.path / "src" / "installedshop.py").write_text(APP)
     project.makepyfile(
         test_a="""
         import os

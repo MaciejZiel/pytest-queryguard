@@ -125,6 +125,15 @@ def check_doc_versions(version: str, texts: dict[str, str] | None = None) -> lis
 ACTION_PIN = rf"MaciejZiel/pytest-queryguard-action@v({VERSION})\b"
 
 
+def newest_final(version: str, changelog: str) -> str | None:
+    """``version`` if it is a final release, else the newest final one in the
+    changelog (the one pip installs by default); None when there is none."""
+    if re.fullmatch(FINAL, version):
+        return version
+    headings = re.findall(r"^## \[([^\]]+)\]", changelog, flags=re.MULTILINE)
+    return next((h for h in headings if re.fullmatch(FINAL, h)), None)
+
+
 def check_action_pin(
     version: str, changelog: str, ci_text: str | None = None
 ) -> list[str]:
@@ -141,11 +150,7 @@ def check_action_pin(
         if ci_text is not None
         else (ROOT / "docs" / "ci.md").read_text(encoding="utf-8")
     )
-    if re.fullmatch(FINAL, version):
-        wanted: str | None = version
-    else:
-        headings = re.findall(r"^## \[([^\]]+)\]", changelog, flags=re.MULTILINE)
-        wanted = next((h for h in headings if re.fullmatch(FINAL, h)), None)
+    wanted = newest_final(version, changelog)
     pins = re.findall(ACTION_PIN, text)
     if wanted is None:
         problems.append(
@@ -159,6 +164,41 @@ def check_action_pin(
                 f"docs/ci.md pins the action to v{pin}; it must be v{wanted} "
                 f"(__version__ is {version})",
             )
+    return problems
+
+
+def check_server_json(
+    version: str, changelog: str, server: dict[str, Any] | None = None
+) -> list[str]:
+    """The release server.json describes for the official MCP Registry.
+
+    The server and its PyPI package name the newest final release, as the
+    action pin does: the registry lists what pip installs by default.
+    ``server`` is the parsed file; by default server.json is read.
+    """
+    problems = Problems()
+    if server is None:
+        server = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
+    wanted = newest_final(version, changelog)
+    if wanted is None:
+        return problems
+    packages = server.get("packages") or []
+    problems.check(
+        server.get("version") == wanted,
+        f"server.json says version {server.get('version')}; it must be {wanted} "
+        f"(__version__ is {version})",
+    )
+    for package in packages:
+        if package.get("identifier") == "pytest-queryguard":
+            problems.check(
+                package.get("version") == wanted,
+                f"server.json's PyPI package says {package.get('version')}; "
+                f"it must be {wanted}",
+            )
+    problems.check(
+        any(p.get("identifier") == "pytest-queryguard" for p in packages),
+        "server.json does not name the pytest-queryguard PyPI package",
+    )
     return problems
 
 
@@ -182,6 +222,7 @@ def check_consistency(
     )
     if changelog is None:
         problems.extend(check_action_pin(version, text))
+        problems.extend(check_server_json(version, text))
     problems.check(
         re.fullmatch(VERSION, version), f"version {version!r} is not PEP 440"
     )

@@ -70,6 +70,8 @@ def _fails_with_app_finding(result: pytest.RunResult, where: str) -> None:
 def test_installed_application_called_from_a_fixture(project: Any) -> None:
     installed = project.path / "venv" / "lib" / "python3" / "site-packages"
     _write(installed, "installedshop/__init__.py", APP)
+    # installed from the project's source (tox), which is the rootdir's
+    _write(project.path, "src/installedshop/__init__.py", APP)
     project.makeconftest(
         """
         import os

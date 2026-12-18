@@ -97,6 +97,24 @@ def test_async_fastapi_example() -> None:
     assert fixed.returncode == 0, fixed.stdout
 
 
+def test_flask_sqlalchemy_example() -> None:
+    pytest.importorskip("flask")
+    pytest.importorskip("flask_sqlalchemy")
+    example = EXAMPLES / "flask-sqlalchemy"
+    broken = run(example, "tests/test_orders.py")
+    assert broken.returncode == 1, broken.stdout
+    assert_in_output_and_readme(
+        example,
+        broken,
+        [
+            "Order.customer was lazy-loaded 5 times",
+            "first at app/main.py:22 in list_orders",
+        ],
+    )
+    fixed = run(example, "tests/test_orders_fixed.py")
+    assert fixed.returncode == 0, fixed.stdout
+
+
 def test_fastapi_dependency_override_example() -> None:
     pytest.importorskip("fastapi")
     pytest.importorskip("httpx")
