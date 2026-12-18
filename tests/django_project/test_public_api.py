@@ -60,6 +60,7 @@ EXPECTED_SETTINGS = {
     "ignore": (),
     "max_events": 10_000,
     "stack_depth": 3,
+    "measure_unittest_setup": False,
     "baseline": None,
     "json": None,
 }
