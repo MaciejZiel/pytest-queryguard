@@ -192,8 +192,11 @@ This is a notice and does not fail the run. After a partial run (`pytest
 tests/one_file.py`, `-k`, `--lf`, `-x`, Ctrl-C, a collection error or
 `--collect-only`) the list holds only entries of tests that ran, as a partial
 update would replace them; an entry of a function outside the tests that ran
-is not listed. The list is not shown when measurement is off, or after an
-internal error or a crashed worker.
+is not listed. A finding that a test does not report, because the test is
+marked `allow_nplusone` or a `queryguard_ignore` pattern covers it, still
+exists: its entry is not stale, and an update keeps it (it adds none).
+The list is not shown when measurement is off, or after an internal error or
+a crashed worker.
 
 ## Keep it from growing in CI
 

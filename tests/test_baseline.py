@@ -703,3 +703,54 @@ def test_the_written_file_keeps_the_usual_permissions(tmp_path: Path) -> None:
         assert existing.stat().st_mode & 0o777 == 0o664
     finally:
         os.umask(umask)
+
+
+def test_an_allow_nplusone_test_keeps_its_entries(project: pytest.Pytester) -> None:
+    project.makepyfile(test_a=ONE_LOOP)
+    project.runpytest("--queryguard-baseline=qg.json", "--queryguard-update-baseline")
+    exempt = ONE_LOOP.replace(
+        "def test_loop", "@pytest.mark.allow_nplusone\ndef test_loop"
+    )
+    project.makepyfile(test_a=exempt)
+    # the N+1 is still there: not stale, and an update keeps it
+    result = project.runpytest("--queryguard-baseline=qg.json")
+    result.assert_outcomes(passed=1)
+    result.stdout.no_fnmatch_line("*stale baseline*")
+    result = project.runpytest(
+        "--queryguard-baseline=qg.json", "--queryguard-update-baseline"
+    )
+    result.stdout.fnmatch_lines(["*1 entry (0 added, 0 removed)"])
+    # a new N+1 of an allow_nplusone test is not added
+    project.makepyfile(
+        test_b=TWO_LOOPS.replace(
+            "def test_", "@pytest.mark.allow_nplusone\ndef test_b_"
+        )
+    )
+    result = project.runpytest(
+        "--queryguard-baseline=qg.json", "--queryguard-update-baseline"
+    )
+    result.stdout.fnmatch_lines(["*1 entry (0 added, 0 removed)"])
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        '@pytest.mark.allow_nplusone("Order.customer")',
+        '@pytest.mark.queryguard_ignore("Order.customer", kind="relationship-load")',
+    ],
+)
+def test_an_ignored_finding_keeps_its_entry(
+    project: pytest.Pytester, marker: str
+) -> None:
+    project.makepyfile(test_a=ONE_LOOP)
+    project.runpytest("--queryguard-baseline=qg.json", "--queryguard-update-baseline")
+    project.makepyfile(
+        test_a=ONE_LOOP.replace("def test_loop", f"{marker}\ndef test_loop")
+    )
+    result = project.runpytest("--queryguard-baseline=qg.json")
+    result.assert_outcomes(passed=1)
+    result.stdout.no_fnmatch_line("*stale baseline*")
+    result = project.runpytest(
+        "--queryguard-baseline=qg.json", "--queryguard-update-baseline"
+    )
+    result.stdout.fnmatch_lines(["*1 entry (0 added, 0 removed)"])
