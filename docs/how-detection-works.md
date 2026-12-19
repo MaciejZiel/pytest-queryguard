@@ -223,6 +223,19 @@ an application table with a real catalog is skipped too.
 Not skipped: PostgreSQL catalog tables read without the schema name (`pg_class` found through the search path). These
 statements still count for `max_queries` and appear in the report.
 
+A `SELECT` that reads no table and takes no value is not counted by either
+rule: `SELECT 1`, `SELECT CURRENT_TIMESTAMP`, `SELECT now()`,
+`SELECT version()`, `SELECT 1 FROM DUAL`. A test or a wait loop repeats it to
+check a connection or a clock, and it does not depend on an item. Only
+literals and a short list of functions that return the same kind of answer on
+every call qualify (`now()`, `version()`, `current_database()`,
+`CURRENT_TIMESTAMP`, `CURRENT_USER` and similar), and only when no run had bound
+parameters. Everything else is still counted, among it a sequence or an id
+read once per row (`nextval('seq')`, `seq.NEXTVAL`, `NEXT VALUE FOR seq`,
+`LAST_INSERT_ID()`, `lastval()`, `SCOPE_IDENTITY()`, `@@IDENTITY`), a `WHERE`,
+any `FROM` other than `DUAL` alone, and SQLAlchemy's `select(literal(1))`,
+which sends the value as a parameter. Budgets still count every probe.
+
 With `queryguard_small_repeat_threshold` set (off by default, for example
 `2`), a statement that ran at least that many times but fewer than the repeat
 threshold is reported too, if all of these hold: every run came from the same

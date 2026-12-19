@@ -277,11 +277,11 @@ from sqlalchemy import create_engine, text
 def test_loop():
     with create_engine("sqlite://").connect() as conn:
         for i in range(6):
-            conn.execute(text(f"select {i}"))
+            conn.execute(text(f"select {i} from (select 1) as one"))
 """
     )
     project.runpytest().assert_outcomes(failed=1)
-    _ini(project, "repeated-statement select ?")
+    _ini(project, "repeated-statement select ? from (select ?) as one")
     project.runpytest().assert_outcomes(passed=1)
 
 

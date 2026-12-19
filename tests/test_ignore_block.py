@@ -726,7 +726,7 @@ def test_repeat():
     session = make_sync_session()
     with ignore("repeated-statement"):
         for _ in range(6):
-            session.execute(text("SELECT 1")).all()
+            session.execute(text("SELECT 1 FROM (SELECT 1) AS one")).all()
 
 
 def test_column_load():
