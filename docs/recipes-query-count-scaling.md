@@ -192,8 +192,9 @@ FAILED tests/test_orders.py::test_list_orders_lazy_count_does_not_grow - pyte...
 4 failed, 4 passed in 0.43s
 ```
 
-The cases with 10 and 50 rows fail with 11 and 51 statements, each listed
-with its line. The budget failure is the one reported: when a test already
+The cases with 10 and 50 rows fail with 11 and 51 statements: the orders
+query, then the customer query of line 17 as one entry with its count
+(`2-51. ...  x50`). The budget failure is the one reported: when a test already
 fails, the plugin does not add its N+1 report. Without the `num_queries` block
 the N+1 rule would still fail those two cases on `Order.customer`, but not the
 case with one row.

@@ -130,8 +130,7 @@ def test_a_request_over_its_route_budget_fails_the_test(
                 "statements per request, GET /books/1 ran 3"
             ),
             '*(the limit is "GET /books/{book_id}" in queryguard_route_budgets)',
-            "*1. select 1  (starapp.py:17 in run)",
-            "*3. select 1  (starapp.py:17 in run)",
+            "*1-3. select 1  (starapp.py:17 in run)  x3",
         ]
     )
 
