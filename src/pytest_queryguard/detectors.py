@@ -868,6 +868,51 @@ def is_catalog_statement(sql: str) -> bool:
     return _CATALOG.search(sql) is not None
 
 
+# A SELECT that reads no table and takes no value (SELECT 1, SELECT now(),
+# SELECT CURRENT_TIMESTAMP, SELECT 1 FROM DUAL) cannot be one query per item:
+# a test or a wait loop repeats it to check a connection or a clock. The repeat
+# rules do not count it when no run had bound parameters. Only literals and
+# functions known to return the same kind of answer on every call qualify;
+# anything else keeps the statement counted, among it a sequence or an id
+# read once per row (nextval('seq'), seq.NEXTVAL, NEXT VALUE FOR seq,
+# LAST_INSERT_ID(), lastval(), SCOPE_IDENTITY(), @@IDENTITY), a WHERE, and a
+# FROM other than DUAL alone.
+_PROBE_ITEM = r"""
+    (?: \? | -?\d+(?:\.\d+)? | NULL | TRUE | FALSE
+      | CURRENT_(?:TIMESTAMP|DATE|TIME|USER) | LOCAL(?:TIMESTAMP|TIME)
+      | SYS(?:DATE|TIMESTAMP) | SESSION_USER | USER
+      | (?: now | version | current_timestamp | current_database | current_schema
+          | database | schema | utc_timestamp | sqlite_version | getdate
+          | getutcdate | sysdatetime | pg_backend_pid | connection_id
+        ) \s* \( \s* \)
+    ) (?: \s+ AS \s+ "?\w+"? )?
+"""
+_PROBE = re.compile(
+    rf"""\A [\s(]* SELECT \s+ {_PROBE_ITEM} (?: \s*,\s* {_PROBE_ITEM} )*
+    (?: \s+ FROM \s+ "?DUAL"? )? [\s)]* ;? \s* \Z""",
+    re.IGNORECASE | re.VERBOSE,
+)
+
+
+@functools.lru_cache(maxsize=512)
+def _is_probe_text(sql: str) -> bool:
+    return _PROBE.match(_SQL_COMMENT.sub(" ", sql)) is not None
+
+
+def _has_parameters(stmt: StatementEvent) -> bool:
+    if stmt.executemany:
+        return True
+    try:
+        return stmt.parameters is not None and len(stmt.parameters) > 0  # type: ignore[arg-type]
+    except Exception:  # noqa: BLE001  # odd parameter values: count the statement
+        return True
+
+
+def _is_probe(key: str, stmts: Sequence[StatementEvent]) -> bool:
+    """True for a group of runs of a table-free SELECT without parameters."""
+    return _is_probe_text(key) and not any(_has_parameters(s) for s in stmts)
+
+
 def _paginates(sql: str) -> bool:
     if _OFFSET.search(sql):
         return True
@@ -1175,7 +1220,11 @@ def _repeat_groups(
         if is_write(stmt.sql) or is_transaction_control(stmt.sql):
             continue
         groups.setdefault(normalize(stmt.sql), []).append(stmt)
-    return {key: g for key, g in groups.items() if not is_catalog_statement(key)}
+    return {
+        key: g
+        for key, g in groups.items()
+        if not is_catalog_statement(key) and not _is_probe(key, g)
+    }
 
 
 def _small_repeat_findings(
