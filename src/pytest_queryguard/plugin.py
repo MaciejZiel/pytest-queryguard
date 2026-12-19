@@ -9,7 +9,7 @@ import shlex
 import sys
 import time
 import warnings as std_warnings
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence
 from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -1559,6 +1559,7 @@ def _analyse(
         return None, None
     ignore_all, marker_rules = _nplusone_ignores(item)
     if ignore_all:
+        _note_exempt(item, collector, settings, trackers)
         return None, None
     try:
         root = item.config.rootpath
@@ -1599,6 +1600,40 @@ def _analyse(
     except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
         record_error(exc, "N+1 analysis")
         return None, None
+
+
+def _note_still_found(settings: _Settings, findings: Iterable[Finding]) -> None:
+    """Mark the baseline entries of findings the test does not report as seen.
+
+    An ignored finding, or one of an allow_nplusone test, is still there: its
+    entry is not stale, and an update keeps it. One that is not in the
+    baseline is not added, as for test code.
+    """
+    baseline = settings.baseline
+    if settings.baselining and baseline:
+        settings.seen.update(
+            key for key in map(baselines.key, findings) if key in baseline
+        )
+
+
+def _note_exempt(
+    item: pytest.Item,
+    collector: QueryCollector,
+    settings: _Settings,
+    trackers: _Trackers,
+) -> None:
+    """``_note_still_found`` for a test that allow_nplusone exempts."""
+    if not settings.baselining or not settings.baseline:
+        return
+    try:
+        findings = _findings(
+            collector, settings, trackers, item.config.rootpath, None, fixes=False
+        )
+    except Exception:  # noqa: BLE001
+        # best effort: the test reports nothing either way, and an analysis
+        # bug on an exempt test must not turn measurement off for the run
+        return
+    _note_still_found(settings, findings)
 
 
 def _leave_out_test_code(
@@ -1832,6 +1867,7 @@ def _drop_ignored(
     """
     kept, used = apply_rules(findings, (*settings.ignore, *marker_rules))
     settings.ignore_used.update(used)
+    _note_still_found(settings, findings)
     if indexes:
         settings.stale_markers[:] = [
             (nodeid, rule, name)
