@@ -30,7 +30,9 @@ spellings, `queryguard_max_queries` counts. Use it when another plugin that read
 see [below](#pytest-querycount-and-the-max_queries-marker).
 
 The test fails when its body runs more SQL statements than the limit. The
-failure lists every statement with the line that issued it. Budgets count
+failure lists every statement with the line that issued it; a run of one
+statement from one line, the shape of an N+1, is one entry with its range and
+count (`2-51. SELECT ...  (app/orders.py:17 in list_orders)  x50`). Budgets count
 all statements, writes included, and they always fail, whatever
 `queryguard_mode` is set to. If the test already fails on its own, an
 exceeded budget is not reported, because the original failure wins.

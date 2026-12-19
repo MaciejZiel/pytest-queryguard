@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A budget failure lists a run of one statement from one line, the shape of an N+1, as one entry with its range and count (`2-51. SELECT ... FROM customer WHERE customer.id = ?  (app/orders.py:17 in list_orders)  x50`) instead of one line per run. Values formatted into the SQL are shown as `?` in such an entry. Statements that are not repeated keep their own numbered line.
+
 ### Fixed
 
 - A `SELECT` that reads no table and takes no value, repeated by a test or a wait loop to check a connection or a clock (`SELECT 1`, `SELECT CURRENT_TIMESTAMP`, `SELECT now()`, `SELECT 1 FROM DUAL`), was reported as N+1 (`repeated-statement`). The repeat rules now skip it when it holds only literals and functions such as `now()` or `version()`, and no run had bound parameters; budgets still count it. Sequence and id reads (`nextval('seq')`, `seq.NEXTVAL`, `LAST_INSERT_ID()`, `lastval()`), a `WHERE`, or a `FROM` other than `DUAL` keep it counted.

@@ -517,7 +517,7 @@ def test_failure_lists_statements_with_locations(
     project.makepyfile(test_a=BODY.format(limit=1))
     result = project.runpytest()
     result.stdout.fnmatch_lines(
-        ["*1. select 1*(test_a.py:*)*", "*3. select 1*(test_a.py:*)*"]
+        ["*1-3. select 1*(test_a.py:*)*x3"]
     )
 
 
