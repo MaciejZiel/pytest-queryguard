@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-20
+
+Baseline and budget output: `--queryguard-prune-baseline` removes the entries
+that no longer occur and never adds one, and a budget failure shows an N+1 as
+one line with its count. Fewer false findings: a table-free `SELECT 1` probe
+repeated by a wait loop is no longer reported, and a test marked
+`allow_nplusone` keeps its baseline entries.
+
 ### Added
 
 - `--queryguard-prune-baseline` removes the baseline entries that no longer occur and never adds one, for projects whose baseline may only shrink. The run gates as usual; the file is changed only when every selected test passed (no failure, skip, xfail or xpass), since such a test may not reach the N+1 its entry is for, and it is not rewritten when nothing is stale. It works under pytest-xdist and with the Django runner (`manage.py test --queryguard-prune-baseline`). See [Prune without adding](https://maciejziel.github.io/pytest-queryguard/baseline.html#prune-without-adding).
@@ -3758,7 +3766,8 @@ First release.
 - An internal error disables the plugin with a single warning instead of
   failing the test suite.
 
-[Unreleased]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.0rc3...v1.2.0
