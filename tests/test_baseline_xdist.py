@@ -226,3 +226,26 @@ def test_a_collection_error_leaves_the_baseline_alone_without_x(
     result.stdout.fnmatch_lines(
         ["*queryguard baseline not updated: the run was interrupted*"]
     )
+
+
+@WORKERS
+def test_prune_under_workers_keeps_what_any_worker_still_finds(
+    project: pytest.Pytester, workers: int
+) -> None:
+    _run(project, "--queryguard-baseline=qg.json", "--queryguard-update-baseline")
+    # test_customers fixed; the others stay on whichever worker runs them
+    project.makepyfile(
+        test_loops=LOOPS.replace("_ = customer.orders", "_ = customer.name")
+    )
+    result = _run(
+        project,
+        "-n",
+        str(workers),
+        "--queryguard-baseline=qg.json",
+        "--queryguard-prune-baseline",
+    )
+    result.assert_outcomes(passed=9)
+    result.stdout.fnmatch_lines(["*2 entries (0 added, 1 removed)"])
+    text = (project.path / "qg.json").read_text()
+    assert "Customer.orders" not in text
+    assert text.count('"kind"') == 2

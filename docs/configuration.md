@@ -113,6 +113,7 @@ Command-line options:
 | `--queryguard-codequality=PATH` | Since 1.3.0. Writes the findings of this run to `PATH` as a GitLab Code Quality report. See [CI](ci.md#gitlab-code-quality). |
 | `--queryguard-json=PATH` | Writes each test's statement counts (total and by verb), database time and findings to `PATH` as JSON, to compare runs. See [CI](ci.md#query-counts-as-json). |
 | `--queryguard-update-baseline` | Writes the findings of this run to the baseline file instead of reporting them. |
+| `--queryguard-prune-baseline` | Removes the baseline entries that no longer occur and adds none; the run gates as usual and the file changes only when it passes. |
 | `--queryguard-strict` | Turns `queryguard_strict` on for this run. |
 | `--no-queryguard-strict` | Turns strict mode off for this run, whatever `queryguard_strict` says. |
 | `--queryguard-show-patch` | Since 0.8.0, experimental. Turns `queryguard_show_patch` on for this run. |

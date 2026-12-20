@@ -198,6 +198,39 @@ exists: its entry is not stale, and an update keeps it (it adds none).
 The list is not shown when measurement is off, or after an internal error or
 a crashed worker.
 
+## Prune without adding
+
+`--queryguard-update-baseline` writes what the run found: it removes fixed
+entries and adds new findings. For a project whose rule is that the baseline
+only shrinks, `--queryguard-prune-baseline` (since 1.4.0) does the first half:
+
+```console
+pytest --queryguard-baseline=queryguard-baseline.json --queryguard-prune-baseline
+```
+
+The run gates as usual, so a finding without an entry still fails or warns.
+When the run passes, the entries that matched no finding are removed and the
+others are kept as they are; no entry is added. A run that does not pass
+leaves the file alone, because a test that fails may stop before the N+1 its
+entry is for. So does a run with a skipped test, an `xfail` or an `xpass`
+(under the Django runner: a skip, an expected failure or an unexpected
+success), since such a test may not reach its N+1 either (a `skipif` for
+another database, for one), and a run that was interrupted or stopped early
+(`-x`, Ctrl-C, a collection error, `--collect-only`). Prune on a run where
+every selected test passes. After a partial run only the
+entries of tests that ran can go, as for an update. When nothing is stale,
+the file is not rewritten:
+
+```
+=========== queryguard: baseline pruned ===========
+queryguard-baseline.json: 11 entries (0 added, 1 removed)
+```
+
+It cannot run with `--queryguard-update-baseline`, and needs a baseline file
+that exists. Under pytest-xdist the controller prunes once, from what every
+worker found. `python manage.py test --queryguard-prune-baseline` does the
+same under the Django runner, which treats a run as passed when unittest does.
+
 ## Keep it from growing in CI
 
 A baseline is meant to shrink. Nothing stops a change from adding to it,
