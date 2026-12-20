@@ -13,7 +13,8 @@ Baseline and budget output: `--queryguard-prune-baseline` removes the entries
 that no longer occur and never adds one, and a budget failure shows an N+1 as
 one line with its count. Fewer false findings: a table-free `SELECT 1` probe
 repeated by a wait loop is no longer reported, and a test marked
-`allow_nplusone` keeps its baseline entries.
+`allow_nplusone` keeps its baseline entries. Threads no longer set up
+greenlet's per-thread state, whose teardown crashed free-threaded CPython.
 
 ### Added
 
