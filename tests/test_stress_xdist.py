@@ -53,7 +53,7 @@ def lazy_loop_{f}():
 def repeat_{f}():
     session = make_sync_session()
     for _ in range(6):
-        session.execute(text("SELECT {f} AS file_{f}")).all()
+        session.execute(text("SELECT {f} AS file_{f} FROM (SELECT 1) AS one")).all()
     session.close()
 
 
