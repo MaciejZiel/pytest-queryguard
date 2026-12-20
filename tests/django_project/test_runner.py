@@ -1495,3 +1495,47 @@ def test_a_bad_json_path(tmp_path: Path) -> None:
     assert "queryguard: JSON\nqueryguard JSON could not write taken: " in (
         taken.stderr
     ), taken.stderr
+
+
+def test_prune_removes_stale_entries_only_after_a_passing_run(tmp_path: Path) -> None:
+    # without the skipped test: a skip alone keeps the file (below)
+    cases = BASELINE_CASES.replace('    @unittest.skip("skipped")\n', "")
+    project = _project(tmp_path, cases, {"baseline": "qg-baseline.json"})
+    path = project / "qg-baseline.json"
+    # test_new's N+1 is not in the baseline: the run fails, the file stays
+    baselines.write(path, [KNOWN, GONE])
+    before = path.read_bytes()
+    failing = _run(project, "--queryguard-prune-baseline")
+    assert failing.returncode == 1, failing.stderr
+    assert "queryguard baseline not pruned: the run did not pass" in failing.stderr
+    assert "queryguard: stale baseline entries" in failing.stderr
+    assert path.read_bytes() == before
+    # with every finding in the baseline, the run passes and GONE goes
+    assert _run(project, "--queryguard-update-baseline").returncode == 0
+    full = _entries(path)
+    baselines.write(path, [*full, GONE])
+    pruned = _run(project, "--queryguard-prune-baseline")
+    assert pruned.returncode == 0, pruned.stderr
+    assert "queryguard: baseline pruned" in pruned.stderr
+    assert "qg-baseline.json: 2 entries (0 added, 1 removed)" in pruned.stderr
+    assert _entries(path) == full
+    again = _run(project, "--queryguard-prune-baseline")
+    assert "nothing to prune, 2 entries still occur" in again.stderr
+    both = _run(project, "--queryguard-prune-baseline", "--queryguard-update-baseline")
+    assert both.returncode != 0
+    assert "cannot run together" in both.stderr
+
+
+def test_prune_keeps_the_file_when_a_test_was_skipped(tmp_path: Path) -> None:
+    project = _project(tmp_path, BASELINE_CASES, {"baseline": "qg-baseline.json"})
+    path = project / "qg-baseline.json"
+    assert _run(project, "--queryguard-update-baseline").returncode == 0
+    baselines.write(path, [*_entries(path), GONE])
+    before = path.read_bytes()
+    result = _run(project, "--queryguard-prune-baseline")
+    assert result.returncode == 0, result.stderr
+    assert (
+        "queryguard baseline not pruned: 1 test was skipped or expected to fail"
+        in result.stderr
+    )
+    assert path.read_bytes() == before

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `--queryguard-prune-baseline` removes the baseline entries that no longer occur and never adds one, for projects whose baseline may only shrink. The run gates as usual; the file is changed only when every selected test passed (no failure, skip, xfail or xpass), since such a test may not reach the N+1 its entry is for, and it is not rewritten when nothing is stale. It works under pytest-xdist and with the Django runner (`manage.py test --queryguard-prune-baseline`). See [Prune without adding](https://maciejziel.github.io/pytest-queryguard/baseline.html#prune-without-adding).
+
 ### Changed
 
 - A budget failure lists a run of one statement from one line, the shape of an N+1, as one entry with its range and count (`2-51. SELECT ... FROM customer WHERE customer.id = ?  (app/orders.py:17 in list_orders)  x50`) instead of one line per run. Values formatted into the SQL are shown as `?` in such an entry. Statements that are not repeated keep their own numbered line.
