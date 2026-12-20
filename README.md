@@ -33,9 +33,9 @@ queryguard: N+1 detected
        select(Order).options(joinedload(Order.customer))
 ```
 
-Python 3.10+, pytest 8+, SQLAlchemy 2.0.13+; tested on SQLite, PostgreSQL 14 to 18, MySQL 8.4 and MariaDB 11.8. Django ORM support (no longer experimental since 1.1.0): [Django](https://maciejziel.github.io/pytest-queryguard/django.html). Django projects that run `manage.py test` instead of pytest can use its test runner (experimental): [Without pytest](https://maciejziel.github.io/pytest-queryguard/django.html#without-pytest-managepy-test). [Coding agents](https://maciejziel.github.io/pytest-queryguard/agents.html): a skill, an MCP server, [llms.txt](https://maciejziel.github.io/pytest-queryguard/llms.txt) and a Claude Code plugin, `claude plugin install pytest-queryguard --marketplace MaciejZiel/pytest-queryguard`.
-
 **Real-world finds:** run on other projects' test suites, it found N+1 queries that merged upstream fixes removed: 451 queries down to 26 in Django Debug Toolbar, 367 to 25 in pretix, 246 to 12 in Galaxy, 161 to 11 in ArchiveBox. 9 of 36 such pull requests are merged so far ([full list](https://maciejziel.github.io/pytest-queryguard/real-world-finds.html) with links and status).
+
+Python 3.10+, pytest 8+, SQLAlchemy 2.0.13+; tested on SQLite, PostgreSQL 14 to 18, MySQL 8.4 and MariaDB 11.8. Django ORM support (no longer experimental since 1.1.0): [Django](https://maciejziel.github.io/pytest-queryguard/django.html). Django projects that run `manage.py test` instead of pytest can use its test runner (experimental): [Without pytest](https://maciejziel.github.io/pytest-queryguard/django.html#without-pytest-managepy-test). [Coding agents](https://maciejziel.github.io/pytest-queryguard/agents.html): a skill, an MCP server, [llms.txt](https://maciejziel.github.io/pytest-queryguard/llms.txt) and a Claude Code plugin, `claude plugin install pytest-queryguard --marketplace MaciejZiel/pytest-queryguard`.
 
 ## What it catches
 
