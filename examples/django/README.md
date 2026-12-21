@@ -8,6 +8,7 @@ Run from this directory:
 ```bash
 pytest -q tests/test_orders.py
 pytest -q tests/test_orders_fixed.py
+```
 
 Expected finding:
 
