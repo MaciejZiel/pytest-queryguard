@@ -334,3 +334,21 @@ def test_the_documented_filter_quiets_starlettes_test_client(tmp_path: Path) -> 
         pytest.skip("this Starlette does not warn about httpx")
     for filters, pages in found.items():
         assert _run_with_filters(tmp_path, filters) == 0, pages
+
+
+def test_django_example() -> None:
+    pytest.importorskip("django")
+    pytest.importorskip("pytest_django")
+    example = EXAMPLES / "django"
+    broken = run(example, "tests/test_orders.py")
+    assert broken.returncode == 1, broken.stdout
+    assert_in_output_and_readme(
+        example,
+        broken,
+        [
+            "Book.author was lazy-loaded 5 times",
+            "first at app/catalog.py:5 in list_books",
+        ],
+    )
+    fixed = run(example, "tests/test_orders_fixed.py")
+    assert fixed.returncode == 0, fixed.stdout
