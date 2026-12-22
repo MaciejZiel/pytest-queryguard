@@ -1,5 +1,4 @@
 import pytest
-
 from app.catalog_fixed import list_books
 from app.models import Author, Book
 

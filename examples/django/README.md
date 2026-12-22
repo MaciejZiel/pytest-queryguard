@@ -13,4 +13,4 @@ pytest -q tests/test_orders_fixed.py
 Expected finding:
 
 - `Book.author was lazy-loaded 5 times`
-- `first at app/catalog.py:6 in list_books`
+- `first at app/catalog.py:5 in list_books`
