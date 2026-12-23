@@ -19,36 +19,42 @@ budgets into your tests; for Django, django-zeal is the established tool and pyt
 [matrix](#feature-matrix), [where the others are ahead](#where-the-others-are-ahead)
 and [choosing](#choosing) have the details.
 
-- Facts about other tools were read on **2026-10-12** and re-checked on
-  **2026-10-13**: no tool had a newer release on PyPI since, the tools with a
-  public repository had no new commit on its default branch (fastapi-nplusone
-  and pytest-capquery list none on PyPI), and the cells below that changed say
-  so.
+- Facts about the other tools were re-checked on **2026-12-23** against their
+  PyPI release histories and public repository changelogs. Relevant newer
+  releases include queryspy 0.9.0 (2026-12-18), all five Redline
+  distributions at 0.5.0b4 (2026-12-17), orm-lens 1.19.0 and
+  inline-snapshot-django 1.5.0. Queryspy's 0.7.0–0.9.0 release notes were
+  checked for changes to the matrix; Redline's prerelease history was checked
+  for all five packages. No measured benchmark was rerun for this update.
+- queryspy 0.7.0 added repeated-statement detection for direct
+  `Connection.execute()` calls and `text()` reads, normalized literal SQL,
+  and included counted statements and call sites in budget failures.
+  0.8.0 added `queryspy_orm_only` to restore the earlier ORM-only detection
+  scope; 0.8.1 fixed comprehension attribution on Python 3.11. In 0.9.0,
+  repeats are counted per test step rather than across the whole test, and
+  `--queryspy-baseline-prune` was added. These are release-note changes;
+  the matrix's existing (v) checks were not rerun.
 - pytest-queryguard: the measurements were made on the `next` branch at commit
   `b64d19c`, before 0.4.0rc1, and describe 0.4.0 (2026-10-14). 0.4.1 changed only the database time of
   statements that finish in another thread, which no row below measures, and
   0.5.0 added the in-application mode without changing the plugin.
-- Versions re-checked on **2026-11-05** on PyPI: queryspy 0.6.0 and
-  django-zeal 2.3.0 had been released since. Their changelogs list no change
-  to a cell of the matrix except the one marked "since 2.3.0": queryspy 0.5.1
-  and 0.6.0 change only the supported Python versions (0.6.0 drops 3.10), and
-  django-zeal 2.3.0 adds an opt-in check for unused `zeal_ignore` blocks and
-  fixes in its N+1 detection. The cells marked (v) were verified on queryspy
-  0.5.0 and were not run again on 0.6.0.
 - The [head-to-head](#head-to-head-in-github-actions) numbers (accuracy
   and overhead of pytest-queryguard 1.0.0rc1, queryspy 0.6.0,
   pytest-querycount 0.4.0, n-plus-one-sniffer and nplusone 1.0.0) were
   measured on **2026-11-10** in GitHub Actions.
 - Marks in the matrix: **(v)** verified by running the package or reading its
-  installed source on that date (for queryspy, version 0.5.0; see above); **(r)** read in the package's PyPI
-  description only, not run. Anything I could not check is marked as such.
+  installed source on **2026-10-12**, unless the cell gives another date;
+  **(r)** read in the package's PyPI description or release notes only, not
+  run. The queryspy cells marked (v) were verified against version 0.5.0; the
+  later release-note changes described above are marked (r).
+  Anything I could not check is marked as such.
 
 ## Who is who
 
 | Tool | Version (release date) | First release on PyPI | Targets | License |
 |---|---|---|---|---|
 | pytest-queryguard | 1.4.0 (2026-12-20) | 2026-10-10 | SQLAlchemy 2; Django (since 1.1.0) | MIT |
-| [queryspy](https://github.com/sqla-native/queryspy) | 0.6.0 (2026-10-22) | 2026-08-04 | SQLAlchemy 2.0+, Python 3.11+ | MIT |
+| [queryspy](https://github.com/sqla-native/queryspy) | 0.9.0 (2026-12-18) | 2026-08-04 | SQLAlchemy 2.0+, Python 3.11+ | MIT |
 | [pytest-querycount](https://github.com/ldavidsm/pytest-querycount) | 0.4.0 (2026-09-27) | 2026-09-27 | SQLAlchemy 2.x | MIT |
 | [nplusone](https://github.com/jmcarp/nplusone) | 1.0.0 (2018-05-21) | 2015-06-30 | Django, SQLAlchemy, Peewee | MIT |
 | [nplus1](https://github.com/huynguyengl99/nplus1) | 1.1.5 (2026-06-17) | 2026-05-22 | Django, SQLAlchemy, Flask-SQLAlchemy, Peewee, Celery; Python 3.11+ | MIT |
@@ -58,20 +64,13 @@ and [choosing](#choosing) have the details.
 | [django-nplus1](https://github.com/oliverhaas/django-nplus1) | 0.6.2 (2026-10-04) | 2026-04-05 | Django | MIT |
 | [django-query-doctor](https://github.com/hassanzaibhay/django-query-doctor) | 2.3.0 (2026-08-01) | 2026-03-14 | Django | MIT |
 | [n-plus-one-sniffer](https://github.com/async-workflows/n-plus-one-sniffer) | not on PyPI (repository created 2026-07-18) | not on PyPI | SQLAlchemy 2.0+ | MIT (repository) |
-| [orm-lens](https://github.com/FROWNINGdev/orm-lens) | 1.18.8 (2026-12-01) | 2026-07-12 as django-orm-lens, 2026-10-31 as orm-lens | Django; SQLAlchemy models in preview since 2026-10-31 | MIT |
+| [orm-lens](https://github.com/FROWNINGdev/orm-lens) | 1.19.0 (2026-12-17) | 2026-07-12 as django-orm-lens, 2026-10-31 as orm-lens | Django; SQLAlchemy and nine other ORM schema readers in preview | MIT |
 
-Release dates come from the PyPI JSON API on 2026-10-12, re-checked on 2026-10-13 and 2026-11-05;
-the rows of pytest-queryguard, django-nplus1, django-query-doctor and
-n-plus-one-sniffer were read on 2026-11-07 (PyPI and GitHub), the row of
-nplus1 on 2026-11-08. Every row was checked again on 2026-11-10 (PyPI, and
-GitHub for n-plus-one-sniffer, whose latest commit is still `d4790f8`): only
-pytest-queryguard had a new release. On 2026-11-14 (PyPI, and GitHub for
-n-plus-one-sniffer, still at `d4790f8`) only orm-lens (1.18.0, fixes to its
-Django model parser, its index suggestions and its factory generator) and
-pytest-queryguard (1.0.0) had. Most of these
-projects are young: pytest-queryguard, queryspy and pytest-querycount shipped
-their first release in the second half of 2026, so expect all of them to change. This
-table will be out of date; check the projects' own pages.
+Release dates and latest versions were checked again on **2026-12-23** on
+PyPI; public-repository-only tools were checked on GitHub. The latest commit
+of n-plus-one-sniffer is still `d4790f8` (2026-07-18). The versions above are
+the latest found on that date. Check the projects' own pages before adopting
+them; these young projects may change quickly.
 
 orm-lens is a different kind of tool: it reads the source of Django and
 SQLAlchemy models and the code that queries them (static analysis of the
@@ -79,8 +78,10 @@ syntax tree, with no database and without starting the application), and has
 a command line and an MCP server for AI coding agents. Its `nplusone` command
 looks for N+1 patterns in the code; it does not run tests or watch the
 statements a test sends, so it is not in the matrix below. Read from its PyPI
-description on 2026-11-05, again on 2026-11-14 for 1.18.0 and on 2026-12-03 for
-1.18.8 (its SQLAlchemy support is still marked preview), not run. pytest-queryguard has an experimental
+description on 2026-12-23, not run. Version 1.19.0 adds preview readers for Prisma, Drizzle, Rails, EF Core, TypeORM, Sequelize,
+GORM, JPA and Laravel Eloquent, plus preview SQL migration-risk checks for
+several migration tools. SQLAlchemy support remains preview; these additions
+are source/schema analysis, not runtime query monitoring. pytest-queryguard has an experimental
 [static check](static-check.md) of its own (since 0.8.0), which reads the
 mappers by importing your model modules and reports only lazy relationships
 read in a loop over a query inside one function, and an experimental
@@ -133,10 +134,11 @@ documentation on 2026-11-14; none of them was run:
   `subqueryload`. Its README does not mention relationship names, budgets or
   a baseline.
 - **redline**: a request profiler with a browser UI for Django, FastAPI,
-  Flask and Litestar (packages `django-redline`, `fastapi-redline`,
-  `flask-redline`, `litestar-redline` and `redline-core`, first on PyPI
-  2026-10-27, 0.5.0b2 on 2026-11-26, pre-release). It records requests to
-  its own store and reports N+1 (the same read from the same line, 5 times
+  Flask and Litestar. All five distributions checked in the PyPI release
+  history are at 0.5.0b4 (2026-12-17): `redline-core`,
+  `django-redline`, `fastapi-redline`, `flask-redline` and
+  `litestar-redline`. They are released in lockstep. It records requests
+  to its own store and reports N+1 (the same read from the same line, 5 times
   by default) with a suggested fix, duplicate and slow queries, EXPLAIN,
   flamegraphs and load tests. Its pytest plugin checks the requests a test
   client sends: a `redline` marker (`max_queries`, `no_n_plus_one`,
@@ -144,11 +146,12 @@ documentation on 2026-11-14; none of them was run:
   of per-test query counts that may only go down. Its documentation says
   the marker needs an instrumented in-process test client and checks each
   captured request; a test that sends no request fails the assertion.
-  The 0.5.0b2 description also lists event-loop blocking, long
-  transactions, huge and unbounded results, `len(qs)` against `.exists()`,
-  slow serializers and slow, duplicated or retried external calls; of
-  these pytest-queryguard looks only for `len()` and `bool()` of a queryset
-  (`queryset-len`, since 1.2.0). Read on 2026-12-03, not run.
+  The expanded analyzer list introduced in the 0.5.0b2 FastAPI release includes
+  event-loop blocking, long transactions, huge and unbounded results,
+  `len(qs)` against `.exists()`, slow serializers and slow, duplicated or
+  retried external calls; of these pytest-queryguard looks only for
+  `len()` and `bool()` of a queryset (`queryset-len`, since 1.2.0).
+  Read from PyPI and the documentation on 2026-12-23, not run.
 
 ### Django query counters and snapshots
 
@@ -161,7 +164,7 @@ them was run, and none is in the matrix.
 | Tool | Version (release date) | What it does |
 |---|---|---|
 | pytest-django's [`django_assert_num_queries`](https://pytest-django.readthedocs.io/en/latest/helpers.html#django-assert-num-queries) | 4.14.0 (2026-08-10) | A fixture that asserts an exact (or, with `django_assert_max_num_queries`, a maximum) number of queries in a block; the pytest form of Django's `assertNumQueries()`. |
-| [inline-snapshot-django](https://github.com/adamchainz/inline-snapshot-django) | 1.4.0 (2026-02-12) | `snapshot_queries()` records the normalized SQL of a block and compares it with an [inline-snapshot](https://github.com/15r10nk/inline-snapshot) list stored in the test, which inline-snapshot writes and updates for you. By the author of django-perf-rec. |
+| [inline-snapshot-django](https://github.com/adamchainz/inline-snapshot-django) | 1.5.0 (2026-12-08) | `snapshot_queries()` records normalized SQL; `snapshot_cache_ops()` records cache operations. Both compare with inline-snapshot lists stored in tests, which inline-snapshot writes and updates for you. By the author of django-perf-rec. |
 | [django-perf-rec](https://github.com/adamchainz/django-perf-rec) | 4.31.0 (2025-09-18) | Records the queries and cache operations of a block to a YAML file next to the test and fails when they change. |
 | [django-assert-queries](https://github.com/beanbaginc/django-assert-queries) | 3.0 (2026-11-11) | `assert_queries()` compares each executed query with an expected list of its model, tables and `where` clause (as a `Q` object), and prints a diff of every query that does not match. |
 | [django-query-guard](https://github.com/atiqur-rahman-pro/django-query-guard) | 0.2.1 (2026-08-07) | A `query_guard` marker and context manager with `max_queries` and a repeated-normalized-query check (2 repeats by default), an HTML report and a JSON run history. |
@@ -179,8 +182,11 @@ for SQLAlchemy as well as Django. Its texts are not inline-snapshot-django's
 (they keep the clause keywords and tables, as in
 `SELECT ... FROM library_book WHERE ... LIMIT ...`, and leave out
 savepoints), so a test moved from one to the other gets new snapshots.
-What it does not have: cache operations, the database alias of each
-statement, or assertions on the model and `where` clause of each query.
+inline-snapshot-django 1.5.0 also adds `snapshot_cache_ops()`; it supports
+Python 3.11–3.15 and Django 5.2, 6.0 and 6.1 (dropping Python 3.10 and Django
+4.2–5.1). pytest-queryguard still does not snapshot cache operations, record
+the database alias of each statement, or assert on each query's model and
+`where` clause.
 If you want a test to pin the exact SQL a view runs, django-assert-queries
 does that and can run alongside pytest-queryguard.
 
@@ -191,18 +197,18 @@ and restricts commercial use. Read it before you adopt it.
 
 ## Feature matrix
 
-| | pytest-queryguard | queryspy 0.6.0 | pytest-querycount 0.4.0 | nplusone 1.0.0 | django-zeal 2.3.0 | fastapi-nplusone 0.1.0 | pytest-capquery 0.3.3 |
+| | pytest-queryguard | queryspy 0.9.0 | pytest-querycount 0.4.0 | nplusone 1.0.0 | django-zeal 2.3.0 | fastapi-nplusone 0.1.0 | pytest-capquery 0.3.3 |
 |---|---|---|---|---|---|---|---|
 | Works with SQLAlchemy 2 | yes | yes (v) | yes (v) | no: import fails on 2.1.4, silent or errors on 2.0.54 and 1.4.54 (v) | not applicable (Django only) (r) | SQLAlchemy, version not stated (r) | SQLAlchemy, version not stated (r) |
 | Fails tests with no marker or option | yes (v) | no: `--queryspy-strict` or `queryspy_fail_on`; budgets only with a marker or `queryspy_budget` (v) | no: markers, or `--querycount-max` (v) | not a pytest plugin (r) | needs a fixture or middleware setup (r) | logs a warning from a middleware (r) | needs a fixture; assertions in the test (r) |
 | N+1 from lazy-loaded relationships | yes (v) | yes (v) | by repeated statement shape, without the relationship name (v) | yes, SQLAlchemy 1.3.24 only (v) | yes, Django (r) | by repeated normalized query per request (r) | by an expected query count in a block (r) |
-| Repeated statements (`session.get()` loops, Core, `text()`) | yes (v) | `session.get()` loops yes; a Core `select()` loop and a loop with literal values not reported (v) | yes (v) | no (r) | Django only | yes (r) | by count (r) |
+| Repeated statements (`session.get()` loops, Core, `text()`) | yes (v) | yes: direct Core `Connection.execute()` loops and Session `text()` reads; literal SQL values are normalized; repeats are counted per test step, and `queryspy_orm_only` restores ORM-only detection (r, 0.7.0–0.9.0) | yes (v) | no (r) | Django only | yes (r) | by count (r) |
 | Deferred and expired column loads | yes, with the right hint (v) | yes, with the right hint (v) | as a repeated statement, generic hint (v) | no (r) | `.only()` and `.defer()` (r) | no (r) | no (r) |
 | Hint: `joinedload` or `selectinload` by cardinality | yes (v) | yes (v) | generic text (v) | no | Django hints (r) | no | no |
 | Query budget (`max_queries`) | yes (v) | yes (v) | yes (v) | no | no | no | exact count in a block (r) |
-| Budget failure lists every statement with its call site | yes (v) | no: the marker and `queryspy_budget` print only "expected at most N, got M"; the `assert_max_queries()` context manager adds the database time and N+1 findings, not the statements (v, 2026-10-13) | yes, with timing (v) | not applicable | not applicable | not applicable | prints a copy-paste assertion (r) |
+| Budget failure lists every statement with its call site | yes (v) | yes: counted statements are listed in order with the source line (r, since 0.7.0) | yes, with timing (v) | not applicable | not applicable | not applicable | prints a copy-paste assertion (r) |
 | Time budget and per-query timing | `max_db_time`, timing in `QueryLog` (v) | timing and the slowest statement; no time-budget option in the installed 0.5.0 (v, 2026-10-13) | timing in the failure and the report (v) | no | no | no | no |
-| Baseline for existing findings | yes (v) | yes (v) | no baseline; `--querycount-write-budgets` writes exact budgets into your tests (v) | no | allow-list in settings (r) | no | no |
+| Baseline for existing findings | yes (v) | yes; repeated-statement baselines are stable across added selected columns and schema qualifiers (r, since 0.8.0) | no baseline; `--querycount-write-budgets` writes exact budgets into your tests (v) | no | allow-list in settings (r) | no | no |
 | SARIF and a GitHub Action | SARIF yes; a composite action in this repository, `action/` (v) | SARIF yes (v: `_serialize.py` in the installed package); an action, `sqla-native/queryspy@v0` (r) | not found: no SARIF code in the installed package (v) | no | no | no | no |
 | Missing-index check | PostgreSQL 16+, SQLite, and MySQL and MariaDB (tested in CI on MySQL 8.4 and MariaDB 11.8), with a `CREATE INDEX`; hypopg verification on PostgreSQL (v) | none: no EXPLAIN code in the installed package (v) | PostgreSQL only, `no_seq_scan`, with a `CREATE INDEX` suggestion (v) | no | no | no | no |
 | Unused eager loads | experimental, off by default (v) | no, deliberately (r) | no | yes, for Flask-SQLAlchemy and Django per its README (r) | no (r) | no | no |
@@ -210,7 +216,7 @@ and restricts commercial use. Read it before you adopt it.
 | Per-finding ignore | marker, ini patterns, baseline and an `ignore()` block (v) | marker and an `ignore()` block (v) | `ignore=` for the index check only (r) | whitelist and an `ignore` block (r) | allow-list and an ignore block; since 2.3.0 an opt-in check for unused `zeal_ignore` blocks (r) | no | no |
 | In-app middleware and request panel | yes, since 0.5.0: ASGI and WSGI, optional panel; a Django middleware, experimental (v) | yes: ASGI and WSGI, optional panel (v: modules present) | no | Django, Flask-SQLAlchemy, WSGI (r) | Django middleware (r) | yes, FastAPI middleware (r) | no |
 | Async SQLAlchemy | yes (v) | yes (v) | yes (v) | no | no | not stated | yes, through `sync_engine` (r) |
-| pytest-xdist | tested in CI | not stated | summary per worker; budgets and N+1 unaffected (r) | not stated | not stated | not stated | not stated |
+| pytest-xdist | tested in CI | worker-safe report and baseline handling (r, fixed in 0.7.0) | summary per worker; budgets and N+1 unaffected (r) | not stated | not stated | not stated | not stated |
 | Documentation site | this site | yes (r) | README | README | README | README | README |
 
 "not stated" means I did not find a statement in the README, not that it does
@@ -512,7 +518,8 @@ agreement with my labels, not how useful a tool is. What the table shows:
   overlap, is still reported.) With the small-repeat rule on it reports
   `03b` and `05a` to `05c` too, and `03b` becomes correct.
 - queryspy missed the Core `select()` loop (`13a`) and the loop with literal
-  values (`14f`); the other two reported them.
+  values (`14f`); the other two reported them. Its 0.7.0 release notes add
+  both; this table was not run again.
 - `11d` (a few objects refreshed after a `commit()`) is reported by queryspy
   and pytest-querycount and not by pytest-queryguard, whose column-load
   threshold is 5.
@@ -523,7 +530,8 @@ agreement with my labels, not how useful a tool is. What the table shows:
 - Nobody reports `09`, a self-referential walk up a parent chain where every
   node loads the next one.
 - On a budget failure, pytest-queryguard and pytest-querycount list the
-  statements; queryspy's marker prints only the counts.
+  statements; queryspy's marker prints only the counts (since 0.7.0 it lists
+  the statements too, by its release notes).
 
 ### Missing indexes on PostgreSQL
 
