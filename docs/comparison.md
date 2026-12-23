@@ -43,10 +43,10 @@ and [choosing](#choosing) have the details.
   pytest-querycount 0.4.0, n-plus-one-sniffer and nplusone 1.0.0) were
   measured on **2026-11-10** in GitHub Actions.
 - Marks in the matrix: **(v)** verified by running the package or reading its
-  installed source on that date; **(r)** read in the package's PyPI
-  description only, not run. The queryspy cells marked (v) were verified
-  against version 0.5.0 on **2026-10-12**; the later release-note changes
-  described above are marked (r), not presented as newly run checks.
+  installed source on **2026-10-12**, unless the cell gives another date;
+  **(r)** read in the package's PyPI description or release notes only, not
+  run. The queryspy cells marked (v) were verified against version 0.5.0; the
+  later release-note changes described above are marked (r).
   Anything I could not check is marked as such.
 
 ## Who is who
@@ -77,8 +77,8 @@ SQLAlchemy models and the code that queries them (static analysis of the
 syntax tree, with no database and without starting the application), and has
 a command line and an MCP server for AI coding agents. Its `nplusone` command
 looks for N+1 patterns in the code; it does not run tests or watch the
-statements a test sends, so it is not in the matrix below. Read from its PyPI description on 2026-12-23, not run. Version 1.19.0
-adds preview readers for Prisma, Drizzle, Rails, EF Core, TypeORM, Sequelize,
+statements a test sends, so it is not in the matrix below. Read from its PyPI
+description on 2026-12-23, not run. Version 1.19.0 adds preview readers for Prisma, Drizzle, Rails, EF Core, TypeORM, Sequelize,
 GORM, JPA and Laravel Eloquent, plus preview SQL migration-risk checks for
 several migration tools. SQLAlchemy support remains preview; these additions
 are source/schema analysis, not runtime query monitoring. pytest-queryguard has an experimental
@@ -518,7 +518,8 @@ agreement with my labels, not how useful a tool is. What the table shows:
   overlap, is still reported.) With the small-repeat rule on it reports
   `03b` and `05a` to `05c` too, and `03b` becomes correct.
 - queryspy missed the Core `select()` loop (`13a`) and the loop with literal
-  values (`14f`); the other two reported them.
+  values (`14f`); the other two reported them. Its 0.7.0 release notes add
+  both; this table was not run again.
 - `11d` (a few objects refreshed after a `commit()`) is reported by queryspy
   and pytest-querycount and not by pytest-queryguard, whose column-load
   threshold is 5.
@@ -529,7 +530,8 @@ agreement with my labels, not how useful a tool is. What the table shows:
 - Nobody reports `09`, a self-referential walk up a parent chain where every
   node loads the next one.
 - On a budget failure, pytest-queryguard and pytest-querycount list the
-  statements; queryspy's marker prints only the counts.
+  statements; queryspy's marker prints only the counts (since 0.7.0 it lists
+  the statements too, by its release notes).
 
 ### Missing indexes on PostgreSQL
 
