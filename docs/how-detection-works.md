@@ -15,8 +15,12 @@ it saw.
    connection serves and what a flush wrote; the `load` and `refresh`
    instance events note which query loaded each object (see below).
 2. Measurement covers only the test function body, so queries in fixture
-   setup and teardown are not counted. unittest `setUp` and `tearDown` run
-   inside the test call and are counted.
+   setup and teardown are not counted: rows seeded there would be reported in
+   most suites. When a fixture calls the code under test itself (it makes the
+   request, the tests check the response), wrap that call in
+   [`record_queries()`](python-api.md) and call `log.assert_no_nplusone()`
+   after the block. unittest `setUp` and `tearDown` run inside the test call
+   and are counted.
 3. Each statement is stored with its call site: the first stack frame outside
    SQLAlchemy, pytest, the standard library, `site-packages` and the plugin
    itself. For async sessions the search continues in the parent greenlets,
