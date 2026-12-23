@@ -19,22 +19,16 @@ budgets into your tests; for Django, django-zeal is the established tool and pyt
 [matrix](#feature-matrix), [where the others are ahead](#where-the-others-are-ahead)
 and [choosing](#choosing) have the details.
 
-- Facts about other tools were read on **2026-10-12** and re-checked on
-  **2026-10-13**: no tool had a newer release on PyPI since, the tools with a
-  public repository had no new commit on its default branch (fastapi-nplusone
-  and pytest-capquery list none on PyPI), and the cells below that changed say
-  so.
+- Facts about the other tools were re-checked on **2026-12-23** against their
+  PyPI release histories and public repository changelogs. The only newer
+  releases found that change the descriptions below are orm-lens 1.19.0 and
+  inline-snapshot-django 1.5.0. Redline's package versions were checked
+  individually; they are not all in lockstep. No measured benchmark was
+  rerun for this update.
 - pytest-queryguard: the measurements were made on the `next` branch at commit
   `b64d19c`, before 0.4.0rc1, and describe 0.4.0 (2026-10-14). 0.4.1 changed only the database time of
   statements that finish in another thread, which no row below measures, and
   0.5.0 added the in-application mode without changing the plugin.
-- Versions re-checked on **2026-11-05** on PyPI: queryspy 0.6.0 and
-  django-zeal 2.3.0 had been released since. Their changelogs list no change
-  to a cell of the matrix except the one marked "since 2.3.0": queryspy 0.5.1
-  and 0.6.0 change only the supported Python versions (0.6.0 drops 3.10), and
-  django-zeal 2.3.0 adds an opt-in check for unused `zeal_ignore` blocks and
-  fixes in its N+1 detection. The cells marked (v) were verified on queryspy
-  0.5.0 and were not run again on 0.6.0.
 - The [head-to-head](#head-to-head-in-github-actions) numbers (accuracy
   and overhead of pytest-queryguard 1.0.0rc1, queryspy 0.6.0,
   pytest-querycount 0.4.0, n-plus-one-sniffer and nplusone 1.0.0) were
@@ -58,29 +52,24 @@ and [choosing](#choosing) have the details.
 | [django-nplus1](https://github.com/oliverhaas/django-nplus1) | 0.6.2 (2026-10-04) | 2026-04-05 | Django | MIT |
 | [django-query-doctor](https://github.com/hassanzaibhay/django-query-doctor) | 2.3.0 (2026-08-01) | 2026-03-14 | Django | MIT |
 | [n-plus-one-sniffer](https://github.com/async-workflows/n-plus-one-sniffer) | not on PyPI (repository created 2026-07-18) | not on PyPI | SQLAlchemy 2.0+ | MIT (repository) |
-| [orm-lens](https://github.com/FROWNINGdev/orm-lens) | 1.18.8 (2026-12-01) | 2026-07-12 as django-orm-lens, 2026-10-31 as orm-lens | Django; SQLAlchemy models in preview since 2026-10-31 | MIT |
+| [orm-lens](https://github.com/FROWNINGdev/orm-lens) | 1.19.0 (2026-12-17) | 2026-07-12 as django-orm-lens, 2026-10-31 as orm-lens | Django; SQLAlchemy and nine other ORM schema readers in preview | MIT |
 
-Release dates come from the PyPI JSON API on 2026-10-12, re-checked on 2026-10-13 and 2026-11-05;
-the rows of pytest-queryguard, django-nplus1, django-query-doctor and
-n-plus-one-sniffer were read on 2026-11-07 (PyPI and GitHub), the row of
-nplus1 on 2026-11-08. Every row was checked again on 2026-11-10 (PyPI, and
-GitHub for n-plus-one-sniffer, whose latest commit is still `d4790f8`): only
-pytest-queryguard had a new release. On 2026-11-14 (PyPI, and GitHub for
-n-plus-one-sniffer, still at `d4790f8`) only orm-lens (1.18.0, fixes to its
-Django model parser, its index suggestions and its factory generator) and
-pytest-queryguard (1.0.0) had. Most of these
-projects are young: pytest-queryguard, queryspy and pytest-querycount shipped
-their first release in the second half of 2026, so expect all of them to change. This
-table will be out of date; check the projects' own pages.
+Release dates and latest versions were checked again on **2026-12-23** on
+PyPI; public-repository-only tools were checked on GitHub. The latest commit
+of n-plus-one-sniffer is still `d4790f8` (2026-07-18). The versions above are
+the latest found on that date. Check the projects' own pages before adopting
+them; these young projects may change quickly.
 
 orm-lens is a different kind of tool: it reads the source of Django and
 SQLAlchemy models and the code that queries them (static analysis of the
 syntax tree, with no database and without starting the application), and has
 a command line and an MCP server for AI coding agents. Its `nplusone` command
 looks for N+1 patterns in the code; it does not run tests or watch the
-statements a test sends, so it is not in the matrix below. Read from its PyPI
-description on 2026-11-05, again on 2026-11-14 for 1.18.0 and on 2026-12-03 for
-1.18.8 (its SQLAlchemy support is still marked preview), not run. pytest-queryguard has an experimental
+statements a test sends, so it is not in the matrix below. Read from its PyPI description on 2026-12-23, not run. Version 1.19.0
+adds preview readers for Prisma, Drizzle, Rails, EF Core, TypeORM, Sequelize,
+GORM, JPA and Laravel Eloquent, plus preview SQL migration-risk checks for
+several migration tools. SQLAlchemy support remains preview; these additions
+are source/schema analysis, not runtime query monitoring. pytest-queryguard has an experimental
 [static check](static-check.md) of its own (since 0.8.0), which reads the
 mappers by importing your model modules and reports only lazy relationships
 read in a loop over a query inside one function, and an experimental
@@ -133,10 +122,11 @@ documentation on 2026-11-14; none of them was run:
   `subqueryload`. Its README does not mention relationship names, budgets or
   a baseline.
 - **redline**: a request profiler with a browser UI for Django, FastAPI,
-  Flask and Litestar (packages `django-redline`, `fastapi-redline`,
-  `flask-redline`, `litestar-redline` and `redline-core`, first on PyPI
-  2026-10-27, 0.5.0b2 on 2026-11-26, pre-release). It records requests to
-  its own store and reports N+1 (the same read from the same line, 5 times
+  Flask and Litestar. The latest PyPI versions checked on 2026-12-23 are
+  `redline-core`, `django-redline`, `flask-redline` and
+  `litestar-redline` 0.4.0a1 (2026-10-29), and `fastapi-redline`
+  0.5.0b2 (2026-11-26); they are not all in lockstep. It records requests
+  to its own store and reports N+1 (the same read from the same line, 5 times
   by default) with a suggested fix, duplicate and slow queries, EXPLAIN,
   flamegraphs and load tests. Its pytest plugin checks the requests a test
   client sends: a `redline` marker (`max_queries`, `no_n_plus_one`,
@@ -144,11 +134,12 @@ documentation on 2026-11-14; none of them was run:
   of per-test query counts that may only go down. Its documentation says
   the marker needs an instrumented in-process test client and checks each
   captured request; a test that sends no request fails the assertion.
-  The 0.5.0b2 description also lists event-loop blocking, long
-  transactions, huge and unbounded results, `len(qs)` against `.exists()`,
-  slow serializers and slow, duplicated or retried external calls; of
-  these pytest-queryguard looks only for `len()` and `bool()` of a queryset
-  (`queryset-len`, since 1.2.0). Read on 2026-12-03, not run.
+  The expanded analyzer list in the 0.5.0b2 FastAPI release includes
+  event-loop blocking, long transactions, huge and unbounded results,
+  `len(qs)` against `.exists()`, slow serializers and slow, duplicated or
+  retried external calls; of these pytest-queryguard looks only for
+  `len()` and `bool()` of a queryset (`queryset-len`, since 1.2.0).
+  Read from PyPI and the documentation on 2026-12-23, not run.
 
 ### Django query counters and snapshots
 
@@ -161,7 +152,7 @@ them was run, and none is in the matrix.
 | Tool | Version (release date) | What it does |
 |---|---|---|
 | pytest-django's [`django_assert_num_queries`](https://pytest-django.readthedocs.io/en/latest/helpers.html#django-assert-num-queries) | 4.14.0 (2026-08-10) | A fixture that asserts an exact (or, with `django_assert_max_num_queries`, a maximum) number of queries in a block; the pytest form of Django's `assertNumQueries()`. |
-| [inline-snapshot-django](https://github.com/adamchainz/inline-snapshot-django) | 1.4.0 (2026-02-12) | `snapshot_queries()` records the normalized SQL of a block and compares it with an [inline-snapshot](https://github.com/15r10nk/inline-snapshot) list stored in the test, which inline-snapshot writes and updates for you. By the author of django-perf-rec. |
+| [inline-snapshot-django](https://github.com/adamchainz/inline-snapshot-django) | 1.5.0 (2026-12-08) | `snapshot_queries()` records normalized SQL; `snapshot_cache_ops()` records cache operations. Both compare with inline-snapshot lists stored in tests, which inline-snapshot writes and updates for you. By the author of django-perf-rec. |
 | [django-perf-rec](https://github.com/adamchainz/django-perf-rec) | 4.31.0 (2025-09-18) | Records the queries and cache operations of a block to a YAML file next to the test and fails when they change. |
 | [django-assert-queries](https://github.com/beanbaginc/django-assert-queries) | 3.0 (2026-11-11) | `assert_queries()` compares each executed query with an expected list of its model, tables and `where` clause (as a `Q` object), and prints a diff of every query that does not match. |
 | [django-query-guard](https://github.com/atiqur-rahman-pro/django-query-guard) | 0.2.1 (2026-08-07) | A `query_guard` marker and context manager with `max_queries` and a repeated-normalized-query check (2 repeats by default), an HTML report and a JSON run history. |
@@ -179,8 +170,11 @@ for SQLAlchemy as well as Django. Its texts are not inline-snapshot-django's
 (they keep the clause keywords and tables, as in
 `SELECT ... FROM library_book WHERE ... LIMIT ...`, and leave out
 savepoints), so a test moved from one to the other gets new snapshots.
-What it does not have: cache operations, the database alias of each
-statement, or assertions on the model and `where` clause of each query.
+inline-snapshot-django 1.5.0 also adds `snapshot_cache_ops()`; it supports
+Python 3.11–3.15 and Django 5.2, 6.0 and 6.1 (dropping Python 3.10 and Django
+4.2–5.1). pytest-queryguard still does not snapshot cache operations, record
+the database alias of each statement, or assert on each query's model and
+`where` clause.
 If you want a test to pin the exact SQL a view runs, django-assert-queries
 does that and can run alongside pytest-queryguard.
 
