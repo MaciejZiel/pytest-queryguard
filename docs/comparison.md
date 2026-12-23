@@ -216,7 +216,7 @@ and restricts commercial use. Read it before you adopt it.
 | Per-finding ignore | marker, ini patterns, baseline and an `ignore()` block (v) | marker and an `ignore()` block (v) | `ignore=` for the index check only (r) | whitelist and an `ignore` block (r) | allow-list and an ignore block; since 2.3.0 an opt-in check for unused `zeal_ignore` blocks (r) | no | no |
 | In-app middleware and request panel | yes, since 0.5.0: ASGI and WSGI, optional panel; a Django middleware, experimental (v) | yes: ASGI and WSGI, optional panel (v: modules present) | no | Django, Flask-SQLAlchemy, WSGI (r) | Django middleware (r) | yes, FastAPI middleware (r) | no |
 | Async SQLAlchemy | yes (v) | yes (v) | yes (v) | no | no | not stated | yes, through `sync_engine` (r) |
-| pytest-xdist | tested in CI | not stated | summary per worker; budgets and N+1 unaffected (r) | not stated | not stated | not stated | not stated |
+| pytest-xdist | tested in CI | worker-safe report and baseline handling (r, fixed in 0.7.0) | summary per worker; budgets and N+1 unaffected (r) | not stated | not stated | not stated | not stated |
 | Documentation site | this site | yes (r) | README | README | README | README | README |
 
 "not stated" means I did not find a statement in the README, not that it does
