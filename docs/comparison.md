@@ -125,7 +125,7 @@ documentation on 2026-11-14; none of them was run:
   Flask and Litestar. The latest PyPI versions checked on 2026-12-23 are
   `redline-core`, `django-redline`, `flask-redline` and
   `litestar-redline` 0.4.0a1 (2026-10-29), and `fastapi-redline`
-  0.5.0b2 (2026-11-26); they are not all in lockstep. It records requests
+  0.5.0b2 (2026-11-26), respectively. It records requests
   to its own store and reports N+1 (the same read from the same line, 5 times
   by default) with a suggested fix, duplicate and slow queries, EXPLAIN,
   flamegraphs and load tests. Its pytest plugin checks the requests a test
