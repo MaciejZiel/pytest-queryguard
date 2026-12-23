@@ -158,7 +158,9 @@ exclude-newer = "2026-09-27T00:00:00Z"
 # werkzeug 3.1.9: GHSA-g6x2-hccm-hh4m (dev dependency, through flask).
 # certifi 2026.10.18: drops the emSign roots (dev dependency, through httpx).
 # djangorestframework 3.18.3: three advisories fixed in 3.18.2 (django test group).
-exclude-newer-package = { werkzeug = "2026-09-28T00:00:00Z", certifi = "2026-10-19T00:00:00Z", djangorestframework = "2026-10-07T00:00:00Z" }
+# django 5.2.20, 6.0.11 and 6.1.4: security releases of 2026-10 to 2026-12, one critical.
+# sqlparse 0.6.1: one advisory (through django).
+exclude-newer-package = { werkzeug = "2026-09-28T00:00:00Z", certifi = "2026-10-19T00:00:00Z", djangorestframework = "2026-10-07T00:00:00Z", django = "2026-12-03T00:00:00Z", sqlparse = "2026-11-02T00:00:00Z" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
