@@ -146,7 +146,7 @@ documentation on 2026-11-14; none of them was run:
   of per-test query counts that may only go down. Its documentation says
   the marker needs an instrumented in-process test client and checks each
   captured request; a test that sends no request fails the assertion.
-  The expanded analyzer list in the 0.5.0b2 FastAPI release includes
+  The expanded analyzer list introduced in the 0.5.0b2 FastAPI release includes
   event-loop blocking, long transactions, huge and unbounded results,
   `len(qs)` against `.exists()`, slow serializers and slow, duplicated or
   retried external calls; of these pytest-queryguard looks only for
@@ -208,7 +208,7 @@ and restricts commercial use. Read it before you adopt it.
 | Query budget (`max_queries`) | yes (v) | yes (v) | yes (v) | no | no | no | exact count in a block (r) |
 | Budget failure lists every statement with its call site | yes (v) | yes: counted statements are listed in order with the source line (r, since 0.7.0) | yes, with timing (v) | not applicable | not applicable | not applicable | prints a copy-paste assertion (r) |
 | Time budget and per-query timing | `max_db_time`, timing in `QueryLog` (v) | timing and the slowest statement; no time-budget option in the installed 0.5.0 (v, 2026-10-13) | timing in the failure and the report (v) | no | no | no | no |
-| Baseline for existing findings | yes (v) | yes (v) | no baseline; `--querycount-write-budgets` writes exact budgets into your tests (v) | no | allow-list in settings (r) | no | no |
+| Baseline for existing findings | yes (v) | yes; repeated-statement baselines are stable across added selected columns and schema qualifiers (r, since 0.8.0) | no baseline; `--querycount-write-budgets` writes exact budgets into your tests (v) | no | allow-list in settings (r) | no | no |
 | SARIF and a GitHub Action | SARIF yes; a composite action in this repository, `action/` (v) | SARIF yes (v: `_serialize.py` in the installed package); an action, `sqla-native/queryspy@v0` (r) | not found: no SARIF code in the installed package (v) | no | no | no | no |
 | Missing-index check | PostgreSQL 16+, SQLite, and MySQL and MariaDB (tested in CI on MySQL 8.4 and MariaDB 11.8), with a `CREATE INDEX`; hypopg verification on PostgreSQL (v) | none: no EXPLAIN code in the installed package (v) | PostgreSQL only, `no_seq_scan`, with a `CREATE INDEX` suggestion (v) | no | no | no | no |
 | Unused eager loads | experimental, off by default (v) | no, deliberately (r) | no | yes, for Flask-SQLAlchemy and Django per its README (r) | no (r) | no | no |
