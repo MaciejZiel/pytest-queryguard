@@ -63,6 +63,10 @@ def _classify(filename: str) -> bool:
         _prefixes = _compute_prefixes()
     if os.path.normcase(filename).startswith(_prefixes):
         return True
+    return in_installed_package(filename)
+
+
+def in_installed_package(filename: str) -> bool:
     parts = Path(filename).parts
     return "site-packages" in parts or "dist-packages" in parts
 

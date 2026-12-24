@@ -26,6 +26,7 @@ from . import (
     catalog,
     codequality,
     fixpatch,
+    fixture_setup,
     hypopg,
     indexes,
     queryset_len,
@@ -89,6 +90,7 @@ from .findings import (
     Finding,
     SourceFix,
 )
+from .fixture_setup import FixtureSetups
 from .ignores import IgnoreRule, apply_rules, check_kind, parse_rules
 from .indexes import scan_key, select_findings, table_label
 from .messages import (
@@ -224,6 +226,9 @@ class _Settings:
         # with off: node id -> findings left out, for the summary section (by
         # node id: with --dist each every worker runs every test)
         self.test_code_left_out: dict[str, int] = {}
+        # queryguard_fixtures, and the setups it measured (None when off)
+        self.fixtures = "off"
+        self.fixture_setups: FixtureSetups | None = None
         self.unused_columns = "off"  # queryguard_unused_columns
         self.queryset_len = "off"  # queryguard_queryset_len
         self.strict = False  # queryguard_strict
@@ -588,6 +593,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "N+1 findings whose statements all ran in test code (test modules, "
         "conftest.py, factories, helpers under tests/): off (default, counted "
         "in a summary section), warn or fail",
+        default="off",
+    )
+    parser.addini(
+        "queryguard_fixtures",
+        "N+1 findings in the setup of the project's fixtures, reported at the "
+        "test that set the fixture up: off (default), warn or fail",
         default="off",
     )
     parser.addini(
@@ -972,6 +983,10 @@ def _test_code_mode(config: pytest.Config) -> str:
     return _choice(config, "queryguard_test_code", _EAGER_MODES)
 
 
+def _fixtures_mode(config: pytest.Config) -> str:
+    return _choice(config, "queryguard_fixtures", fixture_setup.MODES)
+
+
 def _cartesian_mode(config: pytest.Config) -> str:
     return _choice(config, "queryguard_cartesian_load", _EAGER_MODES)
 
@@ -1216,6 +1231,7 @@ def _read_settings(config: pytest.Config) -> _Settings:
     settings.cartesian = _cartesian_mode(config)
     settings.sync_in_async = _sync_in_async_mode(config)
     settings.test_code = _test_code_mode(config)
+    settings.fixtures = _fixtures_mode(config)
     settings.unused_columns = _unused_columns(config)
     settings.queryset_len = _queryset_len(config)
     settings.strict = _strict(config)
@@ -1349,6 +1365,11 @@ def _configure(config: pytest.Config) -> None:
         config.stash[_report] = []
     if settings.mode != "off":
         install()
+        if settings.fixtures != "off":
+            settings.fixture_setups = FixtureSetups(settings.max_events, _call_started)
+            config.pluginmanager.register(
+                settings.fixture_setups, "queryguard-fixture-setups"
+            )
         if settings.index_check:
             install_index_check()
         if settings.unused_eager != "off":
@@ -1556,8 +1577,13 @@ def _named_ignores(
     return ignore_all, tuple(rules)
 
 
-def _fails(settings: _Settings, finding: Finding) -> bool:
-    """True when the finding fails the test; else it is only a warning."""
+def _fails(settings: _Settings, finding: Finding, *, fixture: bool = False) -> bool:
+    """True when the finding fails the test; else it is only a warning.
+
+    ``fixture``: it is one of a fixture's setup.
+    """
+    if fixture and settings.fixtures != "fail":
+        return False
     if finding.test_code and settings.test_code != "fail":
         return False
     if finding.kind == KIND_UNUSED_EAGER_LOAD and settings.unused_eager != "fail":
@@ -1579,10 +1605,13 @@ def _analyse(
     settings: _Settings,
     trackers: _Trackers,
     sieve: blocks.Sieve | None = None,
+    *,
+    fixture: str | None = None,
 ) -> tuple[str | None, str | None]:
     """(report of the failing kinds, report of the others) for the finished test.
 
-    Either is None when empty; never raises.
+    Either is None when empty; never raises. With ``fixture``, for what the
+    setup of that fixture recorded; called after the test's own analysis.
     """
     if internal_error() is not None:
         return None, None
@@ -1602,33 +1631,70 @@ def _analyse(
             # The patterns and markers are matched against what the test found
             # without the blocks, so one that a block also covers is not stale.
             if rules:
-                _drop_ignored(item, settings, findings, marker_rules)
+                _drop_ignored(
+                    item, settings, findings, marker_rules, later=fixture is not None
+                )
             findings = _findings(collector, settings, trackers, root, sieve)
             if rules:
                 findings = apply_rules(findings, (*settings.ignore, *marker_rules))[0]
         elif rules:
-            findings = _drop_ignored(item, settings, findings, marker_rules)
+            findings = _drop_ignored(
+                item, settings, findings, marker_rules, later=fixture is not None
+            )
         if settings.test_code == "off":
-            findings = _leave_out_test_code(settings, findings, item.nodeid)
+            findings = _leave_out_test_code(
+                settings, findings, item.nodeid, counted=fixture is None
+            )
         _note_found(settings, findings, item.nodeid)
-        findings = _apply_baseline(settings, findings, item)
+        in_fixture = fixture is not None
+        findings = _apply_baseline(settings, findings, item, fixture=in_fixture)
         finding_groups.add(settings.groups, findings, item.nodeid)
-        failing = [f for f in findings if _fails(settings, f)]
-        warning = [f for f in findings if not _fails(settings, f)]
+        failing = [f for f in findings if _fails(settings, f, fixture=in_fixture)]
+        warning = [f for f in findings if not _fails(settings, f, fixture=in_fixture)]
         note = ""
         if collector.truncated and settings.max_events is not None:
             note = "\n\n" + format_truncation(settings.max_events)
         return (
-            format_findings(failing, cwd=root, patches=settings.show_patch) + note
+            format_findings(
+                failing, cwd=root, patches=settings.show_patch, fixture=fixture
+            )
+            + note
             if failing
             else None,
-            format_findings(warning, cwd=root, patches=settings.show_patch) + note
+            format_findings(
+                warning, cwd=root, patches=settings.show_patch, fixture=fixture
+            )
+            + note
             if warning
             else None,
         )
     except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
         record_error(exc, "N+1 analysis")
         return None, None
+
+
+def _analyse_fixtures(
+    item: pytest.Item, settings: _Settings
+) -> tuple[list[str], list[str]]:
+    """(texts that fail the test, texts that only warn) of the fixtures' setups."""
+    failing: list[str] = []
+    warning: list[str] = []
+    setups = settings.fixture_setups
+    if setups is None:
+        return failing, warning
+    for setup in setups.take(item.nodeid, exempt=_nplusone_ignores(item)[0]):
+        sieve = blocks.Sieve()
+        trackers = _Trackers()
+        fails, warns = _analyse(
+            item, setup.collector, settings, trackers, sieve, fixture=setup.name
+        )
+        kinds = _analysed_kinds(settings, setup.collector, trackers)
+        _note_blocks(item, settings, sieve, setup.collector, kinds)
+        if fails is not None:
+            failing.append(fails)
+        if warns is not None:
+            warning.append(warns)
+    return failing, warning
 
 
 def _note_still_found(settings: _Settings, findings: Iterable[Finding]) -> None:
@@ -1666,12 +1732,17 @@ def _note_exempt(
 
 
 def _leave_out_test_code(
-    settings: _Settings, findings: list[Finding], nodeid: str
+    settings: _Settings, findings: list[Finding], nodeid: str, *, counted: bool
 ) -> list[Finding]:
-    """The findings minus those of the test code, which are only counted."""
+    """The findings minus those of the test code, which are only counted.
+
+    Not ``counted`` for a fixture's setup: a loop that seeds rows is what
+    fixtures are for, and the summary would list most of the suite.
+    """
     kept = [finding for finding in findings if not finding.test_code]
     if len(kept) < len(findings):
-        settings.test_code_left_out[nodeid] = len(findings) - len(kept)
+        if counted:
+            settings.test_code_left_out[nodeid] = len(findings) - len(kept)
         if settings.baselining:
             # still found: a baseline entry for one is not stale, and an
             # update keeps it. One that is not in the baseline is not added:
@@ -1855,7 +1926,11 @@ def _note_found(settings: _Settings, findings: list[Finding], nodeid: str) -> No
 
 
 def _apply_baseline(
-    settings: _Settings, findings: list[Finding], item: pytest.Item
+    settings: _Settings,
+    findings: list[Finding],
+    item: pytest.Item,
+    *,
+    fixture: bool = False,
 ) -> list[Finding]:
     """The findings that still count: not in the baseline, and no update run.
 
@@ -1874,7 +1949,9 @@ def _apply_baseline(
     if settings.reporting:
         for finding in findings:
             level = (
-                sarif.LEVEL_ERROR if _fails(settings, finding) else sarif.LEVEL_WARNING
+                sarif.LEVEL_ERROR
+                if _fails(settings, finding, fixture=fixture)
+                else sarif.LEVEL_WARNING
             )
             sarif.add(settings.reported, _at_the_test(finding, item), level)
     return findings
@@ -1886,18 +1963,19 @@ def _drop_ignored(
     findings: list[Finding],
     marker_rules: tuple[IgnoreRule, ...],
     *,
-    indexes: bool = False,
+    later: bool = False,
 ) -> list[Finding]:
     """The findings the ini patterns and the test's markers do not ignore.
 
     A marker pattern is stale when it matched neither an N+1 finding nor an
-    index finding of the test: the N+1 pass (``indexes=False``) lists every
-    unmatched pattern, the index pass then takes back those it matched.
+    index finding of the test, nor one of a fixture reported at it: the N+1
+    pass lists every unmatched pattern, a ``later`` pass (the indexes, the
+    fixtures) then takes back those it matched.
     """
     kept, used = apply_rules(findings, (*settings.ignore, *marker_rules))
     settings.ignore_used.update(used)
     _note_still_found(settings, findings)
-    if indexes:
+    if later:
         settings.stale_markers[:] = [
             (nodeid, rule, name)
             for nodeid, rule, name in settings.stale_markers
@@ -1949,7 +2027,7 @@ def _analyse_indexes(
         findings = [make_index_finding(scan, cwd=root) for scan in scans]
         kept = findings
         if settings.ignore or marker_rules:
-            kept = _drop_ignored(item, settings, kept, marker_rules, indexes=True)
+            kept = _drop_ignored(item, settings, kept, marker_rules, later=True)
         if sieve is not None:
             # after the patterns, which are matched (and credited) on all
             blocked = _blocked_scans(collector, scans, sieve)
@@ -3761,6 +3839,9 @@ def _results(
             _note_blocks(item, settings, sieve, collector, kinds, stopped=stopped)
         except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
             record_error(exc, "stale ignore() blocks")
+        fixtures_fail, fixtures_warn = _analyse_fixtures(item, settings)
+        fail_texts.extend(fixtures_fail)
+        warn_texts.extend(fixtures_warn)
         if index is not None:
             (fail_texts if settings.fails(KIND_MISSING_INDEX) else warn_texts).append(
                 index

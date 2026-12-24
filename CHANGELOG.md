@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `queryguard_fixtures = warn` or `fail` (off by default) checks the setup of the project's own fixtures for N+1s, which were never looked at: a fixture that calls a view or a service with a lazy load in a loop passed. Each fixture is measured on its own and reported at the first test that used it, as `N+1 detected in the setup of fixture 'report'`. Rows a fixture seeds in its own code are test code and are not reported. See [Fixtures](https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#fixtures).
+
 ## [1.4.0] - 2026-12-20
 
 Baseline and budget output: `--queryguard-prune-baseline` removes the entries
