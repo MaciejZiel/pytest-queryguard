@@ -449,19 +449,22 @@ queryguard: N+1 detected in the setup of fixture 'report'
 - Each fixture is measured on its own, from its start to its `return` or
   `yield`, so five fixtures that make one call each are not a loop. The
   teardown is not measured.
-- A finding is reported at the test that set the fixture up. For a class,
-  module or session fixture that is one test, not all of them; when that test
-  fails on its own, is skipped or is marked `allow_nplusone`, the next test
-  that runs reports it.
+- A finding is reported at the first test that uses the fixture. For a class,
+  module or session fixture that is one test, not all of them (under
+  pytest-xdist, one per worker that sets it up); when that test fails on its
+  own, is skipped or is marked `allow_nplusone`, the next test that uses the
+  fixture reports it.
 - The loops a fixture runs in its own code to seed rows are
-  [test code](#test-code), left out by default. A loop in the application that
+  [test code](#test-code), left out by default, also when the fixture is in a
+  plain module loaded with `pytest_plugins`: with the option on, the module of
+  a fixture counts as test code. A loop in the application that
   the fixture calls is reported, also when the fixture calls it only to seed
   rows: leave it out with `ignore()` in the fixture, `queryguard_ignore` or
   the [baseline](baseline.md).
 - Only the rules that find N+1s, cartesian loads and sync calls in async code
   apply. Budgets, statement counts, strict mode, the index check and the
   `unused-*` checks still cover the test function only.
-- Fixtures of installed packages are not checked, nor are `setUpClass()`,
+- Fixtures of installed packages other than your project's own are not checked, nor are `setUpClass()`,
   `setUpTestData()` and `setup_module()`. The Django test runner
   (`manage.py test`) has no fixtures, so the option does nothing there.
 

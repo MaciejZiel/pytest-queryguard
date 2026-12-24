@@ -847,6 +847,16 @@ def _kind(filename: str) -> int:
     return kind
 
 
+def of_the_project(filename: str) -> bool:
+    """Whether a file is the project's: not of an installed package, unless
+    that is the project's own (TestCode.packages)."""
+    if filename.startswith("<"):
+        return False
+    if not in_installed_package(filename):
+        return True
+    return _installed_top(filename) in (_test_code.packages() or ())
+
+
 def _may_be_the_application(filename: str) -> bool:
     """Whether an installed file that is no known library may be the
     application: a framework that runs it (_FRAMEWORKS), or the project's
@@ -916,6 +926,7 @@ class TestCode:
         )
         self.root_is_tests = self.root is not None and _tests_rootdir(self.root)
         self.files: set[str] = set()
+        self._fixture_files: set[str] = set()
         self.known: dict[str, bool] = {}  # filename -> test code?
         self._packages: frozenset[str] | None = None
 
@@ -947,6 +958,12 @@ class TestCode:
         self.files.update(os.path.normcase(os.path.realpath(p)) for p in paths)
         self.known.clear()
         _origins.clear()
+
+    def add_fixture_file(self, filename: str) -> None:
+        """Add the module of a measured fixture (one of ``pytest_plugins``)."""
+        if filename not in self._fixture_files:
+            self._fixture_files.add(filename)
+            self.add_files((filename,))
 
     def classify(self, filename: str, frame: FrameType) -> bool:
         if os.path.basename(filename) == "conftest.py":

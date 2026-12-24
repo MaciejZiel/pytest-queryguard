@@ -2,7 +2,7 @@
 
 Each fixture has a collector of its own while its setup runs, so one
 application call in each of five fixtures is no loop. What it recorded is
-checked at the end of the test that set the fixture up, and reported there
+checked at the end of the first test that uses the fixture and can report it,
 with the fixture's name: a failure raised in the setup itself would be an
 error of the test, and hide what the test does.
 """
@@ -16,95 +16,117 @@ from typing import Any
 
 import pytest
 
-from . import blocks
-from .callsite import in_installed_package
-from .collector import QueryCollector, pop, push
+from . import blocks, callsite
+from .collector import QueryCollector, pop, push, restore, suspend
 from .errors import record_error
 
 MODES = ("off", "warn", "fail")
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True, eq=False)
 class Setup:
     """A fixture's finished setup that recorded something to check."""
 
     name: str
-    nodeid: str
-    # set up for the one test, or shared with the tests that come after
-    shared: bool
+    # the fixture, and those whose setup requested it with getfixturevalue()
+    fixtures: tuple[pytest.FixtureDef[Any], ...]
     collector: QueryCollector
+    # the test it was reported at: a rerun of that test reports it again
+    nodeid: str | None = None
 
 
 class FixtureSetups:
     """Registered as a plugin only when the option is on."""
 
-    def __init__(self, max_events: int | None, in_call: pytest.StashKey[bool]) -> None:
+    def __init__(
+        self,
+        max_events: int | None,
+        in_call: pytest.StashKey[bool],
+        test_code: callsite.TestCode,
+    ) -> None:
         self._max_events = max_events
         self._in_call = in_call  # true in the item's stash while its body runs
-        self._measuring = False
+        self._test_code = test_code
+        # the setups that run now, innermost last; no collector: not measured
+        self._running: list[tuple[pytest.FixtureDef[Any], QueryCollector | None]] = []
         self._setups: list[Setup] = []
 
     @pytest.hookimpl(wrapper=True, tryfirst=True)
     def pytest_fixture_setup(
         self, fixturedef: pytest.FixtureDef[Any], request: pytest.FixtureRequest
     ) -> Generator[None, Any, Any]:
-        item = request._pyfuncitem
-        # requested in the test body, or by a fixture with getfixturevalue():
-        # the measurement that runs has it
-        if (
-            self._measuring
-            or item.stash.get(self._in_call, False)
-            or not _of_the_project(fixturedef)
-        ):
+        # requested in the test's body: the test's own measurement has it
+        if request._pyfuncitem.stash.get(self._in_call, False):
             return (yield)
-        collector = QueryCollector()
-        collector.max_events = self._max_events
+        collector: QueryCollector | None = None
+        # the setup that requested this one with getfixturevalue() waits
+        outer = self._running[-1][1] if self._running else None
+        index = None if outer is None else suspend(outer)
         try:
-            push(collector)
+            filename = _source(fixturedef)
+            if filename is not None and callsite.of_the_project(filename):
+                self._test_code.add_fixture_file(filename)
+                collector = QueryCollector()
+                collector.max_events = self._max_events
+                push(collector)
         except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
             record_error(exc, "start of a fixture's measurement")
-            return (yield)
-        self._measuring = True
+            collector = None
+        self._running.append((fixturedef, collector))
         recording = blocks.record_entered(collector)
         try:
             result = yield
         finally:
-            self._measuring = False
             blocks.stop_recording(recording)
-            pop(collector)
+            self._running.pop()
+            if collector is not None:
+                pop(collector)
+            if outer is not None and index is not None:
+                restore(outer, index)
         # not reached when the setup raised: its error is reported alone
-        if collector.statement_count:
-            self._setups.append(
-                Setup(
-                    fixturedef.argname,
-                    item.nodeid,
-                    fixturedef.scope != "function",
-                    collector,
-                )
-            )
+        if collector is not None and collector.statement_count:
+            users = (fixturedef, *(running for running, _ in self._running))
+            self._setups.append(Setup(fixturedef.argname, users, collector))
         return result
 
-    def take(self, nodeid: str, *, exempt: bool) -> list[Setup]:
-        """The setups to report at this test, each only once.
+    def of(self, item: pytest.Item) -> list[Setup]:
+        """The setups to report at this test: of fixtures it uses, not
+        reported yet (or at this same test, which runs again)."""
+        if not self._setups:
+            return []
+        used = _fixtures_of(item)
+        return [
+            setup
+            for setup in self._setups
+            if setup.nodeid in (None, item.nodeid)
+            and any(id(fixture) in used for fixture in setup.fixtures)
+        ]
 
-        A shared fixture is left for the next test when this one cannot
-        report it (``exempt``); so is one whose first test failed on its own
-        or was skipped, as this is not called then.
-        """
-        taken = [s for s in self._setups if not (exempt and s.shared)]
-        self._setups = [s for s in self._setups if exempt and s.shared]
-        return [s for s in taken if s.shared or s.nodeid == nodeid]
+    def reported(self, setup: Setup, item: pytest.Item, *, clean: bool) -> None:
+        if clean:  # nothing to say at a rerun either: let its events go
+            self._setups.remove(setup)
+        else:
+            setup.nodeid = item.nodeid
 
-    @pytest.hookimpl(trylast=True)
-    def pytest_runtest_teardown(self, item: pytest.Item) -> None:
-        self._setups = [s for s in self._setups if s.shared]
+    @pytest.hookimpl
+    def pytest_fixture_post_finalizer(self, fixturedef: pytest.FixtureDef[Any]) -> None:
+        self._setups = [s for s in self._setups if s.fixtures[0] is not fixturedef]
 
 
-def _of_the_project(fixturedef: pytest.FixtureDef[Any]) -> bool:
-    """Whether the fixture's function is not an installed package's (or pytest's)."""
-    try:
-        func: Any = inspect.unwrap(fixturedef.func)
-        code = getattr(func, "__code__", None)
-        return code is not None and not in_installed_package(code.co_filename)
-    except Exception:  # noqa: BLE001  # an odd callable: leave it alone
-        return False
+def _fixtures_of(item: pytest.Item) -> set[int]:
+    """The ids of the fixtures the test uses, also through other fixtures."""
+    used: set[int] = set()
+    info = getattr(item, "_fixtureinfo", None)
+    if info is not None:
+        for fixturedefs in info.name2fixturedefs.values():
+            used.update(map(id, fixturedefs))
+    # and those requested by name while it ran
+    request = getattr(item, "_request", None)
+    used.update(map(id, getattr(request, "_fixture_defs", {}).values()))
+    return used
+
+
+def _source(fixturedef: pytest.FixtureDef[Any]) -> str | None:
+    """The file of the fixture's function; None for a callable without one."""
+    code = getattr(inspect.unwrap(fixturedef.func), "__code__", None)
+    return None if code is None else code.co_filename

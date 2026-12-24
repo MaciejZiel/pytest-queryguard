@@ -1366,7 +1366,9 @@ def _configure(config: pytest.Config) -> None:
     if settings.mode != "off":
         install()
         if settings.fixtures != "off":
-            settings.fixture_setups = FixtureSetups(settings.max_events, _call_started)
+            settings.fixture_setups = FixtureSetups(
+                settings.max_events, _call_started, test_code
+            )
             config.pluginmanager.register(
                 settings.fixture_setups, "queryguard-fixture-setups"
             )
@@ -1577,13 +1579,15 @@ def _named_ignores(
     return ignore_all, tuple(rules)
 
 
-def _fails(settings: _Settings, finding: Finding, *, fixture: bool = False) -> bool:
-    """True when the finding fails the test; else it is only a warning.
-
-    ``fixture``: it is one of a fixture's setup.
-    """
+def _reported_fails(settings: _Settings, finding: Finding, fixture: bool) -> bool:
+    """``_fails``, also for a finding of a fixture's setup (``fixture``)."""
     if fixture and settings.fixtures != "fail":
         return False
+    return _fails(settings, finding)
+
+
+def _fails(settings: _Settings, finding: Finding) -> bool:
+    """True when the finding fails the test; else it is only a warning."""
     if finding.test_code and settings.test_code != "fail":
         return False
     if finding.kind == KIND_UNUSED_EAGER_LOAD and settings.unused_eager != "fail":
@@ -1649,8 +1653,8 @@ def _analyse(
         in_fixture = fixture is not None
         findings = _apply_baseline(settings, findings, item, fixture=in_fixture)
         finding_groups.add(settings.groups, findings, item.nodeid)
-        failing = [f for f in findings if _fails(settings, f, fixture=in_fixture)]
-        warning = [f for f in findings if not _fails(settings, f, fixture=in_fixture)]
+        failing = [f for f in findings if _reported_fails(settings, f, in_fixture)]
+        warning = [f for f in findings if not _reported_fails(settings, f, in_fixture)]
         note = ""
         if collector.truncated and settings.max_events is not None:
             note = "\n\n" + format_truncation(settings.max_events)
@@ -1682,9 +1686,13 @@ def _analyse_fixtures(
     setups = settings.fixture_setups
     if setups is None:
         return failing, warning
-    for setup in setups.take(item.nodeid, exempt=_nplusone_ignores(item)[0]):
-        sieve = blocks.Sieve()
+    exempt = _nplusone_ignores(item)[0]
+    for setup in setups.of(item):
         trackers = _Trackers()
+        if exempt:  # left for the next test that uses the fixture
+            _note_exempt(item, setup.collector, settings, trackers)
+            continue
+        sieve = blocks.Sieve()
         fails, warns = _analyse(
             item, setup.collector, settings, trackers, sieve, fixture=setup.name
         )
@@ -1694,6 +1702,7 @@ def _analyse_fixtures(
             failing.append(fails)
         if warns is not None:
             warning.append(warns)
+        setups.reported(setup, item, clean=fails is None and warns is None)
     return failing, warning
 
 
@@ -1950,7 +1959,7 @@ def _apply_baseline(
         for finding in findings:
             level = (
                 sarif.LEVEL_ERROR
-                if _fails(settings, finding, fixture=fixture)
+                if _reported_fails(settings, finding, fixture)
                 else sarif.LEVEL_WARNING
             )
             sarif.add(settings.reported, _at_the_test(finding, item), level)
@@ -3839,9 +3848,11 @@ def _results(
             _note_blocks(item, settings, sieve, collector, kinds, stopped=stopped)
         except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
             record_error(exc, "stale ignore() blocks")
-        fixtures_fail, fixtures_warn = _analyse_fixtures(item, settings)
-        fail_texts.extend(fixtures_fail)
-        warn_texts.extend(fixtures_warn)
+        if not stopped:
+            # else as for a test that failed on its own: the next one has them
+            fixtures_fail, fixtures_warn = _analyse_fixtures(item, settings)
+            fail_texts.extend(fixtures_fail)
+            warn_texts.extend(fixtures_warn)
         if index is not None:
             (fail_texts if settings.fails(KIND_MISSING_INDEX) else warn_texts).append(
                 index

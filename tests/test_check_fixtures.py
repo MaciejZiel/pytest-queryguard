@@ -440,3 +440,106 @@ def test_statements_of_a_fixtures_thread_pool(project: Any) -> None:
         """
     )
     project.runpytest().assert_outcomes(failed=1)
+
+
+def test_a_test_that_does_not_use_the_fixture_never_reports_it(project: Any) -> None:
+    project.makepyfile(
+        test_a=report_fixture('@pytest.fixture(scope="session")')
+        + "\n@pytest.mark.allow_nplusone\ndef test_a(report):\n    pass\n",
+        test_b="def test_b():\n    pass\n",
+    )
+    project.runpytest().assert_outcomes(passed=2)
+
+
+def test_a_test_stopped_by_strict_mode_leaves_it_for_the_next(project: Any) -> None:
+    project.makepyfile(
+        report_fixture('@pytest.fixture(scope="module")')
+        + "\ndef test_a(report):\n    customer_names(make_sync_session())\n"
+        + "\n\ndef test_b(report):\n    pass\n"
+    )
+    result = project.runpytest("-o", "queryguard_strict=true")
+    result.assert_outcomes(failed=2)
+    assert result.stdout.str().count(f"{HEADER} 'report'\n") == 1
+
+
+def test_a_rerun_of_the_test_reports_a_wide_fixture_again(project: Any) -> None:
+    project.makeconftest(
+        """
+        from _pytest.runner import runtestprotocol
+
+
+        def pytest_runtest_protocol(item, nextitem):
+            for _ in range(2):  # as pytest-rerunfailures
+                item._initrequest()
+                reports = runtestprotocol(item, nextitem=item, log=False)
+            for report in reports:
+                item.ihook.pytest_runtest_logreport(report=report)
+            return True
+        """
+    )
+    project.makepyfile(
+        report_fixture('@pytest.fixture(scope="session")')
+        + "\ndef test_a(report):\n    pass\n\n\ndef test_b(report):\n    pass\n"
+    )
+    project.runpytest().assert_outcomes(failed=1, passed=1)
+
+
+def test_a_wide_fixture_requested_by_name_in_a_fixture(project: Any) -> None:
+    """Reported under its own name, also when the first test cannot."""
+    project.makepyfile(
+        report_fixture('@pytest.fixture(scope="session")')
+        + "\n@pytest.fixture\ndef outer(request):\n"
+        + "    return request.getfixturevalue('report')\n"
+        + "\ndef test_a(outer):\n    assert False\n"
+        + "\n\ndef test_b(outer):\n    pass\n"
+    )
+    result = project.runpytest()
+    result.assert_outcomes(failed=2)
+    result.stdout.fnmatch_lines([f"{HEADER} 'report'"])
+    result.stdout.no_fnmatch_line(f"*{HEADER} 'outer'*")
+
+
+def test_an_exempt_test_keeps_the_baseline_entry_of_its_fixture(project: Any) -> None:
+    source = (
+        report_fixture('@pytest.fixture(scope="module")')
+        + "\ndef test_a(report):\n    pass\n"
+    )
+    project.makepyfile(test_a=source)
+    base = "--queryguard-baseline=qg.json"
+    project.runpytest(base, "--queryguard-update-baseline").assert_outcomes(passed=1)
+    project.makepyfile(
+        test_a=source.replace("def test_a", "@pytest.mark.allow_nplusone\ndef test_a")
+    )
+    project.runpytest(base, "--queryguard-prune-baseline").assert_outcomes(passed=1)
+    assert "Order.customer" in (project.path / "qg.json").read_text()
+
+
+def test_the_loop_of_a_fixture_in_a_plugin_module_is_test_code(project: Any) -> None:
+    project.makeconftest('pytest_plugins = ["shopfixtures"]')
+    project.makepyfile(
+        shopfixtures="""
+        import pytest
+        from qgmodels import Order, make_sync_session
+
+
+        @pytest.fixture
+        def seeded():
+            session = make_sync_session()
+            assert [o.customer.name for o in session.query(Order).all()]
+            return session
+        """,
+        test_a="def test_a(seeded):\n    pass\n",
+    )
+    project.syspathinsert(project.path)
+    project.runpytest().assert_outcomes(passed=1)
+
+
+def test_the_projects_own_installed_package_is_checked(project: Any) -> None:
+    """The project installed non-editable, as tox does."""
+    (project.mkdir("src") / "myproj.py").write_text("")
+    site = project.mkdir("site-packages")
+    (site / "myproj.py").write_text(report_fixture())
+    project.syspathinsert(site)
+    project.syspathinsert(project.path)
+    project.makepyfile("def test_a(report):\n    pass\n")
+    project.runpytest("-p", "myproj").assert_outcomes(failed=1)

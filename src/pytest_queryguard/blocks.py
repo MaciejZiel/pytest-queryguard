@@ -236,8 +236,9 @@ _recording: ContextVar[Recording | None] = ContextVar(
 lock = threading.Lock()
 
 
-def record_entered(target: Recording) -> Token[Recording | None]:
-    """Note the blocks entered, and those used, from now on in this context."""
+def record_entered(target: Recording | None) -> Token[Recording | None]:
+    """Note the blocks entered, and those used, from now on in this context
+    (None: note none, as outside a measured test)."""
     return _recording.set(target)
 
 
