@@ -32,7 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `queryset-len` checks judge no load made in set-up or tear-down, while
   a read there still counts as a read. The new ini option `queryguard_measure_unittest_setup =
   true` (`"measure_unittest_setup": True` in `settings.QUERYGUARD` for
-  `manage.py test`) measures the whole call again, as 1.4 did. See
+  `manage.py test`) measures the whole call again, as 1.4 did. A changed
+  default normally waits for a major release; this one does not, because no
+  passing test can start to fail. See
   [Limitations](docs/limitations.md).
 
 ## [1.4.0] - 2026-12-20

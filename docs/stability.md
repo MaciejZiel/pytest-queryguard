@@ -386,6 +386,11 @@ release.
 
 A security or data-loss fix may skip these steps; the changelog says so.
 
+One changed default did not wait for a major release: since 1.5.0 `setUp()`,
+`tearDown()` and the cleanups of a unittest test case are not measured. It only
+removes findings and statements from a test, so no passing test starts to fail,
+and `queryguard_measure_unittest_setup = true` brings the old behaviour back.
+
 A new finding kind, or a stricter version of an existing check, first appears
 in a release where it can be turned off with an ini option, and the changelog
 says how. Before 1.0 it could be on by default (see the
