@@ -72,6 +72,7 @@ class SetUpPause:
         self.restart = restart
         self.paused = False
         self.ended = False
+        self.phase = ""  # the method that runs while paused
         self._index = 0  # where the collector was on the stack
         # name -> (the wrapper, what the instance held under the name before)
         self._wrapped: dict[str, tuple[object, object]] = {}
@@ -85,17 +86,17 @@ class SetUpPause:
             method = getattr(test, name, None)
             if method is None or not callable(method):
                 continue
-            wrapper = self._wrap(method)
+            wrapper = self._wrap(name, method)
             self._wrapped[name] = (wrapper, own.get(name, _MISSING))
             own[name] = wrapper
 
-    def _wrap(self, method: Callable[..., Any]) -> Callable[..., Any]:
+    def _wrap(self, name: str, method: Callable[..., Any]) -> Callable[..., Any]:
         pause, resume = self.pause, self.resume
         if inspect.iscoroutinefunction(method):
 
             @functools.wraps(method)
             async def phase_async(*args: Any, **kwargs: Any) -> Any:
-                paused = pause()
+                paused = pause(name)
                 try:
                     return await method(*args, **kwargs)
                 finally:
@@ -109,7 +110,7 @@ class SetUpPause:
             # False when already paused (a tearDown() that calls doCleanups())
             # or after the measurement ended (pytest --pdb runs tearDown() in
             # the teardown phase)
-            paused = pause()
+            paused = pause(name)
             try:
                 return method(*args, **kwargs)
             finally:
@@ -118,7 +119,7 @@ class SetUpPause:
 
         return phase
 
-    def pause(self) -> bool:
+    def pause(self, phase: str = "") -> bool:
         """Stop recording; True when this call paused, so that it resumes."""
         if self.paused or self.ended:
             return False
@@ -128,6 +129,7 @@ class SetUpPause:
                 return False
             self._index = index
             self.paused = True
+            self.phase = phase
             self.stop()
         except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
             record_error(exc, "unittest set-up and tear-down")

@@ -87,8 +87,9 @@
   `queryguard_ignore` or use `pytester.runpytest_subprocess()`.
 - Of a unittest test case only the test method is measured: `setUp()`,
   `tearDown()`, `asyncSetUp()`, `asyncTearDown()` and the cleanups are left
-  out, as pytest fixtures are (since 1.4.0;
-  `queryguard_measure_unittest_setup = true` measures them too). The plugin
+  out, as pytest fixtures are (since 1.5.0;
+  `queryguard_measure_unittest_setup = true` measures them too, and
+  `queryguard_fixtures` checks the set-up for N+1s on its own). The plugin
   wraps those methods on each test case instance, so set-up done another way
   (an override of `run()` or `__call__()`, a decorator on the test method)
   is measured with the test. While they run, the statements of other threads

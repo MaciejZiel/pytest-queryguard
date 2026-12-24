@@ -545,3 +545,225 @@ def test_the_projects_own_installed_package_is_checked(project: Any) -> None:
     project.syspathinsert(project.path)
     project.makepyfile("def test_a(report):\n    pass\n")
     project.runpytest("-p", "myproj").assert_outcomes(failed=1)
+
+
+SETUP_IMPORTS = """
+import unittest
+
+import pytest
+from qgmodels import make_sync_session
+from shop import customer_names, lookup
+"""
+
+SETUP_METHODS = {
+    "setUp()": """
+class TestReport(unittest.TestCase):
+    def setUp(self):
+        self.names = customer_names(make_sync_session())
+
+    def test_a(self):
+        assert self.names
+""",
+    "asyncSetUp()": """
+class TestReport(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.names = customer_names(make_sync_session())
+
+    async def test_a(self):
+        assert self.names
+""",
+    "setUpClass()": """
+class TestReport(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.names = customer_names(make_sync_session())
+
+    def test_a(self):
+        assert self.names
+""",
+    "setup_method()": """
+class TestReport:
+    def setup_method(self):
+        self.names = customer_names(make_sync_session())
+
+    def test_a(self):
+        assert self.names
+""",
+    "setup_class()": """
+class TestReport:
+    @classmethod
+    def setup_class(cls):
+        cls.names = customer_names(make_sync_session())
+
+    def test_a(self):
+        assert self.names
+""",
+    "setup_module()": """
+def setup_module():
+    customer_names(make_sync_session())
+
+
+def test_a():
+    pass
+""",
+    "setup_function()": """
+def setup_function():
+    customer_names(make_sync_session())
+
+
+def test_a():
+    pass
+""",
+}
+
+
+@pytest.mark.parametrize("name", SETUP_METHODS)
+def test_a_set_up_method_is_checked_as_a_fixture(project: Any, name: str) -> None:
+    project.makepyfile(SETUP_IMPORTS + SETUP_METHODS[name])
+    result = project.runpytest()
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(
+        [
+            f"queryguard: N+1 detected in {name}",
+            "*Order.customer was lazy-loaded*",
+            "*first at shop.py:*in customer_names",
+        ]
+    )
+    project.runpytest("-o", "queryguard_fixtures=off").assert_outcomes(passed=1)
+    warned = project.runpytest("-o", "queryguard_fixtures=warn")
+    warned.assert_outcomes(passed=1, warnings=1)
+
+
+def test_the_rows_a_set_up_method_seeds_are_not_reported(project: Any) -> None:
+    """Also those of a base class in a plain module, as a fixture's module."""
+    project.makepyfile(
+        base="""
+        import unittest
+
+        from qgmodels import make_sync_session
+        from shop import lookup
+
+
+        class Unit(unittest.TestCase):
+            @classmethod
+            def setUpClass(cls):
+                super().setUpClass()
+                for name in "abcdef":
+                    lookup(make_sync_session(), name)
+
+            def setUp(self):
+                super().setUp()
+                for name in "abcdef":
+                    lookup(make_sync_session(), name)
+
+
+        class Plain:
+            def setup_method(self):
+                for name in "abcdef":
+                    lookup(make_sync_session(), name)
+        """,
+        test_it="""
+        import base
+
+
+        class TestUnit(base.Unit):
+            def test_a(self):
+                pass
+
+
+        class TestPlain(base.Plain):
+            def test_b(self):
+                pass
+        """,
+    )
+    project.runpytest().assert_outcomes(passed=2)
+
+
+def test_set_up_reports_at_each_test_and_set_up_class_at_the_first(
+    project: Any,
+) -> None:
+    project.makepyfile(
+        SETUP_IMPORTS
+        + SETUP_METHODS["setUp()"]
+        + "\n    def test_b(self):\n        pass\n"
+        + SETUP_METHODS["setUpClass()"].replace("TestReport", "TestOther")
+        + "\n    def test_b(self):\n        pass\n"
+    )
+    result = project.runpytest()
+    result.assert_outcomes(failed=3, passed=1)
+
+
+def test_set_up_and_the_test_method_are_two_reports(project: Any) -> None:
+    """The method's finding is its own; one call in each is no loop."""
+    project.makepyfile(
+        SETUP_IMPORTS
+        + """
+class TestReport(unittest.TestCase):
+    def setUp(self):
+        self.session = make_sync_session()
+        customer_names(self.session)
+
+    def test_a(self):
+        customer_names(make_sync_session())
+
+    def tearDown(self):
+        customer_names(make_sync_session())
+"""
+    )
+    result = project.runpytest()
+    result.assert_outcomes(failed=1)
+    text = result.stdout.str()
+    assert text.count("queryguard: N+1 detected in setUp()\n") == 1
+    assert text.count("queryguard: N+1 detected\n") == 1
+
+
+def test_set_up_that_raises_or_skips_keeps_its_outcome(project: Any) -> None:
+    project.makepyfile(
+        SETUP_IMPORTS
+        + """
+class TestRaises(unittest.TestCase):
+    def setUp(self):
+        customer_names(make_sync_session())
+        raise RuntimeError("broken set-up")
+
+    def test_a(self):
+        pass
+
+
+class TestSkips(unittest.TestCase):
+    def setUp(self):
+        customer_names(make_sync_session())
+        self.skipTest("not here")
+
+    def test_a(self):
+        pass
+
+
+class TestAfter(unittest.TestCase):
+    def test_a(self):
+        pass
+"""
+    )
+    result = project.runpytest()
+    result.assert_outcomes(failed=1, skipped=1, passed=1)
+    result.stdout.fnmatch_lines(["*RuntimeError: broken set-up*"])
+    result.stdout.no_fnmatch_line("*N+1 detected*")
+
+
+def test_set_up_measured_with_the_test_is_reported_once(project: Any) -> None:
+    project.makepyfile(SETUP_IMPORTS + SETUP_METHODS["setUp()"])
+    result = project.runpytest("-o", "queryguard_measure_unittest_setup=true")
+    result.assert_outcomes(failed=1)
+    assert result.stdout.str().count("queryguard: N+1 detected\n") == 1
+    result.stdout.no_fnmatch_line("*detected in setUp()*")
+
+
+def test_the_budget_of_a_unittest_test_leaves_set_up_out(project: Any) -> None:
+    project.makepyfile(
+        SETUP_IMPORTS
+        + SETUP_METHODS["setUp()"].replace(
+            "    def test_a", "    @pytest.mark.max_queries(0)\n    def test_a"
+        )
+    )
+    result = project.runpytest("-o", "queryguard_fixtures=warn")
+    result.assert_outcomes(passed=1, warnings=1)

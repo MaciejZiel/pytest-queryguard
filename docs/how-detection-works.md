@@ -468,9 +468,15 @@ queryguard: N+1 detected in the setup of fixture 'report'
 - Only the rules that find N+1s, cartesian loads and sync calls in async code
   apply. Budgets, statement counts, strict mode, the index check and the
   `unused-*` checks still cover the test function only.
-- Fixtures of installed packages other than your project's own are not checked, nor are `setUpClass()`,
-  `setUpTestData()` and `setup_module()`. The Django test runner
-  (`manage.py test`) has no fixtures, so the option does nothing there.
+- The set-up methods are checked in the same way, each under its own name
+  (`N+1 detected in setUp()`): `setUp()`, `asyncSetUp()` and `setUpClass()`
+  of unittest, with Django's `setUpTestData()` as part of `setUpClass()`, and
+  pytest's `setup_method()`, `setup_class()`, `setup_function()` and
+  `setup_module()`. With `queryguard_measure_unittest_setup = true`, `setUp()`
+  and `asyncSetUp()` count with the test instead.
+- Fixtures of installed packages other than your project's own are not
+  checked. The option is for pytest: it does nothing under the Django test
+  runner (`manage.py test`).
 
 ### Test code
 
