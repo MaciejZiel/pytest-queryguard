@@ -118,7 +118,7 @@ from .messages import (
     swap_root,
 )
 from .scaling import swap_empty_mode
-from .unittest_setup import SetUpPause
+from .unittest_setup import SET_UP, SetUpPause
 from .warnings import (
     REMOVED_IN,
     QueryGuardDeprecationWarning,
@@ -610,8 +610,8 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
     parser.addini(
         "queryguard_fixtures",
-        "N+1 findings in the setup of the project's fixtures, reported at the "
-        "test that set the fixture up: off (default), warn or fail",
+        "N+1 findings in the setup of the project's fixtures and in setUp(), "
+        "setup_method() and the like, reported at the test they ran for: off (default), warn or fail",
         default="off",
     )
     parser.addini(
@@ -1628,12 +1628,12 @@ def _analyse(
     trackers: _Trackers,
     sieve: blocks.Sieve | None = None,
     *,
-    fixture: str | None = None,
+    setup: str | None = None,
 ) -> tuple[str | None, str | None]:
     """(report of the failing kinds, report of the others) for the finished test.
 
-    Either is None when empty; never raises. With ``fixture``, for what the
-    setup of that fixture recorded; called after the test's own analysis.
+    Either is None when empty; never raises. With ``setup``, for what that
+    set-up recorded; called after the test's own analysis.
     """
     if internal_error() is not None:
         return None, None
@@ -1654,21 +1654,21 @@ def _analyse(
             # without the blocks, so one that a block also covers is not stale.
             if rules:
                 _drop_ignored(
-                    item, settings, findings, marker_rules, later=fixture is not None
+                    item, settings, findings, marker_rules, later=setup is not None
                 )
             findings = _findings(collector, settings, trackers, root, sieve)
             if rules:
                 findings = apply_rules(findings, (*settings.ignore, *marker_rules))[0]
         elif rules:
             findings = _drop_ignored(
-                item, settings, findings, marker_rules, later=fixture is not None
+                item, settings, findings, marker_rules, later=setup is not None
             )
         if settings.test_code == "off":
             findings = _leave_out_test_code(
-                settings, findings, item.nodeid, counted=fixture is None
+                settings, findings, item.nodeid, counted=setup is None
             )
         _note_found(settings, findings, item.nodeid)
-        in_fixture = fixture is not None
+        in_fixture = setup is not None
         findings = _apply_baseline(settings, findings, item, fixture=in_fixture)
         finding_groups.add(settings.groups, findings, item.nodeid)
         failing = [f for f in findings if _reported_fails(settings, f, in_fixture)]
@@ -1677,15 +1677,11 @@ def _analyse(
         if collector.truncated and settings.max_events is not None:
             note = "\n\n" + format_truncation(settings.max_events)
         return (
-            format_findings(
-                failing, cwd=root, patches=settings.show_patch, fixture=fixture
-            )
+            format_findings(failing, cwd=root, patches=settings.show_patch, where=setup)
             + note
             if failing
             else None,
-            format_findings(
-                warning, cwd=root, patches=settings.show_patch, fixture=fixture
-            )
+            format_findings(warning, cwd=root, patches=settings.show_patch, where=setup)
             + note
             if warning
             else None,
@@ -1704,6 +1700,10 @@ def _analyse_fixtures(
     setups = settings.fixture_setups
     if setups is None:
         return failing, warning
+    if getattr(item, "_excinfo", None):
+        # a unittest test that failed or was skipped: pytest keeps that aside,
+        # not raised, and reports it instead of ours; the next test has them
+        return failing, warning
     exempt = _nplusone_ignores(item)[0]
     for setup in setups.of(item):
         trackers = _Trackers()
@@ -1712,7 +1712,7 @@ def _analyse_fixtures(
             continue
         sieve = blocks.Sieve()
         fails, warns = _analyse(
-            item, setup.collector, settings, trackers, sieve, fixture=setup.name
+            item, setup.collector, settings, trackers, sieve, setup=setup.where
         )
         kinds = _analysed_kinds(settings, setup.collector, trackers)
         _note_blocks(item, settings, sieve, setup.collector, kinds)
@@ -3543,7 +3543,7 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
             route_budgets = None
     set_up = None
     if not settings.measure_unittest_setup:
-        set_up = _leave_out_set_up(item, collector, trackers)
+        set_up = _leave_out_set_up(item, collector, trackers, settings.fixture_setups)
     try:
         result = yield
     except BaseException as exc:
@@ -3657,11 +3657,13 @@ def _leave_out_set_up(
     item: pytest.Item,
     collector: QueryCollector | None = None,
     trackers: _Trackers | None = None,
+    setups: FixtureSetups | None = None,
 ) -> SetUpPause | None:
     """Pause the measurement of a unittest test while it sets up and tears
     down, as a pytest test's fixtures are not measured; None for other tests.
 
-    Without ``collector`` only the counts of the queryguard fixture run.
+    Without ``collector`` only the counts of the queryguard fixture run. With
+    ``setups`` the set-up is measured apart, as the setup of a fixture is.
     """
     pause: SetUpPause | None = None
     try:
@@ -3683,7 +3685,12 @@ def _leave_out_set_up(
             if trackers is not None:
                 trackers.pause(True)
             held["routes"] = routes.pause()
-            held["blocks"] = blocks.record_entered(None)
+            measured = None
+            if setups is not None and pause is not None and pause.phase in SET_UP:
+                measured = setups.begin_unittest(test, pause.phase)
+            if measured is not None:
+                held["measured"] = measured
+            held["blocks"] = blocks.record_entered(measured)
             # the counts of the queryguard fixture leave set-up out too
             guards = [
                 g._log._collector
@@ -3699,6 +3706,9 @@ def _leave_out_set_up(
                 routes.resume(held.pop("routes"))
             if "blocks" in held:
                 blocks.stop_recording(held.pop("blocks"))
+            if "measured" in held and setups is not None and pause is not None:
+                measured = held.pop("measured")
+                setups.end_unittest(item, pause.phase, measured, done=pause.done)
             for guard, index in reversed(held.pop("guards", [])):
                 if index is not None:
                     restore(guard, index)

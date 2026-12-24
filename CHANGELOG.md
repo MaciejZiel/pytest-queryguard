@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `queryguard_fixtures = warn` or `fail` (off by default) checks the setup of the project's own fixtures for N+1s, which were never looked at: a fixture that calls a view or a service with a lazy load in a loop passed. Each fixture is measured on its own and reported at the first test that used it, as `N+1 detected in the setup of fixture 'report'`. Rows a fixture seeds in its own code are test code and are not reported. See [Fixtures](https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#fixtures).
+- `queryguard_fixtures = warn` or `fail` (off by default) checks the setup of the project's own fixtures for N+1s, which were never looked at: a fixture that calls a view or a service with a lazy load in a loop passed. Each fixture is measured on its own and reported at the first test that used it, as `N+1 detected in the setup of fixture 'report'`. Rows a fixture seeds in its own code are test code and are not reported. The set-up methods are checked in the same way, under their own names: `setUp()`, `asyncSetUp()`, `setUpClass()` (with Django's `setUpTestData()`), `setup_method()`, `setup_class()`, `setup_function()` and `setup_module()`. See [Fixtures](https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#fixtures).
 
 ### Changed
 

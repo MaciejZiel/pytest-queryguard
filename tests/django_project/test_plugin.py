@@ -687,3 +687,125 @@ def test_the_setup_of_a_fixture_is_checked(project: pytest.Pytester) -> None:
             "*Book.author was lazy-loaded 18 times*",
         ]
     )
+
+
+def test_the_set_up_of_a_django_test_case_is_checked(project: pytest.Pytester) -> None:
+    """queryguard_fixtures: setUpTestData() at the class's first test, setUp()
+    at each; not the rows they seed."""
+    project.makepyfile(
+        shop="""
+        from tests.django_project.library.models import Book
+
+
+        def author_names():
+            return [book.author.name for book in Book.objects.all()]
+        """,
+        test_books="""
+        from django.test import TestCase
+        from tests.django_project.library.seed import seed
+        from shop import author_names
+
+
+        class TestData(TestCase):
+            @classmethod
+            def setUpTestData(cls):
+                seed()
+                cls.names = author_names()
+
+            def test_a(self):
+                pass
+
+            def test_b(self):
+                pass
+
+
+        class TestSetUp(TestCase):
+            def setUp(self):
+                seed()
+                self.names = author_names()
+
+            def test_a(self):
+                assert len(self.names) == 18
+
+
+        class TestSeedsOnly(TestCase):
+            @classmethod
+            def setUpTestData(cls):
+                seed()
+
+            def test_a(self):
+                pass
+        """,
+    )
+    _run(project).assert_outcomes(passed=4)
+    result = _run(project, "-o", "queryguard_fixtures=fail")
+    result.assert_outcomes(passed=2, failed=2)
+    result.stdout.fnmatch_lines(
+        ["*N+1 detected in setUpClass()", "*N+1 detected in setUp()"]
+    )
+
+
+def test_the_fixture_files_of_a_django_test_case_are_not_checked(
+    project: pytest.Pytester,
+) -> None:
+    """Django's own setUpClass() loads them: no line of the project's to fix."""
+    rows: list[dict[str, object]] = [
+        {"model": "library.author", "pk": 1, "fields": {"name": "a"}},
+        *(
+            {"model": "library.tag", "pk": pk, "fields": {"name": f"t{pk}"}}
+            for pk in range(1, 4)
+        ),
+        *(
+            {
+                "model": "library.book",
+                "pk": pk,
+                "fields": {"title": f"b{pk}", "author": 1, "tags": [1, 2, 3]},
+            }
+            for pk in range(1, 13)
+        ),
+    ]
+    data = project.path / "books.json"
+    data.write_text(json.dumps(rows))
+    project.makepyfile(
+        shop="""
+        from tests.django_project.library.models import Book
+
+
+        def author_names():
+            return [book.author.name for book in Book.objects.all()]
+        """,
+        test_books=f"""
+        from django.test import TestCase
+        from tests.django_project.library.models import Book
+        from shop import author_names
+
+
+        class TestFiles(TestCase):
+            fixtures = [{str(data)!r}]
+
+            def test_a(self):
+                assert Book.objects.count() == 12
+
+
+        class TestFilesAndData(TestFiles):
+            @classmethod
+            def setUpTestData(cls):
+                cls.count = Book.objects.count()
+
+
+        class TestFilesAndLoop(TestFiles):
+            @classmethod
+            def setUpTestData(cls):
+                cls.names = author_names()
+        """,
+    )
+    result = _run(
+        project,
+        "-o",
+        "queryguard_fixtures=fail",
+        "-o",
+        "queryguard_write_loop_threshold=5",
+    )
+    result.assert_outcomes(passed=2, failed=1)
+    result.stdout.fnmatch_lines(["*N+1 detected in setUpClass()"])
+    result.stdout.no_fnmatch_line("*library_book_tags*")

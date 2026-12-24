@@ -848,12 +848,13 @@ def _kind(filename: str) -> int:
 
 
 def of_the_project(filename: str) -> bool:
-    """Whether a file is the project's: not of an installed package, unless
-    that is the project's own (TestCode.packages)."""
+    """Whether a file is the project's: not of the standard library
+    (``unittest.TestCase.setUp()``) or the plugin, nor of an installed package,
+    unless that is the project's own (TestCode.packages)."""
     if filename.startswith("<"):
         return False
     if not in_installed_package(filename):
-        return True
+        return not _is_internal(filename)
     return _installed_top(filename) in (_test_code.packages() or ())
 
 

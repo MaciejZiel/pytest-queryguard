@@ -7,8 +7,9 @@ fixture are never measured, and work moved from a fixture into ``setUp()``
 (or the other way) should not change what a test reports, so
 ``SetUpPause.install()`` wraps the set-up and tear-down methods of one test
 case: each runs with the test's collector off the stack
-(``collector.suspend()``, which keeps the start of the measurement, so the
-objects loaded before keep their origin), the route budgets and the
+(``collector.suspend()``; the measurement starts anew after ``setUp()`` and
+keeps its start in the tear-down, so the objects loaded before keep their
+origin), the route budgets and the
 ``queryguard`` fixture's counts paused too, and the trackers of the
 experimental checks tracking no new loads. Reads still count for those
 checks: a relationship or a column that only ``tearDown()`` reads is read,
@@ -45,7 +46,8 @@ __unittest = True
 # down: ``TestCase.run()`` calls ``self.setUp()``, ``self.tearDown()`` and
 # ``self.doCleanups()``, and ``IsolatedAsyncioTestCase`` also
 # ``self.asyncSetUp()`` and ``self.asyncTearDown()``.
-PHASES = ("setUp", "asyncSetUp", "tearDown", "asyncTearDown", "doCleanups")
+SET_UP = ("setUp", "asyncSetUp")
+PHASES = (*SET_UP, "tearDown", "asyncTearDown", "doCleanups")
 
 _MISSING = object()
 
@@ -72,6 +74,8 @@ class SetUpPause:
         self.restart = restart
         self.paused = False
         self.ended = False
+        self.phase = ""  # the method that runs while paused
+        self.done = False  # whether that method returned, when restart() runs
         self._index = 0  # where the collector was on the stack
         # name -> (the wrapper, what the instance held under the name before)
         self._wrapped: dict[str, tuple[object, object]] = {}
@@ -85,22 +89,25 @@ class SetUpPause:
             method = getattr(test, name, None)
             if method is None or not callable(method):
                 continue
-            wrapper = self._wrap(method)
+            wrapper = self._wrap(name, method)
             self._wrapped[name] = (wrapper, own.get(name, _MISSING))
             own[name] = wrapper
 
-    def _wrap(self, method: Callable[..., Any]) -> Callable[..., Any]:
+    def _wrap(self, name: str, method: Callable[..., Any]) -> Callable[..., Any]:
         pause, resume = self.pause, self.resume
         if inspect.iscoroutinefunction(method):
 
             @functools.wraps(method)
             async def phase_async(*args: Any, **kwargs: Any) -> Any:
-                paused = pause()
+                paused = pause(name)
+                done = False
                 try:
-                    return await method(*args, **kwargs)
+                    result = await method(*args, **kwargs)
+                    done = True
+                    return result
                 finally:
                     if paused:
-                        resume()
+                        resume(done)
 
             return phase_async
 
@@ -109,16 +116,19 @@ class SetUpPause:
             # False when already paused (a tearDown() that calls doCleanups())
             # or after the measurement ended (pytest --pdb runs tearDown() in
             # the teardown phase)
-            paused = pause()
+            paused = pause(name)
+            done = False
             try:
-                return method(*args, **kwargs)
+                result = method(*args, **kwargs)
+                done = True
+                return result
             finally:
                 if paused:
-                    resume()
+                    resume(done)
 
         return phase
 
-    def pause(self) -> bool:
+    def pause(self, phase: str = "") -> bool:
         """Stop recording; True when this call paused, so that it resumes."""
         if self.paused or self.ended:
             return False
@@ -128,15 +138,17 @@ class SetUpPause:
                 return False
             self._index = index
             self.paused = True
+            self.phase = phase
             self.stop()
         except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
             record_error(exc, "unittest set-up and tear-down")
         return self.paused
 
-    def resume(self) -> None:
+    def resume(self, done: bool = True) -> None:
         if not self.paused:
             return
         self.paused = False
+        self.done = done
         if self.ended:
             return  # the measurement ended inside (the Django runner's cleanup)
         try:
@@ -145,6 +157,11 @@ class SetUpPause:
             finally:
                 # last: the collectors stop() took off come back first
                 collectors.restore(self.collector, self._index)
+            if self.phase in SET_UP and not self.collector.statement_count:
+                # the objects setUp() loaded were loaded before the test, as a
+                # fixture's: no origin here, also when something else that
+                # measures (queryguard_fixtures) gave them one
+                self.collector.since = collectors.generation()
         except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
             record_error(exc, "unittest set-up and tear-down")
 
