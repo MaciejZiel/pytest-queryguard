@@ -140,6 +140,7 @@ EXPECTED_INI = {
     "queryguard_empty_growth": "warn",
     "queryguard_sync_in_async": "off",
     "queryguard_test_code": "off",
+    "queryguard_fixtures": "off",
     "queryguard_strict": "False",
     "queryguard_measure_unittest_setup": "False",
     "queryguard_show_patch": "False",

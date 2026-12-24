@@ -189,6 +189,7 @@ Ini options, read from `[tool.pytest.ini_options]`, pytest 9's `[tool.pytest]`, 
 | `queryguard_write_loop_threshold` | `0` or integer >= 2 | `0` (off) |
 | `queryguard_scope` | since 0.8.0 (before: `queryguard_repeat_scope`, deprecated); `test` (everything a test runs counts together) or `session` (each database session on its own; for SQLAlchemy, each Session or connection checkout) | `test` |
 | `queryguard_test_code` | since 0.10.0; `off`, `warn`, `fail`: what N+1 findings of test code do (`off`: counted in a summary section only) | `off` |
+| `queryguard_fixtures` | since 1.5.0; `off`, `warn`, `fail`: N+1 findings in the setup of the project's own fixtures, reported at the first test that used the fixture | `off` |
 | `queryguard_unused_eager_load` | `off`, `warn`, `fail` | `off` |
 | `queryguard_unused_columns` | `off`, `warn`, `fail` | `off` |
 | `queryguard_queryset_len` | `off`, `warn`, `fail`: Django querysets loaded by `len()` or `bool()` whose rows are never read (kind `queryset-len`) | `off` |

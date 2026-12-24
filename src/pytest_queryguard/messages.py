@@ -655,10 +655,12 @@ def format_findings(
     *,
     cwd: Path | None = None,
     patches: bool = False,
+    fixture: str | None = None,
 ) -> str:
     """The N+1 report; detector results are turned into findings first.
 
-    With ``patches``, each finding that has a fix is followed by its diff.
+    With ``patches``, each finding that has a fix is followed by its diff;
+    ``fixture`` is the fixture whose setup made them, named in the first line.
     """
     made = [f if isinstance(f, Finding) else make_finding(f, cwd=cwd) for f in findings]
     if made and all(f.kind == KIND_UNUSED_EAGER_LOAD for f in made):
@@ -675,6 +677,8 @@ def format_findings(
         lines = ["queryguard: sync database call in async code detected"]
     else:
         lines = ["queryguard: N+1 detected"]
+    if fixture is not None:
+        lines[0] += f" in the setup of fixture {fixture!r}"
     lines.extend(_same_rows(made))
     for finding in made:
         lines.append("")

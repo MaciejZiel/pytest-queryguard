@@ -642,3 +642,48 @@ def test_threads_that_the_test_starts_count_each_on_its_own(
         "test_requests_to_the_live_server": [],
     }
     result.assert_outcomes(passed=2, failed=1)
+
+
+def test_the_setup_of_a_fixture_is_checked(project: pytest.Pytester) -> None:
+    """queryguard_fixtures: the view a fixture calls, not the rows it seeds."""
+    project.makepyfile(
+        shop="""
+        from tests.django_project.library.models import Book
+
+
+        def author_names():
+            return [book.author.name for book in Book.objects.all()]
+        """,
+        test_books="""
+        import pytest
+        from tests.django_project.library.seed import seed
+        from shop import author_names
+
+
+        @pytest.fixture
+        def seeded(db):
+            seed()
+
+
+        @pytest.fixture
+        def names(seeded):
+            return author_names()
+
+
+        def test_names(names):
+            assert len(names) == 18
+
+
+        def test_seeded(seeded):
+            pass
+        """,
+    )
+    _run(project).assert_outcomes(passed=2)
+    result = _run(project, "-o", "queryguard_fixtures=fail")
+    result.assert_outcomes(passed=1, failed=1)
+    result.stdout.fnmatch_lines(
+        [
+            "*N+1 detected in the setup of fixture 'names'",
+            "*Book.author was lazy-loaded 18 times*",
+        ]
+    )

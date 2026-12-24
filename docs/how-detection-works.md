@@ -19,7 +19,8 @@ it saw.
    most suites. When a fixture calls the code under test itself (it makes the
    request, the tests check the response), wrap that call in
    [`record_queries()`](python-api.md) and call `log.assert_no_nplusone()`
-   after the block. Nor are those of a unittest test case's `setUp()`,
+   after the block, or turn on the check of [fixtures](#fixtures). Nor are
+   those of a unittest test case's `setUp()`,
    `tearDown()` and cleanups (`asyncSetUp()` and `asyncTearDown()` too), which
    unittest runs inside the test call: since 1.5.0 only the test method is
    measured, and `queryguard_measure_unittest_setup = true` measures them as
@@ -432,6 +433,44 @@ Not split by call path: the statements of a test past
 `queryguard_max_events`. The requests of a test client do not need it: each
 is a unit of its own, whatever thread or task runs it (see
 [What the count rules count together](#what-the-count-rules-count-together)).
+
+### Fixtures
+
+With `queryguard_fixtures = fail` (or `warn`; off by default, since 1.5.0)
+the setup of each fixture is checked too:
+
+```ini
+[pytest]
+queryguard_fixtures = fail
+```
+
+```text
+queryguard: N+1 detected in the setup of fixture 'report'
+
+  Order.customer was lazy-loaded 6 times
+```
+
+- Each fixture is measured on its own, from its start to its `return` or
+  `yield`, so five fixtures that make one call each are not a loop. The
+  teardown is not measured.
+- A finding is reported at the first test that uses the fixture. For a class,
+  module or session fixture that is one test, not all of them (under
+  pytest-xdist, one per worker that sets it up); when that test fails on its
+  own, is skipped or is marked `allow_nplusone`, the next test that uses the
+  fixture reports it.
+- The loops a fixture runs in its own code to seed rows are
+  [test code](#test-code), left out by default, also when the fixture is in a
+  plain module loaded with `pytest_plugins`: with the option on, the module of
+  a fixture counts as test code. A loop in the application that
+  the fixture calls is reported, also when the fixture calls it only to seed
+  rows: leave it out with `ignore()` in the fixture, `queryguard_ignore` or
+  the [baseline](baseline.md).
+- Only the rules that find N+1s, cartesian loads and sync calls in async code
+  apply. Budgets, statement counts, strict mode, the index check and the
+  `unused-*` checks still cover the test function only.
+- Fixtures of installed packages other than your project's own are not checked, nor are `setUpClass()`,
+  `setUpTestData()` and `setup_module()`. The Django test runner
+  (`manage.py test`) has no fixtures, so the option does nothing there.
 
 ### Test code
 

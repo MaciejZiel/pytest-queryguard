@@ -779,7 +779,8 @@ def pop(collector: QueryCollector) -> None:
 
 def suspend(collector: QueryCollector) -> int | None:
     """Take ``collector`` off the stack for a while, its measurement going on
-    (a unittest test's ``setUp()`` and ``tearDown()``, see unittest_setup.py);
+    (a unittest test's ``setUp()`` and ``tearDown()``, see unittest_setup.py; a
+    fixture that sets up another one, see fixture_setup.py);
     the index to give ``restore()``, or None when it is not on the stack.
 
     Unlike ``pop()`` and ``push()`` the measurement keeps its start
