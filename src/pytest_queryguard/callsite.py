@@ -143,6 +143,28 @@ def _is_session_method(frame: FrameType) -> bool:
 _NO_FRAMES: Iterator[FrameType] = iter(())
 
 
+# The first Python frame of every thread started by threading (and so by
+# thread pools and asyncio.to_thread).
+_THREAD_START = threading.Thread._bootstrap.__code__  # type: ignore[attr-defined]
+
+
+def _in_thread_main_greenlet() -> bool:
+    """Whether the stack ends at the start of a thread made by ``threading``.
+
+    Such a stack is the thread's own main greenlet, which has no parent, so
+    there are no frames above it to look for. Answering that without
+    ``greenlet.getcurrent()`` matters: the call creates greenlet's state for
+    the thread, which it then has to tear down when the thread ends, and on
+    free-threaded CPython that teardown has crashed the process. A child
+    greenlet (the sync code behind an async session) starts at its own
+    function instead.
+    """
+    frame = sys._getframe(1)
+    while frame.f_back is not None:
+        frame = frame.f_back
+    return frame.f_code is _THREAD_START
+
+
 def _parent_greenlet_frames() -> Iterator[FrameType]:
     """Frames of the greenlets above the current one, innermost first.
 
@@ -154,7 +176,7 @@ def _parent_greenlet_frames() -> Iterator[FrameType]:
     # an import here, after pytester purges sys.modules between runs, could
     # create a second greenlet module object next to the one SQLAlchemy uses.
     module = sys.modules.get("greenlet")
-    if module is None:
+    if module is None or _in_thread_main_greenlet():
         return _NO_FRAMES
     try:
         parent = module.getcurrent().parent

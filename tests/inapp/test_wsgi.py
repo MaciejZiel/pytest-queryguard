@@ -51,7 +51,11 @@ def _flask_app(engine: Engine, **options: Any) -> tuple[Flask, list[RequestRepor
         def body() -> Iterator[str]:
             with Session(engine) as s:
                 for n in range(5):
-                    s.execute(select(literal_column("7"))).scalar()
+                    s.execute(
+                        select(literal_column("7")).where(
+                            literal_column("1") == literal_column("1")
+                        )
+                    ).scalar()
                     yield f"{n}\n"
 
         return Response(stream_with_context(body()))

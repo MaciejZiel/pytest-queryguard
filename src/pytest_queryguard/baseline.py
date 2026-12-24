@@ -536,6 +536,17 @@ def updated(
     return after | kept, kept
 
 
+def pruned(
+    before: frozenset[Identity],
+    seen: Iterable[Identity],
+    executed: Iterable[TestKey],
+    narrowed: bool,
+) -> tuple[frozenset[Identity], frozenset[Identity]]:
+    """``updated`` that only removes: an entry no finding matched goes, a
+    finding without an entry is not added."""
+    return updated(before, before & frozenset(seen), executed, narrowed)
+
+
 def stale(
     baseline: frozenset[Identity],
     seen: Iterable[Identity],

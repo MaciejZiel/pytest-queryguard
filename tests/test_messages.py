@@ -655,3 +655,29 @@ def test_statement_time_message_beyond_the_event_cap() -> None:
             "list may be incomplete"
         ),
     ]
+
+
+def test_budget_message_collapses_a_run_of_one_statement_from_one_line() -> None:
+    loop = CallSite(filename="/work/project/app/a.py", lineno=9, function="run")
+    other = CallSite(filename="/work/project/app/a.py", lineno=12, function="run")
+    statements = [
+        StatementEvent("SELECT * FROM orders", loop, None),
+        *(
+            StatementEvent("SELECT * FROM customer WHERE id = ?", loop, None)
+            for _ in range(4)
+        ),
+        StatementEvent("SELECT * FROM customer WHERE id = ?", other, None),
+        *(
+            StatementEvent(f"SELECT * FROM item WHERE id = {i}", loop, None)
+            for i in range(3)
+        ),
+        StatementEvent("SELECT * FROM customer WHERE id = ?", loop, None),
+    ]
+    lines = format_budget(3, statements, cwd=CWD).splitlines()
+    assert lines[2:7] == [
+        "  1. SELECT * FROM orders  (app/a.py:9 in run)",
+        "  2-5. SELECT * FROM customer WHERE id = ?  (app/a.py:9 in run)  x4",
+        "  6. SELECT * FROM customer WHERE id = ?  (app/a.py:12 in run)",
+        "  7-9. SELECT * FROM item WHERE id = ?  (app/a.py:9 in run)  x3",
+        "  10. SELECT * FROM customer WHERE id = ?  (app/a.py:9 in run)",
+    ]

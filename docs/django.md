@@ -251,6 +251,8 @@ missing or invalid file stops the run with `ImproperlyConfigured` before the
 test database is created; `--queryguard-update-baseline` replaces it. With
 the `QueryGuardTestCase` mixin under another runner the file is applied to
 the findings, but there is no stale list and no update.
+`--queryguard-prune-baseline` (since 1.4.0) removes the stale entries after a
+run that passed and adds none ([Prune without adding](baseline.md#prune-without-adding)).
 
 **JSON report** (since 1.3.0). `python manage.py test --queryguard-json=queryguard.json`,
 or `QUERYGUARD = {"json": "queryguard.json"}` for every run (the command

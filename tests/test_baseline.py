@@ -703,3 +703,149 @@ def test_the_written_file_keeps_the_usual_permissions(tmp_path: Path) -> None:
         assert existing.stat().st_mode & 0o777 == 0o664
     finally:
         os.umask(umask)
+
+
+def test_an_allow_nplusone_test_keeps_its_entries(project: pytest.Pytester) -> None:
+    project.makepyfile(test_a=ONE_LOOP)
+    project.runpytest("--queryguard-baseline=qg.json", "--queryguard-update-baseline")
+    exempt = ONE_LOOP.replace(
+        "def test_loop", "@pytest.mark.allow_nplusone\ndef test_loop"
+    )
+    project.makepyfile(test_a=exempt)
+    # the N+1 is still there: not stale, and an update keeps it
+    result = project.runpytest("--queryguard-baseline=qg.json")
+    result.assert_outcomes(passed=1)
+    result.stdout.no_fnmatch_line("*stale baseline*")
+    result = project.runpytest(
+        "--queryguard-baseline=qg.json", "--queryguard-update-baseline"
+    )
+    result.stdout.fnmatch_lines(["*1 entry (0 added, 0 removed)"])
+    # a new N+1 of an allow_nplusone test is not added
+    project.makepyfile(
+        test_b=TWO_LOOPS.replace(
+            "def test_", "@pytest.mark.allow_nplusone\ndef test_b_"
+        )
+    )
+    result = project.runpytest(
+        "--queryguard-baseline=qg.json", "--queryguard-update-baseline"
+    )
+    result.stdout.fnmatch_lines(["*1 entry (0 added, 0 removed)"])
+
+
+def test_prune_removes_entries_that_no_longer_occur_and_adds_none(
+    project: pytest.Pytester,
+) -> None:
+    project.makepyfile(test_a=TWO_LOOPS)
+    project.runpytest("--queryguard-baseline=qg.json", "--queryguard-update-baseline")
+    # one loop fixed
+    project.makepyfile(test_a=ONE_LOOP)
+    result = project.runpytest(
+        "--queryguard-baseline=qg.json", "--queryguard-prune-baseline"
+    )
+    result.assert_outcomes(passed=1)
+    result.stdout.fnmatch_lines(
+        ["*queryguard: baseline pruned*", "*1 entry (0 added, 1 removed)"]
+    )
+    result.stdout.no_fnmatch_line("*stale baseline*")
+    entries = _read(project.path / "qg.json")["findings"]
+    assert [(e["kind"], e["label"], e["file"], e["function"]) for e in entries] == [  # type: ignore[attr-defined,union-attr]
+        LAZY_ID
+    ]
+    result = project.runpytest(
+        "--queryguard-baseline=qg.json", "--queryguard-prune-baseline"
+    )
+    result.stdout.fnmatch_lines(["*nothing to prune, 1 entry still occurs"])
+
+
+def test_prune_still_fails_a_new_finding_and_leaves_the_file(
+    project: pytest.Pytester,
+) -> None:
+    project.makepyfile(test_a=ONE_LOOP)
+    project.runpytest("--queryguard-baseline=qg.json", "--queryguard-update-baseline")
+    before = (project.path / "qg.json").read_text()
+    # the loop of the baseline is fixed, and a new one is added
+    project.makepyfile(
+        test_a=TWO_LOOPS.split("def test_loop")[0]
+        + "def test_loop"
+        + TWO_LOOPS.split("def test_other_loop")[1]
+    )
+    result = project.runpytest(
+        "--queryguard-baseline=qg.json", "--queryguard-prune-baseline"
+    )
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["*not pruned: the run did not pass*"])
+    assert (project.path / "qg.json").read_text() == before
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (
+            ("--queryguard-baseline=qg.json", "--queryguard-update-baseline"),
+            "*cannot run together*",
+        ),
+        ((), "*--queryguard-prune-baseline needs a baseline file*"),
+        (
+            ("--queryguard-baseline=qg.json", "--queryguard-mode=off"),
+            "*cannot run with measurement off*",
+        ),
+        (("--queryguard-baseline=missing.json",), "*queryguard baseline*"),
+    ],
+)
+def test_prune_usage_errors(
+    project: pytest.Pytester, args: tuple[str, ...], message: str
+) -> None:
+    project.makepyfile(test_a=ONE_LOOP)
+    project.runpytest("--queryguard-baseline=qg.json", "--queryguard-update-baseline")
+    result = project.runpytest("--queryguard-prune-baseline", *args)
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    result.stderr.fnmatch_lines([message])
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        '@pytest.mark.allow_nplusone("Order.customer")',
+        '@pytest.mark.queryguard_ignore("Order.customer", kind="relationship-load")',
+    ],
+)
+def test_an_ignored_finding_keeps_its_entry(
+    project: pytest.Pytester, marker: str
+) -> None:
+    project.makepyfile(test_a=ONE_LOOP)
+    project.runpytest("--queryguard-baseline=qg.json", "--queryguard-update-baseline")
+    project.makepyfile(
+        test_a=ONE_LOOP.replace("def test_loop", f"{marker}\ndef test_loop")
+    )
+    result = project.runpytest("--queryguard-baseline=qg.json")
+    result.assert_outcomes(passed=1)
+    result.stdout.no_fnmatch_line("*stale baseline*")
+    result = project.runpytest(
+        "--queryguard-baseline=qg.json", "--queryguard-update-baseline"
+    )
+    result.stdout.fnmatch_lines(["*1 entry (0 added, 0 removed)"])
+
+
+@pytest.mark.parametrize(
+    "marker",
+    ['@pytest.mark.skip("later")', '@pytest.mark.xfail(reason="later")'],
+)
+def test_prune_keeps_the_file_when_a_test_did_not_pass(
+    project: pytest.Pytester, marker: str
+) -> None:
+    project.makepyfile(test_a=TWO_LOOPS)
+    project.runpytest("--queryguard-baseline=qg.json", "--queryguard-update-baseline")
+    before = (project.path / "qg.json").read_text()
+    # the second test stops before its N+1: its entry must stay
+    project.makepyfile(
+        test_a=TWO_LOOPS.replace(
+            "def test_other_loop():",
+            f"{marker}\ndef test_other_loop():\n    assert False",
+        )
+    )
+    result = project.runpytest(
+        "--queryguard-baseline=qg.json", "--queryguard-prune-baseline"
+    )
+    assert result.ret == pytest.ExitCode.OK
+    result.stdout.fnmatch_lines(["*not pruned: 1 test was skipped or marked xfail*"])
+    assert (project.path / "qg.json").read_text() == before

@@ -65,6 +65,72 @@ def test_callsite_found_through_parent_greenlet(
     assert site.function == "test_callsite_found_through_parent_greenlet"  # type: ignore[attr-defined]
 
 
+def test_a_thread_of_its_own_does_not_ask_greenlet(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # greenlet.getcurrent() creates greenlet's state for the thread, and its
+    # teardown when the thread ends has crashed free-threaded CPython; a
+    # thread's own stack has no parent greenlet to look for.
+    import threading
+
+    from pytest_queryguard import callsite
+
+    greenlet = pytest.importorskip("greenlet")
+    asked: list[str] = []
+    real = greenlet.getcurrent
+
+    def spy() -> object:
+        asked.append(threading.current_thread().name)
+        return real()
+
+    monkeypatch.setattr(greenlet, "getcurrent", spy)
+    frames: list[object] = []
+    thread = threading.Thread(
+        target=lambda: frames.extend(callsite._parent_greenlet_frames()),
+        name="worker",
+    )
+    thread.start()
+    thread.join()
+    assert frames == []
+    assert "worker" not in asked
+
+
+def test_a_greenlet_inside_a_thread_still_finds_its_parent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import contextlib
+    import threading
+
+    from pytest_queryguard import callsite
+
+    greenlet = pytest.importorskip("greenlet")
+    found: list[object] = []
+    original = callsite._first_external
+
+    def spy(frame: object, sites: object, *args: object) -> object:
+        site = original(frame, sites, *args)  # type: ignore[arg-type]
+        found.append(site)
+        return site
+
+    monkeypatch.setattr(callsite, "_first_external", spy)
+
+    def caller_in_the_thread() -> None:
+        # As in test_callsite_found_through_parent_greenlet, but in a thread:
+        # the child greenlet's stack has no user frame, so the site is found
+        # in its parent, the thread's own greenlet.
+        stack = contextlib.ExitStack()
+        stack.callback(find_callsite)
+        greenlet.greenlet(stack.close).switch()
+
+    thread = threading.Thread(target=caller_in_the_thread)
+    thread.start()
+    thread.join()
+    assert found[0] is None
+    site = found[-1]
+    assert site is not None
+    assert site.function == "caller_in_the_thread"  # type: ignore[attr-defined]
+
+
 def test_callsite_greenlet_lookup_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     import sys
     import types

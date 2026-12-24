@@ -516,9 +516,7 @@ def test_failure_lists_statements_with_locations(
 ) -> None:
     project.makepyfile(test_a=BODY.format(limit=1))
     result = project.runpytest()
-    result.stdout.fnmatch_lines(
-        ["*1. select 1*(test_a.py:*)*", "*3. select 1*(test_a.py:*)*"]
-    )
+    result.stdout.fnmatch_lines(["*1-3. select 1*(test_a.py:*)*x3"])
 
 
 def test_context_manager_failure_hides_plugin_frame(project: pytest.Pytester) -> None:
