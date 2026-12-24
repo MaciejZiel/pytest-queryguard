@@ -195,8 +195,10 @@ budgets work on them, and CI runs psycopg's async mode too.
 
 Only the test body is measured, on purpose: seeding data is meant to run many
 queries, and a session-scoped fixture would otherwise charge its setup to
-whichever test happens to run first. When the fixture is the code under test,
-wrap that code in [`record_queries()`](python-api.md) and check the log:
+whichever test happens to run first. To check the setup of every fixture for
+N+1s, set [`queryguard_fixtures = fail`](how-detection-works.md#fixtures)
+(since 1.5.0). To check one fixture, whatever the option says, wrap the code
+in [`record_queries()`](python-api.md) and check the log:
 
 ```python
 import pytest

@@ -229,8 +229,8 @@ and the [FAQ](https://maciejziel.github.io/pytest-queryguard/faq.html#does-it-sl
 
 - SQLAlchemy and Django; raw DB-API connections (`sqlite3`
   and the like) and other ORMs (Peewee) are not seen, and nothing says so.
-- Only the test function body is measured, not fixtures. One measurement is
-  active per process; under pytest-xdist each worker measures its own tests.
+- Only the test function body is measured by default; `queryguard_fixtures =
+  fail` also checks the setup of your fixtures. One measurement is active per process; under pytest-xdist each worker measures its own tests.
 - Test code is told from the application by file: application code kept in
   a test module or under `tests/` is taken for test code.
 - The PostgreSQL index check needs PostgreSQL 16 or newer and a sync engine or
