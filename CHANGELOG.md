@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   builds an application per test, 470 tests failed with the plugin against
   45 without, nearly all on N+1s in that set-up. `setUpClass()` and
   `setUpTestData()` stay outside, as before. This can only remove
-  statements and findings: a test that passed on 1.4 passes. Statement
+  statements and findings. Statement
   counts of unittest tests drop, so a budget recorded before
   (`--queryguard-budgets`, `max_queries`) still holds and
   `--queryguard-update-budgets` lowers it; a `--queryguard-json` comparison
@@ -33,8 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a read there still counts as a read. The new ini option `queryguard_measure_unittest_setup =
   true` (`"measure_unittest_setup": True` in `settings.QUERYGUARD` for
   `manage.py test`) measures the whole call again, as 1.4 did. A changed
-  default normally waits for a major release; this one does not, because no
-  passing test can start to fail. See
+  default normally waits for a major release; this one does not, because it only
+  removes findings and lowers counts. A unittest test that compares
+  `queryguard.count` with an exact number that included `setUp()` needs the new
+  number, or the option. See
   [Limitations](docs/limitations.md).
 
 ## [1.4.0] - 2026-12-20
