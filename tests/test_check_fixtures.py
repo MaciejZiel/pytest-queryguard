@@ -469,9 +469,9 @@ def test_a_rerun_of_the_test_reports_a_wide_fixture_again(project: Any) -> None:
 
 
         def pytest_runtest_protocol(item, nextitem):
-            for _ in range(2):  # as pytest-rerunfailures
+            for _ in range(2 if nextitem else 1):  # as pytest-rerunfailures
                 item._initrequest()
-                reports = runtestprotocol(item, nextitem=item, log=False)
+                reports = runtestprotocol(item, nextitem=nextitem, log=False)
             for report in reports:
                 item.ihook.pytest_runtest_logreport(report=report)
             return True
@@ -481,7 +481,9 @@ def test_a_rerun_of_the_test_reports_a_wide_fixture_again(project: Any) -> None:
         report_fixture('@pytest.fixture(scope="session")')
         + "\ndef test_a(report):\n    pass\n\n\ndef test_b(report):\n    pass\n"
     )
-    project.runpytest().assert_outcomes(failed=1, passed=1)
+    result = project.runpytest()
+    result.assert_outcomes(failed=1, passed=1)
+    result.stdout.fnmatch_lines([f"{HEADER} 'report'"])
 
 
 def test_a_wide_fixture_requested_by_name_in_a_fixture(project: Any) -> None:
