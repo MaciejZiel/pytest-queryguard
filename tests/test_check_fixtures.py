@@ -900,11 +900,13 @@ def test_a_loop_in_the_test_over_rows_of_set_up_is_unchanged(
 
         class TestLoop(unittest.{case}):
             {word}def {name}(self):
-                query = make_sync_session().query(Order).order_by(Order.id)
+                self.session = make_sync_session()  # an instance holds it weakly
+                query = self.session.query(Order).order_by(Order.id)
                 self.a = query.filter_by(id=10).one()
                 self.b = query.filter_by(id=20).one()
                 self.c = query.filter_by(id=30).one()
-                self.rows = make_sync_session().query(Order).all()
+                self.other = make_sync_session()
+                self.rows = self.other.query(Order).all()
 
             {word}def test_loop(self):
                 assert names([self.a, self.b, self.c])
