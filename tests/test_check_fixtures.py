@@ -917,7 +917,10 @@ def test_a_loop_in_the_test_over_rows_of_set_up_is_unchanged(
     )
     texts = []
     for value in ("off", "warn", "fail"):
-        result = project.runpytest("-o", f"queryguard_fixtures={value}", "-rA")
+        # no captured output: asyncio logs a slow step on a busy machine
+        result = project.runpytest(
+            "-o", f"queryguard_fixtures={value}", "-rpf", "--show-capture=no"
+        )
         texts.append(
             [
                 line

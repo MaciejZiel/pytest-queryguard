@@ -63,18 +63,14 @@ def _snapshot() -> tracemalloc.Snapshot:
     return tracemalloc.take_snapshot()
 
 
-def test_state_does_not_grow_across_many_measurements(measured: None) -> None:
-    # Warm up: caches, interned strings, first-call costs. SQLAlchemy's
-    # one-time growth (langhelpers memos, weakref registries) is spread over
-    # the first cycles: after 5 the next 150 still kept 47 KB locally and
-    # 151 KB on a CI runner, against 10 KB and then 6 KB in later windows.
-    for _ in range(30):
-        _cycle(200)
+def _kept_by_cycles() -> tuple[int, int, int]:
+    """What 30000 statements over 150 collectors and engines leave behind:
+    (bytes of the whole process, bytes and blocks of the plugin's own)."""
     tracemalloc.start(12)
     try:
         before = _snapshot()
         for _ in range(150):
-            _cycle(200)  # 30000 statements over 150 collectors and engines
+            _cycle(200)
         after = _snapshot()
     finally:
         tracemalloc.stop()
@@ -97,8 +93,17 @@ def test_state_does_not_grow_across_many_measurements(measured: None) -> None:
     diffs = after.filter_traces(PLUGIN_ONLY).compare_to(
         before.filter_traces(PLUGIN_ONLY), "filename"
     )
-    owned = sum(d.size_diff for d in diffs)
-    owned_blocks = sum(d.count_diff for d in diffs)
+    return total, sum(d.size_diff for d in diffs), sum(d.count_diff for d in diffs)
+
+
+def test_state_does_not_grow_across_many_measurements(measured: None) -> None:
+    # Warm up: caches, interned strings, first-call costs. SQLAlchemy's
+    # one-time growth (langhelpers memos, weakref registries) is spread over
+    # the first cycles: after 5 the next 150 still kept 47 KB locally and
+    # 151 KB on a CI runner, against 10 KB and then 6 KB in later windows.
+    for _ in range(30):
+        _cycle(200)
+    total, owned, owned_blocks = _kept_by_cycles()
     # What the plugin allocated (any frame of the allocation in its package)
     # must not grow. Counted in blocks: a leak of even one object per
     # measurement keeps 150 of them. A few may stay for good: walking the
@@ -112,6 +117,11 @@ def test_state_does_not_grow_across_many_measurements(measured: None) -> None:
     # allocated by this package), so the whole-process figure says nothing about
     # the plugin there; the plugin-owned figure above is the check on that build.
     if not FREE_THREADED:
+        if total >= 150_000:
+            # one-time growth can still fall in the first window (194 KB and
+            # 196 KB seen on CI, the plugin's own within its bounds); a leak
+            # is in every window
+            total = _kept_by_cycles()[0]
         assert total < 150_000, f"{total} bytes kept after 30000 statements"
     assert collector.active() == ()
 
