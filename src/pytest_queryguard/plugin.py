@@ -8,6 +8,7 @@ import os
 import shlex
 import sys
 import time
+import unittest
 import warnings as std_warnings
 from collections.abc import Callable, Generator, Iterable, Sequence
 from dataclasses import dataclass, replace
@@ -57,7 +58,7 @@ from .callsite import (
     swap_test_code,
     trim_to_user_code,
 )
-from .collector import QueryCollector, pop, push
+from .collector import QueryCollector, pop, push, restore, suspend
 from .detectors import (
     DEFAULT_COLUMN_LOAD_THRESHOLD,
     SCOPE_SESSION,
@@ -117,6 +118,7 @@ from .messages import (
     swap_root,
 )
 from .scaling import swap_empty_mode
+from .unittest_setup import SetUpPause
 from .warnings import (
     REMOVED_IN,
     QueryGuardDeprecationWarning,
@@ -232,6 +234,9 @@ class _Settings:
         self.unused_columns = "off"  # queryguard_unused_columns
         self.queryset_len = "off"  # queryguard_queryset_len
         self.strict = False  # queryguard_strict
+        # queryguard_measure_unittest_setup: measure setUp(), tearDown() and
+        # the cleanups of a unittest test with its test method
+        self.measure_unittest_setup = False
         # budgets: queryguard_max_queries, the budget file and its update
         self.default_budget: int | None = None
         # queryguard_route_budgets and queryguard_route_default_budget
@@ -585,6 +590,14 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "EXPERIMENTAL: print a patch under each relationship-load finding whose "
         "parent query line is certain: the loader option added to its select() "
         "or query() call",
+        type="bool",
+        default=False,
+    )
+    parser.addini(
+        "queryguard_measure_unittest_setup",
+        "Measure setUp(), tearDown() and the cleanups of unittest test cases "
+        "with the test method, as up to 1.4 (by default only the test method "
+        "is measured, as the fixtures of a pytest test are not)",
         type="bool",
         default=False,
     )
@@ -1012,7 +1025,11 @@ def _index_check(config: pytest.Config) -> bool:
 
 
 def _index_advisor(config: pytest.Config) -> bool:
-    name = "queryguard_index_advisor"
+    return _bool(config, "queryguard_index_advisor")
+
+
+def _bool(config: pytest.Config, name: str) -> bool:
+    """A bool ini option that no command-line flag overrides."""
     try:
         raw: Any = config.getini(name)
     except _INI_ERRORS as exc:
@@ -1235,6 +1252,7 @@ def _read_settings(config: pytest.Config) -> _Settings:
     settings.unused_columns = _unused_columns(config)
     settings.queryset_len = _queryset_len(config)
     settings.strict = _strict(config)
+    settings.measure_unittest_setup = _bool(config, "queryguard_measure_unittest_setup")
     settings.default_budget = _default_budget(config)
     settings.route_budgets, settings.route_default = _route_budgets(config)
     settings.budgets_path = _budgets_path(config)
@@ -3473,7 +3491,15 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
         and statement_limit is None
         and route_budgets is None
     ):
-        return (yield)
+        # nothing to measure, but the queryguard fixture counts all the same
+        set_up = None
+        if not settings.measure_unittest_setup:
+            set_up = _leave_out_set_up(item)
+        try:
+            return (yield)
+        finally:
+            if set_up is not None:
+                set_up.end()  # never raises
     index_check = settings.mode != "off" and settings.index_check
     try:
         exempt_all, exempt = _index_exemption(item) if index_check else (False, ())
@@ -3515,6 +3541,9 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
         except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
             record_error(exc, "route budgets")
             route_budgets = None
+    set_up = None
+    if not settings.measure_unittest_setup:
+        set_up = _leave_out_set_up(item, collector, trackers)
     try:
         result = yield
     except BaseException as exc:
@@ -3538,6 +3567,8 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
         else:
             raise
     finally:
+        if set_up is not None:
+            set_up.end()  # never raises
         with contextlib.suppress(Exception):
             blocks.stop_recording(recording)
         route_texts: list[str] = []
@@ -3620,6 +3651,66 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
     if parts:
         pytest.fail("\n\n".join(parts), pytrace=False)
     return result
+
+
+def _leave_out_set_up(
+    item: pytest.Item,
+    collector: QueryCollector | None = None,
+    trackers: _Trackers | None = None,
+) -> SetUpPause | None:
+    """Pause the measurement of a unittest test while it sets up and tears
+    down, as a pytest test's fixtures are not measured; None for other tests.
+
+    Without ``collector`` only the counts of the queryguard fixture run.
+    """
+    pause: SetUpPause | None = None
+    try:
+        test = getattr(item, "instance", None)
+        if not isinstance(test, unittest.TestCase):
+            # pytest 8.0 and 8.1 under --trace: obj is a wrapper, not bound
+            test = getattr(item, "_testcase", None)
+            if not isinstance(test, unittest.TestCase):
+                return None
+        if collector is None:
+            running = [g for g in _fixtures(item) if g._state == "running"]
+            if not running:
+                return None
+            collector = running[0]._log._collector
+        first = collector
+        held: dict[str, Any] = {}
+
+        def stop() -> None:
+            if trackers is not None:
+                trackers.pause(True)
+            held["routes"] = routes.pause()
+            held["blocks"] = blocks.record_entered(None)
+            # the counts of the queryguard fixture leave set-up out too
+            guards = [
+                g._log._collector
+                for g in _fixtures(item)
+                if g._state == "running" and g._log._collector is not first
+            ]
+            held["guards"] = [(c, suspend(c)) for c in guards]
+
+        def restart() -> None:
+            if trackers is not None:
+                trackers.pause(False)
+            if "routes" in held:
+                routes.resume(held.pop("routes"))
+            if "blocks" in held:
+                blocks.stop_recording(held.pop("blocks"))
+            for guard, index in reversed(held.pop("guards", [])):
+                if index is not None:
+                    restore(guard, index)
+
+        pause = SetUpPause(collector, stop, restart)
+        pause.install(test)
+    except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
+        record_error(exc, "start of the measurement")
+        if pause is not None:
+            pause.end()
+        return None
+    return pause
 
 
 def _carries_strict_message(error: BaseException) -> bool:
@@ -3746,6 +3837,13 @@ class _Trackers:
             finally:
                 if self.querysets is not None:
                     queryset_len.stop(self.querysets)
+
+    def pause(self, paused: bool) -> None:
+        """Track no new loads, or track them again (unittest's set-up and
+        tear-down); reads still count while paused."""
+        for tracker in (self.eager, self.columns, self.querysets):
+            if tracker is not None:
+                tracker.paused = paused
 
 
 def _start_trackers(settings: _Settings) -> _Trackers:

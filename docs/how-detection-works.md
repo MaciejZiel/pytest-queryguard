@@ -19,8 +19,12 @@ it saw.
    most suites. When a fixture calls the code under test itself (it makes the
    request, the tests check the response), wrap that call in
    [`record_queries()`](python-api.md) and call `log.assert_no_nplusone()`
-   after the block, or turn on the check of [fixtures](#fixtures). unittest `setUp` and `tearDown` run inside the test call
-   and are counted.
+   after the block, or turn on the check of [fixtures](#fixtures). Nor are
+   those of a unittest test case's `setUp()`,
+   `tearDown()` and cleanups (`asyncSetUp()` and `asyncTearDown()` too), which
+   unittest runs inside the test call: since 1.5.0 only the test method is
+   measured, and `queryguard_measure_unittest_setup = true` measures them as
+   before.
 3. Each statement is stored with its call site: the first stack frame outside
    SQLAlchemy, pytest, the standard library, `site-packages` and the plugin
    itself. For async sessions the search continues in the parent greenlets,

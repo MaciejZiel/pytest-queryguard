@@ -11,6 +11,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `queryguard_fixtures = warn` or `fail` (off by default) checks the setup of the project's own fixtures for N+1s, which were never looked at: a fixture that calls a view or a service with a lazy load in a loop passed. Each fixture is measured on its own and reported at the first test that used it, as `N+1 detected in the setup of fixture 'report'`. Rows a fixture seeds in its own code are test code and are not reported. See [Fixtures](https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#fixtures).
 
+### Changed
+
+- Of a unittest test case (a `unittest.TestCase`, Django's `TestCase`) only
+  the test method is measured: `setUp()`, `tearDown()`, `asyncSetUp()`,
+  `asyncTearDown()` and the cleanups (`addCleanup()`, also those the test
+  method adds) are left out, as the fixtures of a pytest test always were,
+  under pytest and under `manage.py test` (`QueryGuardRunner`,
+  `QueryGuardTestCase`). unittest runs them inside the test call, so their
+  statements counted towards the test, and an N+1 in set-up code failed
+  every test that used it: on Flask-AppBuilder's suite, whose `setUp()`
+  builds an application per test, 470 tests failed with the plugin against
+  45 without, nearly all on N+1s in that set-up. `setUpClass()` and
+  `setUpTestData()` stay outside, as before. This can only remove
+  statements and findings. Statement
+  counts of unittest tests drop, so a budget recorded before
+  (`--queryguard-budgets`, `max_queries`) still holds and
+  `--queryguard-update-budgets` lowers it; a `--queryguard-json` comparison
+  with a run of 1.4 shows the drop; and a baseline entry for a finding in
+  set-up code now matches nothing and is listed as stale, to prune with
+  `--queryguard-update-baseline`. `record_queries()` blocks inside `setUp()`
+  record as before; the `queryguard` fixture's `count` and `queries` leave
+  set-up out too. The experimental `unused-eager-load`, `unused-columns`
+  and `queryset-len` checks judge no load made in set-up or tear-down, while
+  a read there still counts as a read. The new ini option `queryguard_measure_unittest_setup =
+  true` (`"measure_unittest_setup": True` in `settings.QUERYGUARD` for
+  `manage.py test`) measures the whole call again, as 1.4 did. A changed
+  default normally waits for a major release; this one does not, because it only
+  removes findings and lowers counts. A unittest test that compares
+  `queryguard.count` with an exact number that included `setUp()` needs the new
+  number, or the option. See
+  [Limitations](docs/limitations.md).
+
 ## [1.4.0] - 2026-12-20
 
 Baseline and budget output: `--queryguard-prune-baseline` removes the entries

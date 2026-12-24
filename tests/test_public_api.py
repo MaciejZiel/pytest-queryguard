@@ -142,6 +142,7 @@ EXPECTED_INI = {
     "queryguard_test_code": "off",
     "queryguard_fixtures": "off",
     "queryguard_strict": "False",
+    "queryguard_measure_unittest_setup": "False",
     "queryguard_show_patch": "False",
     "queryguard_fail_on": "[]",
     "queryguard_ignore": "[]",

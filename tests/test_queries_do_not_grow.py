@@ -78,6 +78,12 @@ def list_orders_lazy(session: Session) -> list[str]:
     return [order.customer.name for order in session.scalars(select(Order))]
 
 
+def _ours(record: pytest.WarningsRecorder) -> warnings.WarningMessage:
+    """The plugin's warning: a ResourceWarning of a connection that another
+    test left to the garbage collector can be recorded before it."""
+    return next(w for w in record if issubclass(w.category, QueryGuardWarning))
+
+
 def test_a_constant_count_passes_and_returns_the_log_of_each_size(
     make_session: Callable[[int], Session],
 ) -> None:
@@ -337,8 +343,8 @@ def test_no_statement_at_any_size_warns_with_the_causes() -> None:
         logs = assert_queries_do_not_grow(_no_statements, sizes=(1, 10))
     assert [log.count for log in logs.values()] == [0, 0]
     assert len(record) == 1
-    assert record[0].filename == __file__  # the caller's line, not the plugin's
-    message = str(record[0].message)
+    assert _ours(record).filename == __file__  # the caller's line, not the plugin's
+    message = str(_ours(record).message)
     assert message.splitlines()[0] == (
         "queryguard: no SQL statement ran at any size (1, 10): "
         "there is nothing to compare"
@@ -394,7 +400,7 @@ def test_only_transaction_control_at_every_size_is_empty() -> None:
 
     with pytest.warns(QueryGuardWarning, match="no SQL statement ran") as record:
         logs = assert_queries_do_not_grow(cached_in_a_savepoint)
-    assert record[0].filename == __file__
+    assert _ours(record).filename == __file__
     assert all(log.count > 0 for log in logs.values())
 
 
@@ -422,7 +428,7 @@ def test_async_no_statement_at_any_size() -> None:
     async def main() -> None:
         with pytest.warns(QueryGuardWarning, match="no SQL statement ran") as record:
             await assert_queries_do_not_grow_async(nothing)
-        assert record[0].filename == __file__
+        assert _ours(record).filename == __file__
         with pytest.raises(QueryBudgetExceeded, match="no SQL statement ran"):
             await assert_queries_do_not_grow_async(nothing, allow_empty=False)
         with warnings.catch_warnings():
@@ -440,7 +446,7 @@ def test_async_run_by_the_event_loop_warns_at_the_line_that_runs_it() -> None:
 
     with pytest.warns(QueryGuardWarning, match="no SQL statement ran") as record:
         asyncio.run(assert_queries_do_not_grow_async(nothing))
-    assert record[0].filename == __file__
+    assert _ours(record).filename == __file__
 
 
 _ASYNC_SESSIONS: list[AsyncSession] = []
