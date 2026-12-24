@@ -8,6 +8,7 @@ test that passes after the fix, so you can see a finding and its cure.
 | [sync-n-plus-one](sync-n-plus-one) | Sync SQLAlchemy: a lazy-load N+1, a loop of `session.get()` and a query budget |
 | [async-fastapi](async-fastapi) | An async FastAPI endpoint with an N+1, tested through `TestClient` |
 | [flask-sqlalchemy](flask-sqlalchemy) | A Flask-SQLAlchemy route with an N+1, tested through Flask's `test_client()` |
+| [django](django) | Django ORM: a relationship N+1 detected and fixed with `select_related()` |
 | [fastapi-dependency-override](fastapi-dependency-override) | FastAPI sessions replaced with `dependency_overrides`; `TestClient` and `httpx.AsyncClient` tests |
 | [postgres-missing-index](postgres-missing-index) | The missing-index check on PostgreSQL, with a `compose.yaml` |
 | [sqlite-index-check](sqlite-index-check) | The missing-index check on SQLite, no server needed |
