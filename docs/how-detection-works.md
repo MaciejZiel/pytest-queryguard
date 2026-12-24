@@ -475,7 +475,9 @@ queryguard: N+1 detected in the setup of fixture 'report'
   `setup_module()`. With `queryguard_measure_unittest_setup = true`, `setUp()`
   and `asyncSetUp()` count with the test instead.
 - Fixtures of installed packages other than your project's own are not
-  checked. The option is for pytest: it does nothing under the Django test
+  checked, nor are set-up methods that your classes only inherit from such a
+  package. The rows of a Django `TestCase`'s `fixtures = [...]` are loaded by
+  Django, not by your code, and are left out. The option is for pytest: it does nothing under the Django test
   runner (`manage.py test`).
 
 ### Test code

@@ -767,3 +767,163 @@ def test_the_budget_of_a_unittest_test_leaves_set_up_out(project: Any) -> None:
     )
     result = project.runpytest("-o", "queryguard_fixtures=warn")
     result.assert_outcomes(passed=1, warnings=1)
+
+
+@pytest.mark.parametrize("ending", ["self.fail('no')", "self.skipTest('no')"])
+def test_set_up_class_waits_for_a_test_that_can_report(
+    project: Any, ending: str
+) -> None:
+    """unittest keeps the outcome of a test aside, not raised."""
+    project.makepyfile(
+        SETUP_IMPORTS
+        + SETUP_METHODS["setUpClass()"].replace("assert self.names", ending)
+        + "\n    def test_b(self):\n        pass\n"
+    )
+    result = project.runpytest("-rA")
+    result.stdout.fnmatch_lines(["queryguard: N+1 detected in setUpClass()"])
+    result.stdout.fnmatch_lines(["FAILED *::test_b*"])
+
+
+def test_set_up_that_skips_or_raises_warns_nothing(project: Any) -> None:
+    project.makepyfile(
+        SETUP_IMPORTS
+        + """
+class TestSkips(unittest.TestCase):
+    def setUp(self):
+        customer_names(make_sync_session())
+        self.skipTest("not here")
+
+    def test_a(self):
+        pass
+
+
+class TestRaises(unittest.TestCase):
+    def setUp(self):
+        customer_names(make_sync_session())
+        raise RuntimeError("broken set-up")
+
+    def test_a(self):
+        pass
+"""
+    )
+    result = project.runpytest(
+        "-o", "queryguard_fixtures=warn", "--queryguard-json=out.json"
+    )
+    result.assert_outcomes(skipped=1, failed=1, warnings=0)
+    tests = json.loads((project.path / "out.json").read_text())["tests"]
+    assert not any(test["findings"] for test in tests.values())
+
+
+def test_the_set_up_of_an_installed_base_class_is_not_checked(project: Any) -> None:
+    """As the fixtures of an installed plugin; one the project adds to is."""
+    package = project.path / "lib" / "site-packages" / "unitkit"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text(
+        """
+import unittest
+
+from qgmodels import make_sync_session
+from shop import customer_names
+
+
+class Case(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        customer_names(make_sync_session())
+
+    def setUp(self):
+        customer_names(make_sync_session())
+
+
+class Plain:
+    def setup_method(self):
+        customer_names(make_sync_session())
+"""
+    )
+    project.syspathinsert(package.parent)
+    project.makepyfile(
+        """
+        import unitkit
+
+
+        class TestCase(unitkit.Case):
+            def test_a(self):
+                pass
+
+
+        class TestPlain(unitkit.Plain):
+            def test_b(self):
+                pass
+
+
+        class TestOwn(unitkit.Case):
+            def setUp(self):
+                super().setUp()
+
+            def test_c(self):
+                pass
+        """
+    )
+    result = project.runpytest()
+    result.assert_outcomes(passed=2, failed=1)
+    result.stdout.fnmatch_lines(["queryguard: N+1 detected in setUp()"])
+
+
+@pytest.mark.parametrize("name", ["setUp", "asyncSetUp"])
+def test_a_loop_in_the_test_over_rows_of_set_up_is_unchanged(
+    project: Any, name: str
+) -> None:
+    """The rows that a checked setUp() loaded are loaded before the test."""
+    case, word = (
+        ("IsolatedAsyncioTestCase", "async ")
+        if "async" in name
+        else (
+            "TestCase",
+            "",
+        )
+    )
+    project.makepyfile(
+        app="""
+        def names(orders):
+            return [order.customer.name for order in orders]
+
+
+        def one(order):
+            return order.customer.name
+        """,
+        test_it=f"""
+        import unittest
+
+        from app import names, one
+        from qgmodels import Order, make_sync_session
+
+
+        class TestLoop(unittest.{case}):
+            {word}def {name}(self):
+                query = make_sync_session().query(Order).order_by(Order.id)
+                self.a = query.filter_by(id=10).one()
+                self.b = query.filter_by(id=20).one()
+                self.c = query.filter_by(id=30).one()
+                self.rows = make_sync_session().query(Order).all()
+
+            {word}def test_loop(self):
+                assert names([self.a, self.b, self.c])
+
+            {word}def test_lines(self):
+                assert one(self.rows[0])
+                assert one(self.rows[2])
+                assert one(self.rows[4])
+        """,
+    )
+    texts = []
+    for value in ("off", "warn", "fail"):
+        result = project.runpytest("-o", f"queryguard_fixtures={value}", "-rA")
+        texts.append(
+            [
+                line
+                for line in result.stdout.lines
+                if not line.startswith("==") or "test" in line
+            ]
+        )
+    assert texts[0] == texts[1] == texts[2]
+    assert any("N+1 detected" in line for line in texts[0])

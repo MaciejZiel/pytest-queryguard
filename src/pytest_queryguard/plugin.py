@@ -91,7 +91,7 @@ from .findings import (
     Finding,
     SourceFix,
 )
-from .fixture_setup import UNITTEST, FixtureSetups
+from .fixture_setup import FixtureSetups
 from .ignores import IgnoreRule, apply_rules, check_kind, parse_rules
 from .indexes import scan_key, select_findings, table_label
 from .messages import (
@@ -118,7 +118,7 @@ from .messages import (
     swap_root,
 )
 from .scaling import swap_empty_mode
-from .unittest_setup import SetUpPause
+from .unittest_setup import SET_UP, SetUpPause
 from .warnings import (
     REMOVED_IN,
     QueryGuardDeprecationWarning,
@@ -1699,6 +1699,10 @@ def _analyse_fixtures(
     warning: list[str] = []
     setups = settings.fixture_setups
     if setups is None:
+        return failing, warning
+    if getattr(item, "_excinfo", None):
+        # a unittest test that failed or was skipped: pytest keeps that aside,
+        # not raised, and reports it instead of ours; the next test has them
         return failing, warning
     exempt = _nplusone_ignores(item)[0]
     for setup in setups.of(item):
@@ -3682,8 +3686,9 @@ def _leave_out_set_up(
                 trackers.pause(True)
             held["routes"] = routes.pause()
             measured = None
-            if setups is not None and pause is not None and pause.phase in UNITTEST:
+            if setups is not None and pause is not None and pause.phase in SET_UP:
                 measured = setups.begin_unittest(test, pause.phase)
+            if measured is not None:
                 held["measured"] = measured
             held["blocks"] = blocks.record_entered(measured)
             # the counts of the queryguard fixture leave set-up out too
@@ -3702,7 +3707,8 @@ def _leave_out_set_up(
             if "blocks" in held:
                 blocks.stop_recording(held.pop("blocks"))
             if "measured" in held and setups is not None and pause is not None:
-                setups.end_unittest(item, pause.phase, held.pop("measured"))
+                measured = held.pop("measured")
+                setups.end_unittest(item, pause.phase, measured, done=pause.done)
             for guard, index in reversed(held.pop("guards", [])):
                 if index is not None:
                     restore(guard, index)

@@ -24,6 +24,7 @@ import pytest
 from . import blocks, callsite
 from .collector import QueryCollector, pop, push, restore, suspend
 from .errors import record_error
+from .events import ColumnLoadEvent, RelationshipLoadEvent, StatementEvent
 
 MODES = ("off", "warn", "fail")
 
@@ -37,8 +38,6 @@ _METHODS = {
     "_unittest_setup_method_fixture_": ("setup_method",),
     "_unittest_setUpClass_fixture_": ("setUpClass", "setUpTestData"),
 }
-# what unittest calls inside the test, before the test method
-UNITTEST = ("setUp", "asyncSetUp")
 
 
 @dataclass(slots=True, eq=False)
@@ -79,6 +78,7 @@ class FixtureSetups:
             return (yield)
         collector: QueryCollector | None = None
         where = ""
+        methods: tuple[str, ...] = ()
         # the setup that requested this one with getfixturevalue() waits
         outer = self._running[-1][1] if self._running else None
         index = None if outer is None else suspend(outer)
@@ -86,9 +86,11 @@ class FixtureSetups:
             where = f"the setup of fixture {fixturedef.argname!r}"
             methods = _methods(fixturedef)
             if methods:
-                where = f"{self._add_methods(request, methods)}()"
-            filename = _source(fixturedef.func)
-            if methods or self._add_file(filename):
+                name, ours = self._add_methods(request, methods)
+                where = f"{name}()"
+            else:
+                ours = self._add_file(_source(fixturedef.func))
+            if ours:
                 collector = QueryCollector()
                 collector.max_events = self._max_events
                 push(collector)
@@ -107,6 +109,8 @@ class FixtureSetups:
             if outer is not None and index is not None:
                 restore(outer, index)
         # not reached when the setup raised: its error is reported alone
+        if collector is not None and methods:
+            _leave_out_libraries(collector)
         if collector is not None and collector.statement_count:
             users = (fixturedef, *(running for running, _ in self._running))
             self._setups.append(Setup(where, users, collector))
@@ -121,30 +125,44 @@ class FixtureSetups:
 
     def _add_methods(
         self, request: pytest.FixtureRequest, names: tuple[str, ...]
-    ) -> str:
-        """The set-up method that runs; the files of all it may call are
-        test code (a base class in a plain module)."""
+    ) -> tuple[str, bool]:
+        """The set-up method that runs, and whether the project has a part in
+        it: one that is only inherited from an installed package is not
+        checked, as that package's fixtures are not."""
         # request.cls raises in a fixture of module scope
         cls = None if request.scope == "module" else request.cls
         holder: Any = request.module if cls is None else cls
-        for owner in getattr(holder, "__mro__", (holder,)):
-            for name in names:
-                self._add_file(_source(vars(owner).get(name)))
-        return next((name for name in names if hasattr(holder, name)), names[0])
+        ours = self._add_files(getattr(holder, "__mro__", (holder,)), names)
+        return next((name for name in names if hasattr(holder, name)), names[0]), ours
 
-    def begin_unittest(self, test: Any, name: str) -> QueryCollector:
-        """Measure the ``setUp()`` of a unittest test, until end_unittest()."""
-        for owner in type(test).__mro__:
+    def _add_files(self, owners: tuple[Any, ...], names: tuple[str, ...]) -> bool:
+        """Whether a method that these classes (or the module) define is the
+        project's. The files of all of them are test code: a base class may be
+        in a plain module."""
+        found = [
             self._add_file(_source(vars(owner).get(name)))
+            for owner in owners
+            for name in names
+        ]
+        return any(found)
+
+    def begin_unittest(self, test: Any, name: str) -> QueryCollector | None:
+        """Measure the ``setUp()`` of a unittest test, until end_unittest();
+        None when no class of the project's defines one."""
+        if not self._add_files(type(test).__mro__, (name,)):
+            return None
         collector = QueryCollector()
         collector.max_events = self._max_events
         push(collector)
         return collector
 
     def end_unittest(
-        self, item: pytest.Item, name: str, collector: QueryCollector
+        self, item: pytest.Item, name: str, collector: QueryCollector, *, done: bool
     ) -> None:
+        """``done``: the method returned. One that raised or skipped the test
+        is reported by its own outcome alone, as a fixture's setup is."""
         pop(collector)
+        _leave_out_libraries(collector)
         where = f"{name}()"
         # what an earlier test, or an earlier run of this one, left
         self._setups = [
@@ -152,7 +170,7 @@ class FixtureSetups:
             for setup in self._setups
             if setup.fixtures or (setup.nodeid == item.nodeid and setup.where != where)
         ]
-        if collector.statement_count:
+        if done and collector.statement_count:
             self._setups.append(Setup(where, (), collector, item.nodeid))
 
     def of(self, item: pytest.Item) -> list[Setup]:
@@ -182,6 +200,25 @@ class FixtureSetups:
         self._setups = [
             s for s in self._setups if not s.fixtures or s.fixtures[0] is not fixturedef
         ]
+
+
+def _leave_out_libraries(collector: QueryCollector) -> None:
+    """Drop what no line of the project ran: Django's own ``setUpClass()``
+    loads the ``fixtures`` of a TestCase with a few statements per object."""
+
+    def ours(event: StatementEvent | RelationshipLoadEvent | ColumnLoadEvent) -> bool:
+        return event.path is not None or event.callsite is not None
+
+    statements = [event for event in collector.statements if ours(event)]
+    collector.statement_count -= len(collector.statements) - len(statements)
+    collector.statements = statements
+    relations = [event for event in collector.relationship_loads if ours(event)]
+    dropped = len(collector.relationship_loads) - len(relations)
+    collector.relationship_load_count -= dropped
+    collector.relationship_loads = relations
+    columns = [event for event in collector.column_loads if ours(event)]
+    collector.column_load_count -= len(collector.column_loads) - len(columns)
+    collector.column_loads = columns
 
 
 def _fixtures_of(item: pytest.Item) -> set[int]:
