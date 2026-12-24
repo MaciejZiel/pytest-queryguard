@@ -9,7 +9,7 @@ the test cases it is mixed into, under any runner. The settings come from
 What is measured is what the plugin measures of a unittest test under
 pytest: the test method. Not ``setUp()``, ``tearDown()`` and the cleanups
 (``unittest_setup``; ``QUERYGUARD["measure_unittest_setup"] = True``
-measures them too, as up to 1.3), not ``setUpClass()`` or
+measures them too, as up to 1.4), not ``setUpClass()`` or
 ``setUpTestData()``, and not the database set-up of Django's test cases
 (``django_backend`` records nothing inside ``_pre_setup()`` and
 ``_post_teardown()``).
@@ -278,6 +278,7 @@ class _State:
     # was (empty when missing or unusable: the update replaces it)
     baseline: frozenset[Identity] | None = None
     update_baseline: bool = False
+    prune_baseline: bool = False
     baseline_previous_error: str | None = None
     # what the tests of this process found (baselined or not) and which ran,
     # for the stale entries and the update; a --parallel worker sends them
@@ -328,7 +329,11 @@ def _get_state() -> _State:
         test_code = TestCode(str(root))
         state = _State(config, root, test_code)
         # before the hooks: a bad file must leave nothing installed
-        _read_baseline(state, update=bool(_overrides.get("update_baseline")))
+        _read_baseline(
+            state,
+            update=bool(_overrides.get("update_baseline")),
+            prune=bool(_overrides.get("prune_baseline")),
+        )
         if config.json is not None:
             state.json_path = root / config.json
         if config.mode != "off" and not _plugin_active():
@@ -345,9 +350,25 @@ def _get_state() -> _State:
     return _state
 
 
-def _read_baseline(state: _State, *, update: bool) -> None:
+def _read_baseline(state: _State, *, update: bool, prune: bool = False) -> None:
     """Load the baseline file into ``state``; raises ``ImproperlyConfigured``."""
     config = state.config
+    if prune and update:
+        raise ImproperlyConfigured(
+            "--queryguard-prune-baseline and --queryguard-update-baseline "
+            "cannot run together: an update already removes the entries that "
+            "no longer occur"
+        )
+    if prune and config.baseline is None:
+        raise ImproperlyConfigured(
+            "--queryguard-prune-baseline needs QUERYGUARD['baseline'], the path "
+            "of the baseline file"
+        )
+    if prune and config.mode == "off":
+        raise ImproperlyConfigured(
+            "--queryguard-prune-baseline cannot run with measurement off "
+            "(the queryguard mode is off)"
+        )
     if update and config.baseline is None:
         raise ImproperlyConfigured(
             "--queryguard-update-baseline needs QUERYGUARD['baseline'], the path "
@@ -362,6 +383,7 @@ def _read_baseline(state: _State, *, update: bool) -> None:
         return
     path = state.root / config.baseline
     state.update_baseline = update
+    state.prune_baseline = prune
     try:
         state.baseline = baselines.load(path)
     except BaselineError as exc:
@@ -994,6 +1016,7 @@ class QueryGuardRunner(DiscoverRunner):  # type: ignore[misc]
         *args: Any,
         queryguard_mode: str | None = None,
         queryguard_update_baseline: bool = False,
+        queryguard_prune_baseline: bool = False,
         queryguard_json: str | None = None,
         **kwargs: Any,
     ):
@@ -1008,6 +1031,8 @@ class QueryGuardRunner(DiscoverRunner):  # type: ignore[misc]
             _overrides["mode"] = queryguard_mode
         if queryguard_update_baseline:
             _overrides["update_baseline"] = True
+        if queryguard_prune_baseline:
+            _overrides["prune_baseline"] = True
         if queryguard_json is not None:
             if isinstance(queryguard_json, str) and not queryguard_json.strip():
                 raise ImproperlyConfigured("--queryguard-json needs a path")
@@ -1036,6 +1061,13 @@ class QueryGuardRunner(DiscoverRunner):  # type: ignore[misc]
             default=False,
             help="pytest-queryguard: write the findings of this run to the "
             "baseline file (QUERYGUARD['baseline']) instead of failing on them.",
+        )
+        parser.add_argument(
+            "--queryguard-prune-baseline",
+            action="store_true",
+            default=False,
+            help="pytest-queryguard: remove the baseline entries that no longer "
+            "occur and add none; the file is changed only when the run passes.",
         )
         parser.add_argument(
             "--queryguard-json",
@@ -1123,6 +1155,11 @@ class QueryGuardRunner(DiscoverRunner):  # type: ignore[misc]
                 "queryguard: baseline",
                 "queryguard baseline not updated: the run was interrupted",
             ]
+        if result is None and state.prune_baseline:
+            lines += [
+                "queryguard: baseline",
+                "queryguard baseline not pruned: the run was interrupted",
+            ]
         if state.baseline is not None and result is not None:
             try:
                 lines += self._finish_baseline(state, result)
@@ -1201,12 +1238,62 @@ class QueryGuardRunner(DiscoverRunner):  # type: ignore[misc]
                         )
                     return lines
             return ["queryguard: baseline", f"queryguard baseline {failed}"]
+        lines = []
+        if state.prune_baseline:
+            if self._queryguard_load_failed:
+                failed = "not pruned: a test module could not be loaded"
+            elif stopped or incomplete:
+                failed = "not pruned: the run stopped early or measurement failed"
+            elif not result.wasSuccessful():
+                failed = (
+                    "not pruned: the run did not pass, and a test that fails "
+                    "may not reach the N+1 its entry is for"
+                )
+            elif count := sum(
+                len(getattr(result, name, ()))
+                for name in ("skipped", "expectedFailures", "unexpectedSuccesses")
+            ):
+                tests = "test was" if count == 1 else "tests were"
+                failed = (
+                    f"not pruned: {count} {tests} skipped or expected to fail, "
+                    "and an entry only they reach would go; prune on a run "
+                    "where every selected test passes"
+                )
+            else:
+                after, kept = baselines.pruned(
+                    before, state.seen, state.executed, self._queryguard_narrowed
+                )
+                if after == before:
+                    still = (
+                        "entry still occurs"
+                        if len(before) == 1
+                        else "entries still occur"
+                    )
+                    return [
+                        "queryguard: baseline pruned",
+                        f"{shown}: nothing to prune, {len(before)} {still}",
+                    ]
+                try:
+                    baselines.write(path, after)
+                except Exception as exc:  # noqa: BLE001  # a bug here must never break the suite
+                    failed = f"could not write {shown}: {exc}"
+                else:
+                    return [
+                        "queryguard: baseline pruned",
+                        format_baseline_update(
+                            shown, before, after, self._queryguard_narrowed, kept
+                        ),
+                    ]
+            # then the stale entries, as on a run without the option
+            lines = ["queryguard: baseline", f"queryguard baseline {failed}"]
         if state.config.mode == "off" or incomplete:
-            return []
+            return lines
         partial = self._queryguard_narrowed or self._queryguard_load_failed or stopped
         stale = baselines.stale(before, state.seen, state.executed, partial)
-        lines = format_stale_baseline(stale, shown)
-        return ["queryguard: stale baseline entries", *lines] if lines else []
+        stale_lines = format_stale_baseline(stale, shown)
+        if stale_lines:
+            lines += ["queryguard: stale baseline entries", *stale_lines]
+        return lines
 
     def get_resultclass(self) -> Any:
         base = super().get_resultclass()

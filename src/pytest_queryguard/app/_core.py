@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ParamSpec, TypeVar
 
+from .. import errors
 from ..api import Query, _to_query
 from ..blocks import Sieve
 from ..callsite import Sites
@@ -329,6 +330,16 @@ def fail(exc: BaseException, source: str) -> None:
         if _error is not None:
             return
         _error = exc
+    if isinstance(exc, errors.UnsupportedVersion):
+        try:
+            logger.error(
+                "queryguard: in-app mode switched off: %s. The application is "
+                "not affected.",
+                errors.stopped_recording(exc),
+            )
+        except Exception:  # noqa: BLE001,S110  # a broken logging setup must not break the app
+            pass
+        return
     try:
         frames = traceback.extract_tb(exc.__traceback__)
         where = f" at {os.path.basename(frames[-1].filename)}:{frames[-1].lineno}"

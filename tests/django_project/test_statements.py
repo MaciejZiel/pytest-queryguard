@@ -439,3 +439,22 @@ def test_only_a_request_is_a_boundary_with_the_test_scope() -> None:
 
     assert boundary(RequestScope(3)) == 3
     assert boundary(3) is None
+
+
+def test_a_connection_check_repeated_through_a_cursor_is_not_a_repeat() -> None:
+    with measure() as collector:
+        for _ in range(8):
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT 1")
+                cursor.execute("SELECT CURRENT_TIMESTAMP")
+    assert len(collector.statements) == 16
+    assert detections(collector) == []
+
+
+def test_a_sequence_like_read_through_a_cursor_is_still_a_repeat() -> None:
+    with measure() as collector:
+        for pk in range(8):
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT %s", [pk])
+    (finding,) = detections(collector)
+    assert isinstance(finding, RepeatFinding)

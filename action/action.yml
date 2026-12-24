@@ -276,7 +276,19 @@ runs:
             exit 1
           fi
         fi
-        python -m pip install --disable-pip-version-check "$QG_PACKAGE"
+        # The Python env decides the installer: a plain or setup-python env
+        # has pip; an env created by uv (uv sync, uv venv) has none, so
+        # `python -m pip` fails there with "No module named pip".
+        if python -m pip --version >/dev/null 2>&1; then
+          python -m pip install --disable-pip-version-check "$QG_PACKAGE"
+        elif command -v uv >/dev/null 2>&1; then
+          uv pip install --python "$(command -v python)" "$QG_PACKAGE"
+        elif python -m ensurepip --upgrade >/dev/null 2>&1; then
+          python -m pip install --disable-pip-version-check "$QG_PACKAGE"
+        else
+          echo "::error::the active python ($(command -v python)) has no pip, uv is not on PATH and ensurepip failed. Install uv (astral-sh/setup-uv) or pip into the environment before this action, or run it with a python that has pip."
+          exit 1
+        fi
 
     - name: Run pytest
       id: pytest

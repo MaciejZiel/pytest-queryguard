@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -769,6 +770,43 @@ def _timing_lines(
     return lines
 
 
+def _run_key(stmt: StatementEvent) -> tuple[str, str | None, int | None]:
+    site = stmt.callsite
+    return (
+        normalize(stmt.sql),
+        None if site is None else site.filename,
+        None if site is None else site.lineno,
+    )
+
+
+def _statement_lines(
+    statements: Sequence[StatementEvent], cwd: Path | None
+) -> list[str]:
+    """One numbered line per statement; consecutive runs of one statement from
+    one line, the shape of an N+1, are one line with their range and count."""
+    lines: list[str] = []
+    number = 1
+    for _, run in itertools.groupby(statements, key=_run_key):
+        group = list(run)
+        stmt = group[0]
+        if len(group) == 1:
+            line = f"  {number}. {_truncate(stmt.sql)}"
+        else:
+            # the text as run when every run sent the same; with values
+            # formatted into the SQL, the shape they share
+            same = all(other.sql == stmt.sql for other in group)
+            sql = stmt.sql if same else normalize(stmt.sql)
+            last = number + len(group) - 1
+            line = f"  {number}-{last}. {_truncate(sql)}"
+        if stmt.callsite is not None:
+            line += f"  ({_location(stmt.callsite, cwd)})"
+        if len(group) > 1:
+            line += f"  x{len(group)}"
+        lines.append(line)
+        number += len(group)
+    return lines
+
+
 def format_budget(
     limit: int,
     statements: list[StatementEvent],
@@ -794,11 +832,7 @@ def format_budget(
         lines.append(f"  (the limit is {source})")
     if got:  # an exact budget fails with none too
         lines.append("")
-    for number, stmt in enumerate(statements, start=1):
-        line = f"  {number}. {_truncate(stmt.sql)}"
-        if stmt.callsite is not None:
-            line += f"  ({_location(stmt.callsite, cwd)})"
-        lines.append(line)
+    lines.extend(_statement_lines(statements, cwd))
     if total is not None and total > shown:
         lines.append(
             f"  ... and {total - shown} more, not stored (queryguard_max_events)"

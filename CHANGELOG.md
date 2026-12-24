@@ -20,11 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   builds an application per test, 470 tests failed with the plugin against
   45 without, nearly all on N+1s in that set-up. `setUpClass()` and
   `setUpTestData()` stay outside, as before. This can only remove
-  statements and findings: a test that passed on 1.3 passes. Statement
+  statements and findings: a test that passed on 1.4 passes. Statement
   counts of unittest tests drop, so a budget recorded before
   (`--queryguard-budgets`, `max_queries`) still holds and
   `--queryguard-update-budgets` lowers it; a `--queryguard-json` comparison
-  with a run of 1.3 shows the drop; and a baseline entry for a finding in
+  with a run of 1.4 shows the drop; and a baseline entry for a finding in
   set-up code now matches nothing and is listed as stale, to prune with
   `--queryguard-update-baseline`. `record_queries()` blocks inside `setUp()`
   record as before; the `queryguard` fixture's `count` and `queries` leave
@@ -32,8 +32,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `queryset-len` checks judge no load made in set-up or tear-down, while
   a read there still counts as a read. The new ini option `queryguard_measure_unittest_setup =
   true` (`"measure_unittest_setup": True` in `settings.QUERYGUARD` for
-  `manage.py test`) measures the whole call again, as 1.3 did. See
+  `manage.py test`) measures the whole call again, as 1.4 did. See
   [Limitations](docs/limitations.md).
+
+## [1.4.0] - 2026-12-20
+
+Baseline and budget output: `--queryguard-prune-baseline` removes the entries
+that no longer occur and never adds one, and a budget failure shows an N+1 as
+one line with its count. Fewer false findings: a table-free `SELECT 1` probe
+repeated by a wait loop is no longer reported, and a test marked
+`allow_nplusone` keeps its baseline entries. Threads no longer set up
+greenlet's per-thread state, whose teardown crashed free-threaded CPython.
+
+### Added
+
+- `--queryguard-prune-baseline` removes the baseline entries that no longer occur and never adds one, for projects whose baseline may only shrink. The run gates as usual; the file is changed only when every selected test passed (no failure, skip, xfail or xpass), since such a test may not reach the N+1 its entry is for, and it is not rewritten when nothing is stale. It works under pytest-xdist and with the Django runner (`manage.py test --queryguard-prune-baseline`). See [Prune without adding](https://maciejziel.github.io/pytest-queryguard/baseline.html#prune-without-adding).
+
+### Changed
+
+- A budget failure lists a run of one statement from one line, the shape of an N+1, as one entry with its range and count (`2-51. SELECT ... FROM customer WHERE customer.id = ?  (app/orders.py:17 in list_orders)  x50`) instead of one line per run. Values formatted into the SQL are shown as `?` in such an entry. Statements that are not repeated keep their own numbered line.
+
+### Fixed
+
+- With greenlet installed (it comes with SQLAlchemy's async support), every statement run in a thread of its own (a threaded server, a thread pool, `asyncio.to_thread`) called `greenlet.getcurrent()` to look for an async session's caller in a parent greenlet. That call sets up greenlet's state for the thread, and tearing it down when the thread ended crashed free-threaded CPython 3.14 with a segmentation fault inside greenlet (seen in CI with greenlet 3.5.6). A thread's own stack has no parent greenlet, so the plugin now looks at the outermost frame first and leaves greenlet alone there; statements of an async session, which run in a child greenlet, are found as before.
+- A baseline entry of an N+1 that a test still runs but does not report (it is marked `allow_nplusone`, or a `queryguard_ignore` pattern covers the finding) was listed as stale, and `--queryguard-update-baseline` removed it, so dropping the marker or pattern later failed the test on an N+1 the baseline had held. Such an entry now counts as seen; no entry is added for these findings.
+- A `SELECT` that reads no table and takes no value, repeated by a test or a wait loop to check a connection or a clock (`SELECT 1`, `SELECT CURRENT_TIMESTAMP`, `SELECT now()`, `SELECT 1 FROM DUAL`), was reported as N+1 (`repeated-statement`). The repeat rules now skip it when it holds only literals and functions such as `now()` or `version()`, and no run had bound parameters; budgets still count it. Sequence and id reads (`nextval('seq')`, `seq.NEXTVAL`, `LAST_INSERT_ID()`, `lastval()`), a `WHERE`, or a `FROM` other than `DUAL` keep it counted.
+- With Django older than 5.2 (the `django` extra requires 5.2, a plain `pip install pytest-queryguard` does not), the Django integration stopped measuring on its first patch with an internal error (`KeyError: 'handle'` on Django 3.2) and asked for a bug report. It now checks the version before patching and says which version it needs and which it found, as it already did for SQLAlchemy older than 2.0.13; the in-application mode logs the same, without asking for a bug report.
+- The GitHub Action installed the plugin with `python -m pip`, which fails with "No module named pip" in an environment created by uv (`uv sync`, `uv venv`). It now uses pip when the environment has it, else `uv pip install`, else `ensurepip`, and fails with a message naming both fixes when none works. The action repository got this fix after 1.2.0 (its PR #2); the copy in `action/` now matches it, so a release no longer reverts it.
 
 ## [1.3.0] - 2026-12-18
 
@@ -3771,7 +3796,8 @@ First release.
 - An internal error disables the plugin with a single warning instead of
   failing the test suite.
 
-[Unreleased]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.0rc3...v1.2.0

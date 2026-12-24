@@ -7,7 +7,14 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from pytest_queryguard import backends, errors, listeners, plugin, record_queries
+from pytest_queryguard import (
+    backends,
+    django_backend,
+    errors,
+    listeners,
+    plugin,
+    record_queries,
+)
 from pytest_queryguard.collector import QueryCollector, pop, push
 from pytest_queryguard.messages import disabled_warning, format_failure
 from pytest_queryguard.warnings import QueryGuardInternalWarning
@@ -212,6 +219,25 @@ def test_an_old_sqlalchemy_is_refused(version: str) -> None:
     with pytest.raises(errors.UnsupportedVersion) as raised:
         backends._check_sqlalchemy_version(module)
     assert (raised.value.found, raised.value.needed) == (version, "2.0.13")
+
+
+@pytest.mark.parametrize("version", [(3, 2, 25, "final", 0), (4, 2, 0), (5, 1, 9)])
+def test_an_old_django_is_refused(version: tuple[object, ...]) -> None:
+    module = SimpleNamespace(VERSION=version)
+    with pytest.raises(errors.UnsupportedVersion) as raised:
+        django_backend._check_django_version(module)
+    found = ".".join(str(part) for part in version[:3])
+    assert (raised.value.library, raised.value.found) == ("Django", found)
+    assert raised.value.needed == "5.2"
+
+
+@pytest.mark.parametrize(
+    "version", [(5, 2, 0, "final", 0), (6, 1, 0, "alpha", 0), (7, 0), ("x",), None]
+)
+def test_a_supported_or_unknown_django_is_let_through(
+    version: tuple[object, ...] | None,
+) -> None:
+    django_backend._check_django_version(SimpleNamespace(VERSION=version))
 
 
 @pytest.mark.parametrize(

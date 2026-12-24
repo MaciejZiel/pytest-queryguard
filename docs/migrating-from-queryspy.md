@@ -5,8 +5,9 @@ both find N+1 queries and enforce query budgets for SQLAlchemy 2 in pytest.
 This page maps each queryspy setting to its pytest-queryguard equivalent. It
 was written against queryspy 0.5.0 (read in its installed package on
 2026-10-13); on 2026-11-08 the options, markers and helpers below were checked
-again in the installed queryspy 0.6.0, the current release, and are the same
-(0.6.0 adds `--queryspy-report-format`). The pytest-queryguard column is
+again in the installed queryspy 0.6.0, the release of that time, and are the
+same (0.6.0 adds `--queryspy-report-format`). Later releases, up to 0.9.0, are
+described from their release notes in the [Comparison](comparison.md). The pytest-queryguard column is
 current for 1.0.0. It is written by the author of
 pytest-queryguard; [Comparison](comparison.md) has the measured differences,
 including the ones where queryspy is ahead.

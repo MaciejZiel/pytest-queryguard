@@ -294,6 +294,7 @@ def _hook_in(*, models_ready: bool = False) -> bool:
         return False
     query = sys.modules.get("django.db.models.query")
     if query is None or query is not _installed_for:
+        _check_django_version(sys.modules.get("django"))
         _install()
     if _testcases_for is not sys.modules.get("django.test.testcases"):
         _patch_testcases()
@@ -334,6 +335,30 @@ def _ready(*, models_ready: bool = False) -> bool:
     if models_ready:
         return bool(apps.apps.models_ready)
     return bool(apps.apps.ready)
+
+
+# The oldest Django the integration works with (pyproject.toml, docs/django.md).
+OLDEST_DJANGO = (5, 2)
+
+
+def _check_django_version(module: Any) -> None:
+    """Raise errors.UnsupportedVersion for a Django older than 5.2.
+
+    pip keeps it out through the ``django`` extra only; a plain install of the
+    plugin next to an older Django would fail on its first patch (a handler
+    method that moved) with an error that reads like a bug. A version that
+    does not parse is let through.
+    """
+    version = getattr(module, "VERSION", None)
+    if not isinstance(version, tuple) or len(version) < 2:
+        return
+    major, minor = version[:2]
+    if not isinstance(major, int) or not isinstance(minor, int):
+        return
+    if (major, minor) < OLDEST_DJANGO:
+        found = ".".join(str(part) for part in version[:3])
+        needed = ".".join(map(str, OLDEST_DJANGO))
+        raise errors.UnsupportedVersion("Django", found, needed)
 
 
 def _module(name: str) -> Any:

@@ -32,7 +32,7 @@ def test_loop():
     engine = create_engine("sqlite://")
     with engine.connect() as conn:
         for i in range(30):
-            conn.execute(text("select 1"))
+            conn.execute(text("select 1 from (select 1) as one"))
 """
 
 

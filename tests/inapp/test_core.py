@@ -497,3 +497,19 @@ def test_a_load_on_an_unwatched_engine_is_not_credited_to_a_watched_one(
     assert report.statement_count == CUSTOMERS * 2
     assert {q.relationship for q in report.statements} == {None}
     assert "relationship-load" not in {f.kind for f in report.findings}
+
+
+def test_an_unsupported_version_is_logged_without_a_bug_report(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from pytest_queryguard import errors
+    from pytest_queryguard.app import _core
+
+    caplog.set_level(logging.ERROR, logger="pytest_queryguard.app")
+    try:
+        _core.fail(errors.UnsupportedVersion("Django", "4.2.0", "5.2"), "watch()")
+        assert "needs Django 5.2 or newer" in caplog.text
+        assert "Django 4.2.0" in caplog.text
+        assert "report" not in caplog.text
+    finally:
+        _core._reset_for_tests()

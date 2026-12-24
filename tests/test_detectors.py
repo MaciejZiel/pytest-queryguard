@@ -207,8 +207,8 @@ def test_first_callsite_skips_none() -> None:
     c = QueryCollector()
     c.relationship_loads.append(RelationshipLoadEvent("A.b", 1, None))
     c.relationship_loads.append(RelationshipLoadEvent("A.b", 2, SITE))
-    c.statements.append(StatementEvent("SELECT 1", None, None))
-    c.statements.extend(_stmts("SELECT 1", 4))
+    c.statements.append(StatementEvent("SELECT 1 FROM t", None, None))
+    c.statements.extend(_stmts("SELECT 1 FROM t", 4))
     rel, rep = detect(c, relationship_threshold=2, repeat_threshold=5)
     assert rel.first == SITE and rep.first == SITE
 
@@ -814,7 +814,7 @@ def test_transaction_control_is_not_reported_as_repeat(sql: str) -> None:
         "SET search_path TO app",
         "SET LOCAL statement_timeout = 5",
         "START_DATE_QUERY",
-        "SELECT 1 -- BEGIN",
+        "SELECT 1 FROM t -- BEGIN",
         "BEGINNING_OF_TIME",
         # A block that does work, run once per row, is a loop like any query.
         "BEGIN load_order(:id); END;",

@@ -240,7 +240,11 @@ def test_bare_asgi_app_and_other_scope_types(watched: Engine) -> None:
             return
         with Session(watched) as s:
             for _ in range(5):
-                s.execute(select(literal_column("42")))
+                s.execute(
+                    select(literal_column("42")).where(
+                        literal_column("1") == literal_column("1")
+                    )
+                )
         await send({"type": "http.response.start", "status": 204, "headers": []})
         await send({"type": "http.response.body", "body": b""})
 

@@ -340,7 +340,10 @@ def test_reads_in_tear_down_still_count_for_the_unused_checks(
     result.stdout.fnmatch_lines(["*NeverRead.test_eager_load*", "*Customer.orders*"])
 
 
-def test_the_queryguard_fixture_leaves_set_up_out(project: pytest.Pytester) -> None:
+@pytest.mark.parametrize("mode", ["fail", "off"])
+def test_the_queryguard_fixture_leaves_set_up_out(
+    project: pytest.Pytester, mode: str
+) -> None:
     project.makepyfile(
         test_cases="""
         import unittest
@@ -362,7 +365,7 @@ def test_the_queryguard_fixture_leaves_set_up_out(project: pytest.Pytester) -> N
                 assert self.guard.count == 1
         """
     )
-    project.runpytest().assert_outcomes(passed=1)
+    project.runpytest("--queryguard-mode", mode).assert_outcomes(passed=1)
 
 
 def test_a_wrapped_call_in_the_test_method_keeps_the_parents_origin(

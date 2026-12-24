@@ -10,7 +10,7 @@ import sys
 import time
 import unittest
 import warnings as std_warnings
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence
 from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -255,6 +255,9 @@ class _Settings:
         self.sarif_result: str | None = None
         self.sarif_failed: str | None = None
         self.update_baseline = update_baseline
+        self.prune_baseline = False
+        # tests a prune must not trust: skipped, xfail or xpass (node ids)
+        self.not_passed: set[str] = set()
         # None: no baseline in use (or one that is about to be rewritten, which
         # then starts empty and is compared with what the run finds)
         self.baseline = baseline
@@ -433,6 +436,14 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "entries of tests that ran are replaced.",
     )
     group.addoption(
+        "--queryguard-prune-baseline",
+        dest="queryguard_prune_baseline",
+        action="store_true",
+        default=False,
+        help="Remove the baseline entries that no longer occur and add none. "
+        "The run gates as usual; the file is changed only when the run passes.",
+    )
+    group.addoption(
         "--queryguard-sarif",
         dest="queryguard_sarif",
         default=None,
@@ -580,7 +591,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addini(
         "queryguard_measure_unittest_setup",
         "Measure setUp(), tearDown() and the cleanups of unittest test cases "
-        "with the test method, as up to 1.3 (by default only the test method "
+        "with the test method, as up to 1.4 (by default only the test method "
         "is measured, as the fixtures of a pytest test are not)",
         type="bool",
         default=False,
@@ -1147,8 +1158,25 @@ def _read_settings(config: pytest.Config) -> _Settings:
     repeat = _threshold(config, "queryguard_repeat_threshold")
     baseline_path = _baseline_path(config)
     update = bool(config.getoption("queryguard_update_baseline"))
+    prune = bool(config.getoption("queryguard_prune_baseline"))
     baseline: frozenset[Identity] | None = None
     previous_error: str | None = None
+    if prune and update:
+        raise pytest.UsageError(
+            "--queryguard-prune-baseline and --queryguard-update-baseline "
+            "cannot run together: an update already removes the entries that "
+            "no longer occur"
+        )
+    if prune and baseline_path is None:
+        raise pytest.UsageError(
+            "--queryguard-prune-baseline needs a baseline file: pass "
+            "--queryguard-baseline=PATH or set queryguard_baseline"
+        )
+    if prune and mode == "off":
+        raise pytest.UsageError(
+            "--queryguard-prune-baseline cannot run with measurement off "
+            "(the queryguard mode is off)"
+        )
     if update and baseline_path is None:
         raise pytest.UsageError(
             "--queryguard-update-baseline needs a baseline file: pass "
@@ -1196,6 +1224,7 @@ def _read_settings(config: pytest.Config) -> _Settings:
         _scope(config),
     )
     settings.baseline_previous_error = previous_error
+    settings.prune_baseline = prune
     settings.rootpath = config.rootpath
     settings.json_path = _json_path(config)
     settings.codequality_path = _codequality_path(config)
@@ -1577,6 +1606,7 @@ def _analyse(
         return None, None
     ignore_all, marker_rules = _nplusone_ignores(item)
     if ignore_all:
+        _note_exempt(item, collector, settings, trackers)
         return None, None
     try:
         root = item.config.rootpath
@@ -1617,6 +1647,40 @@ def _analyse(
     except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
         record_error(exc, "N+1 analysis")
         return None, None
+
+
+def _note_still_found(settings: _Settings, findings: Iterable[Finding]) -> None:
+    """Mark the baseline entries of findings the test does not report as seen.
+
+    An ignored finding, or one of an allow_nplusone test, is still there: its
+    entry is not stale, and an update keeps it. One that is not in the
+    baseline is not added, as for test code.
+    """
+    baseline = settings.baseline
+    if settings.baselining and baseline:
+        settings.seen.update(
+            key for key in map(baselines.key, findings) if key in baseline
+        )
+
+
+def _note_exempt(
+    item: pytest.Item,
+    collector: QueryCollector,
+    settings: _Settings,
+    trackers: _Trackers,
+) -> None:
+    """``_note_still_found`` for a test that allow_nplusone exempts."""
+    if not settings.baselining or not settings.baseline:
+        return
+    try:
+        findings = _findings(
+            collector, settings, trackers, item.config.rootpath, None, fixes=False
+        )
+    except Exception:  # noqa: BLE001
+        # best effort: the test reports nothing either way, and an analysis
+        # bug on an exempt test must not turn measurement off for the run
+        return
+    _note_still_found(settings, findings)
 
 
 def _leave_out_test_code(
@@ -1850,6 +1914,7 @@ def _drop_ignored(
     """
     kept, used = apply_rules(findings, (*settings.ignore, *marker_rules))
     settings.ignore_used.update(used)
+    _note_still_found(settings, findings)
     if indexes:
         settings.stale_markers[:] = [
             (nodeid, rule, name)
@@ -2528,16 +2593,20 @@ def pytest_deselected(items: Sequence[pytest.Item]) -> None:
 
 
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:
-    """For a budget update: the tests that failed keep their old entry.
+    """For a budget update: the tests that failed keep their old entry. For a
+    baseline prune: the tests that did not pass.
 
     With pytest-xdist the controller gets every worker's reports here.
     """
-    if not report.failed:
+    xfail = hasattr(report, "wasxfail")
+    if not (report.failed or report.skipped or xfail):
         return
     try:
         settings = _active[-1] if _active else None
-        if settings is not None and settings.update_budgets:
+        if settings is not None and settings.update_budgets and report.failed:
             settings.failed.add(report.nodeid)
+        if settings is not None and settings.prune_baseline:
+            settings.not_passed.add(report.nodeid)
     except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
         record_error(exc, "budget update")
 
@@ -2750,6 +2819,8 @@ def pytest_sessionfinish(
         )
         if settings.update_baseline:
             _update_baseline(session, settings, interrupted)
+        elif settings.prune_baseline:
+            _prune_baseline(session, settings, interrupted, exitstatus)
     except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
         record_error(exc, "writing the baseline file")
     not_written = None
@@ -3026,11 +3097,82 @@ def _update_baseline(
     )
 
 
+def _prune_baseline(
+    session: pytest.Session,
+    settings: _Settings,
+    interrupted: bool,
+    exitstatus: int | pytest.ExitCode,
+) -> None:
+    """Remove the entries no finding matched; add none.
+
+    Only after a run that passed: a test that fails or stops early may not
+    reach the N+1 its entry is for.
+    """
+    path = settings.baseline_path
+    if path is None:
+        return
+    if (
+        interrupted
+        or session.shouldstop
+        or session.shouldfail
+        or settings.baseline_incomplete
+        or session.config.getoption("collectonly", False)
+    ):
+        settings.baseline_failed = (
+            "not pruned: the run was interrupted, stopped early or measured "
+            "nothing (collection error, -x, Ctrl-C, --collect-only or internal "
+            "error)"
+        )
+        return
+    if exitstatus != pytest.ExitCode.OK:
+        settings.baseline_failed = (
+            "not pruned: the run did not pass, and a test that fails may not "
+            "reach the N+1 its entry is for"
+        )
+        return
+    if settings.not_passed:
+        count = len(settings.not_passed)
+        tests = "test was" if count == 1 else "tests were"
+        settings.baseline_failed = (
+            f"not pruned: {count} {tests} skipped or marked xfail, and an entry "
+            "only they reach would go; prune on a run where every selected "
+            "test passes"
+        )
+        return
+    before = settings.baseline or frozenset()
+    narrowed = _run_is_narrowed(session.config, settings.deselected)
+    after, kept = baselines.pruned(before, settings.seen, settings.executed, narrowed)
+    shown = _shown(path, settings.rootpath)
+    if after == before:
+        still = "entry still occurs" if len(before) == 1 else "entries still occur"
+        settings.baseline_written = f"{shown}: nothing to prune, {len(before)} {still}"
+        return
+    try:
+        baselines.write(path, after)
+    except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
+        settings.baseline_failed = f"could not write {shown}: {exc}"
+        return
+    settings.baseline_written = format_baseline_update(
+        shown, before, after, narrowed, kept
+    )
+
+
 def _write_baseline_summary(
     terminalreporter: pytest.TerminalReporter, settings: _Settings
 ) -> None:
     if not settings.baselining:
         return
+    if settings.prune_baseline:
+        if settings.baseline_written is not None:
+            terminalreporter.write_sep("=", "queryguard: baseline pruned")
+            terminalreporter.write_line(settings.baseline_written)
+            return
+        if settings.baseline_failed is not None:
+            terminalreporter.write_sep("=", "queryguard: baseline")
+            terminalreporter.write_line(
+                f"queryguard baseline {settings.baseline_failed}"
+            )
+        # then the stale entries, as on a run without the option
     if settings.update_baseline:
         if settings.baseline_failed is not None:
             terminalreporter.write_sep("=", "queryguard: baseline", red=True)
@@ -3262,7 +3404,15 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
         and statement_limit is None
         and route_budgets is None
     ):
-        return (yield)
+        # nothing to measure, but the queryguard fixture counts all the same
+        set_up = None
+        if not settings.measure_unittest_setup:
+            set_up = _leave_out_set_up(item)
+        try:
+            return (yield)
+        finally:
+            if set_up is not None:
+                set_up.end()  # never raises
     index_check = settings.mode != "off" and settings.index_check
     try:
         exempt_all, exempt = _index_exemption(item) if index_check else (False, ())
@@ -3417,10 +3567,15 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
 
 
 def _leave_out_set_up(
-    item: pytest.Item, collector: QueryCollector, trackers: _Trackers
+    item: pytest.Item,
+    collector: QueryCollector | None = None,
+    trackers: _Trackers | None = None,
 ) -> SetUpPause | None:
     """Pause the measurement of a unittest test while it sets up and tears
-    down, as a pytest test's fixtures are not measured; None for other tests."""
+    down, as a pytest test's fixtures are not measured; None for other tests.
+
+    Without ``collector`` only the counts of the queryguard fixture run.
+    """
     pause: SetUpPause | None = None
     try:
         test = getattr(item, "instance", None)
@@ -3429,20 +3584,30 @@ def _leave_out_set_up(
             test = getattr(item, "_testcase", None)
             if not isinstance(test, unittest.TestCase):
                 return None
+        if collector is None:
+            running = [g for g in _fixtures(item) if g._state == "running"]
+            if not running:
+                return None
+            collector = running[0]._log._collector
+        first = collector
         held: dict[str, Any] = {}
 
         def stop() -> None:
-            trackers.pause(True)
+            if trackers is not None:
+                trackers.pause(True)
             held["routes"] = routes.pause()
             held["blocks"] = blocks.record_entered(None)
             # the counts of the queryguard fixture leave set-up out too
             guards = [
-                g._log._collector for g in _fixtures(item) if g._state == "running"
+                g._log._collector
+                for g in _fixtures(item)
+                if g._state == "running" and g._log._collector is not first
             ]
             held["guards"] = [(c, suspend(c)) for c in guards]
 
         def restart() -> None:
-            trackers.pause(False)
+            if trackers is not None:
+                trackers.pause(False)
             if "routes" in held:
                 routes.resume(held.pop("routes"))
             if "blocks" in held:
