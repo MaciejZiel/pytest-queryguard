@@ -986,7 +986,8 @@ def _source_packages(folder: str) -> set[str]:
     """The modules and packages (a folder with ``.py`` files) in ``folder``."""
     names: set[str] = set()
     try:
-        entries = list(os.scandir(folder))
+        with os.scandir(folder) as found:
+            entries = list(found)
     except OSError:
         return names
     for item in entries:
@@ -1002,9 +1003,12 @@ def _source_packages(folder: str) -> set[str]:
 
 def _has_python(folder: str) -> bool:
     try:
-        return any(
-            entry.name.endswith(".py") or entry.is_dir() for entry in os.scandir(folder)
-        )
+        # closed also when any() stops early: an open iterator is a
+        # ResourceWarning in some later test of the user's
+        with os.scandir(folder) as entries:
+            return any(
+                entry.name.endswith(".py") or entry.is_dir() for entry in entries
+            )
     except OSError:
         return False
 

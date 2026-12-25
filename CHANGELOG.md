@@ -43,6 +43,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   number, or the option. See
   [Limitations](docs/limitations.md).
 
+### Fixed
+
+- The search for a project's source packages closes the folders it reads. An
+  open one gave a `ResourceWarning` in whichever test was running when it was
+  collected, and with `filterwarnings = error` that test failed: 1 test of
+  fastapi-filter and 4 of Flask-Security.
+
 ## [1.4.0] - 2026-12-20
 
 Baseline and budget output: `--queryguard-prune-baseline` removes the entries
