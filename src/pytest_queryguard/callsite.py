@@ -595,11 +595,12 @@ def set_track_calls(on: bool) -> bool:
 class _Mark:
     """What is known of one frame while it runs, kept on the frame (_mark)."""
 
-    __slots__ = ("call", "callers", "traced", "view")
+    __slots__ = ("call", "callers", "frame", "traced", "view")
 
-    def __init__(self, traced: Callable[..., Any] | None) -> None:
+    def __init__(self, frame: FrameType) -> None:
+        self.frame = id(frame)
         # the trace function the frame had: coverage's, or a debugger's
-        self.traced = traced
+        self.traced: Callable[..., Any] | None = frame.f_trace
         # the number of the call that test code made into the application
         self.call = 0
         # (_epoch, instruction, stack depth, callers' part of the key), see _site
@@ -619,6 +620,22 @@ class _Mark:
         frames that have none."""
         return self.traced is not None
 
+    def __del__(self) -> None:
+        """Go back on the frame when a trace function took the place of the
+        mark: Python sets one each time a traced coroutine goes on after an
+        ``await``, and pdb.set_trace() on every frame of the stack. A frame
+        that ended is not on the stack any more, and its id is not reused yet.
+        """
+        if sys.gettrace() is None:
+            return
+        frame: FrameType | None = sys._getframe(1)
+        while frame is not None and id(frame) != self.frame:
+            frame = frame.f_back
+        if frame is not None and type(frame.f_trace) is not _Mark:
+            mark = _Mark(frame)
+            mark.call = self.call
+            frame.f_trace = mark
+
 
 # A mark's callers and view count only while this is the same: a new number
 # when a measurement starts or what is application code changes.
@@ -637,7 +654,7 @@ def _mark(frame: FrameType) -> _Mark:
     """
     mark = frame.f_trace
     if type(mark) is not _Mark:
-        mark = frame.f_trace = _Mark(mark)
+        mark = frame.f_trace = _Mark(frame)
     return mark
 
 

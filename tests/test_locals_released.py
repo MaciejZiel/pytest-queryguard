@@ -135,7 +135,7 @@ def test_a_trace_function_still_gets_every_line_of_a_marked_frame() -> None:
     assert [event for event, _ in lines] == ["call", *["line"] * 4, "return"]
 
 
-def test_pdb_steps_out_into_a_marked_frame() -> None:
+def _pdb_session(mark: bool) -> str:
     commands = io.StringIO("return\nnext\nnext\np 'in the caller', done\ncontinue\n")
     output = io.StringIO()
     debugger = pdb.Pdb(stdin=commands, stdout=output, nosigint=True, readrc=False)
@@ -145,13 +145,61 @@ def test_pdb_steps_out_into_a_marked_frame() -> None:
         debugger.set_trace()
 
     def caller() -> None:
-        callsite._mark(sys._getframe())
+        if mark:
+            callsite._mark(sys._getframe())
         callee()
         done = 1
+        done += 1
         done += 1
 
     try:
         caller()
     finally:
         sys.settrace(old)
-    assert "('in the caller', 1)" in output.getvalue()
+    return output.getvalue()
+
+
+def test_pdb_steps_out_into_a_marked_frame() -> None:
+    session = _pdb_session(mark=True)
+    assert "('in the caller', " in session
+    assert session == _pdb_session(mark=False)
+
+
+def test_one_call_keeps_its_number_while_it_is_traced() -> None:
+    class Pause:
+        def __await__(self) -> Any:
+            yield
+
+    async def awaits() -> list[int]:
+        numbers = []
+        for _ in range(3):
+            numbers.append(callsite._call_number(sys._getframe()))
+            await Pause()
+        return numbers
+
+    def breakpoints() -> list[int]:
+        numbers = []
+        for _ in range(3):
+            numbers.append(callsite._call_number(sys._getframe()))
+            sys._getframe().f_trace = trace  # as pdb.set_trace() does
+        return numbers
+
+    def run() -> list[int]:
+        call = awaits()
+        while True:
+            try:
+                call.send(None)
+            except StopIteration as stop:
+                return stop.value  # type: ignore[no-any-return]
+
+    def trace(frame: Any, event: str, arg: Any) -> Any:
+        return trace
+
+    old = sys.gettrace()
+    sys.settrace(trace)
+    try:
+        calls = [run(), run(), breakpoints(), breakpoints()]
+    finally:
+        sys.settrace(old)
+    assert all(len(set(numbers)) == 1 for numbers in calls), calls
+    assert len({numbers[0] for numbers in calls}) == 4, calls
