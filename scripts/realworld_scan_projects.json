@@ -537,14 +537,15 @@
       "python": "3.12",
       "workdir": ".",
       "prepare": "",
-      "pytest_args": "--ds=test_project.test_project.settings.test -n 4 -o pythonpath=. -o python_files=test*.py spirit",
+      "pytest_args": "",
       "postgres": false,
       "env": {},
       "name": "spirit",
       "repository": "nitely/Spirit",
       "ref": "v0.14.4",
-      "install": "uv sync --frozen --all-extras\nuv pip install pytest pytest-django pytest-xdist\nuv run --no-sync spirit startproject test_project",
-      "note": "sqlite; CI uses runtests.py."
+      "install": "uv sync --frozen --all-extras\nuv pip install pytest pytest-django pytest-xdist\nuv run --no-sync spirit startproject test_project\nuv pip install py-spy\ncat > \"$GITHUB_WORKSPACE/project/loop.sh\" <<'SH'\ncase \"$1\" in *Baseline) Q=\"-p no:queryguard\";; *) Q=\"--queryguard-mode=warn -o queryguard_unused_eager_load=warn -o queryguard_unused_columns=warn\";; esac\necho \"options: $Q\"\nfor i in $(seq 1 40); do\n  python -m pytest --ds=test_project.test_project.settings.test -n 4 -o pythonpath=. -o python_files='test*.py' $Q spirit > one.log 2>&1 &\n  pid=$!\n  for s in $(seq 1 45); do sleep 1; kill -0 $pid 2>/dev/null || break; done\n  if kill -0 $pid 2>/dev/null; then\n    echo \"RUN $i HANGS\"; tail -c 300 one.log\n    for p in $pid $(pgrep -P $pid); do echo \"== $p\"; sudo \"$(command -v py-spy)\" dump --pid $p; done\n    pkill -9 -P $pid; kill -9 $pid\n  else echo \"run $i: $(tail -1 one.log)\"; fi\ndone\nSH",
+      "note": "sqlite; CI uses runtests.py.",
+      "test_command": "bash loop.sh"
     },
     {
       "python": "3.12",
