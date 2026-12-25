@@ -457,13 +457,41 @@ def _site_origin(
             site = _site(frame, sites)
         if not walking:
             return site, NO_ORIGIN  # found above the test: no call path
+        origin = _origin(frame, library, parents, first)
         if handed and _handover_origin is not None:
-            # the frames from here on are what the thread ran before
-            return site, _handover_origin()
-        return site, _origin(frame, library, parents, first)
+            awaited = _handover_origin()
+            if awaited is not None:
+                origin = _joined(awaited, origin, first, frame)
+        return site, origin
     if skipped is not None and sites is not None:
         return _site(skipped, sites), NO_ORIGIN
     return None, NO_ORIGIN
+
+
+def _joined(
+    awaited: Origin, waiting: Origin, first: FrameType, start: FrameType
+) -> Origin:
+    """The origin of a call that a coroutine handed over to this thread.
+
+    ``awaited`` is that of the coroutine, up to its event loop; ``waiting``
+    that of the frames of this thread below the call, which wait for the loop
+    (asgiref's ``async_to_sync()`` runs it in another thread, and the calls it
+    hands over in this one). ``first`` and ``start`` as in _callee. When the
+    coroutine has no line of the test above it, the test is in ``waiting``.
+    """
+    path = _intern(((awaited.path or ()) + (waiting.path or ()))[:_MAX_ENTRY_LINES])
+    if awaited.test_code or awaited.entry is not None:
+        test = awaited.test_code and waiting.test_code
+        return awaited._replace(path=path, test_code=test)
+    if not waiting.test_code:
+        return waiting._replace(path=path)
+    # the test's line called async_to_sync()
+    call = None
+    if _track_calls:
+        callee = _callee(first, start)
+        if callee is not None:
+            call = _call_number(callee, start)
+    return Origin(path, waiting.path, False, call)
 
 
 def _origin(
@@ -569,12 +597,12 @@ _track_calls = False
 # The frame of the last call that test code made into the application, per
 # thread (of a coroutine: per calling frame), with its number (see _call_number). Kept until the next call or the
 # end of the measurement (end_measurement): while it is here its id is not
-# reused by the frame of the next call. It keeps that frame's locals alive
+# reused by the frame of the next call (none is dropped before: a call that
+# goes on would get a second number). It keeps that frame's locals alive
 # that long, which a test that checks an object is collected right after the
 # call could notice; no other reference to a frame is kept.
 _calls: dict[int, tuple[FrameType, int]] = {}
 _call_numbers = itertools.count(1)
-_MAX_CALLS = 256
 
 
 def set_track_calls(on: bool) -> bool:
@@ -599,8 +627,6 @@ def _call_number(frame: FrameType, caller: FrameType) -> int:
     """
     if frame.f_code.co_flags & inspect.CO_COROUTINE:
         key = id(caller)
-        if key not in _calls and len(_calls) >= _MAX_CALLS:
-            _calls.clear()
     else:
         key = threading.get_ident()
     last = _calls.get(key)
@@ -1329,7 +1355,7 @@ _special_files: frozenset[str] = frozenset()
 # it called, or None when that is not known.
 _view_of: Callable[[FrameType], tuple[str, int, str] | None] | None = None
 _handover_site: Callable[[], CallSite | None] | None = None
-_handover_origin: Callable[[], Origin] | None = None
+_handover_origin: Callable[[], Origin | None] | None = None
 # (view, the line that made the request) -> CallSite, as _sites
 _view_sites: dict[object, CallSite] = {}
 # The last view call site found: (the _DISPATCH frame, the sites cache, the
@@ -1345,7 +1371,7 @@ def register_frames(
     view_of: Callable[[FrameType], tuple[str, int, str] | None],
     handovers: Iterable[CodeType],
     handover_site: Callable[[], CallSite | None],
-    handover_origin: Callable[[], Origin],
+    handover_origin: Callable[[], Origin | None],
 ) -> None:
     """Frames of a web framework that the walks for the call site treat apart.
 
@@ -1354,7 +1380,8 @@ def register_frames(
     ``view_of`` gives the view a ``dispatch`` frame called: the view, not
     the middleware, is the call site of a statement no line of the project
     runs. Past a frame of ``handovers`` the call site is ``handover_site()``
-    when it gives one (see _special), and the origin ``handover_origin()``.
+    when it gives one (see _special), and ``handover_origin()`` is the first
+    part of the origin (see _joined).
     """
     global _view_of, _handover_site, _handover_origin, _special_files
     _special.clear()

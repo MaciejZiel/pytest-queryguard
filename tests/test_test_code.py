@@ -953,8 +953,19 @@ def test_loop():
         # the statements of two calls of the application in turns: each is
         # still one call, with a loop of its own
         ("await asyncio.gather(some(session, NAMES), some(other, NAMES))", True),
+        (
+            "many = [AsyncSession(engine) for _ in range(300)]; "
+            + "await asyncio.gather(*[some(s, NAMES) for s in many])",
+            True,
+        ),
     ],
-    ids=["test-loop", "test-loops-in-turns", "app-loop", "app-loops-in-turns"],
+    ids=[
+        "test-loop",
+        "test-loops-in-turns",
+        "app-loop",
+        "app-loops-in-turns",
+        "many-app-loops-in-turns",
+    ],
 )
 def test_a_loop_of_awaits(project: Any, body: str, reported: bool) -> None:
     project.makepyfile(ashop=ASYNC_APP, test_a=ASYNC_TEST.replace("BODY", body))

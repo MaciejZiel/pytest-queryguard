@@ -211,8 +211,8 @@ _units = itertools.count(1)
 # has no frame of the application. asgiref copies the context into it.
 _async_site: ContextVar[Any] = ContextVar("queryguard_django_async_site", default=None)
 # ... and the call path to that line: awaits on separate lines are no loop.
-_async_origin: ContextVar[Origin] = ContextVar(
-    "queryguard_django_async_origin", default=NO_ORIGIN
+_async_origin: ContextVar[Origin | None] = ContextVar(
+    "queryguard_django_async_origin", default=None
 )
 # The len() or bool() of a queryset running in this context, for the
 # queryset-len check: its first SELECT is the statement the finding shows.
@@ -1265,7 +1265,7 @@ def _site_origin() -> tuple[Any, Origin]:
             return find_callsite(app.tracker.sites) or _async_site.get(), NO_ORIGIN
     site, origin = find_site_origin()
     if site is None:
-        return _async_site.get(), _async_origin.get()
+        return _async_site.get(), _async_origin.get() or NO_ORIGIN
     return site, origin
 
 
@@ -1853,10 +1853,10 @@ def _sync_to_async_call(original: Callable[..., Any]) -> Callable[..., Any]:
             if collector._active_full:
                 site, origin = find_site_origin()
             else:
-                site, origin = find_callsite(), NO_ORIGIN
+                site, origin = find_callsite(), None
         except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
             _fail(exc, "Django integration (async call site)")
-            site, origin = None, NO_ORIGIN
+            site, origin = None, None
         token = _async_site.set(site)
         origin_token = _async_origin.set(origin)
         try:

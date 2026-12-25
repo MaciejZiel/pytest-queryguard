@@ -859,3 +859,69 @@ def test_async_calls_on_separate_lines_are_no_loop(project: pytest.Pytester) -> 
     result.stdout.fnmatch_lines(
         ["*the same statement ran 5 times*", "FAILED*test_loop*"]
     )
+
+
+ASYNC_APP = """
+from asgiref.sync import sync_to_async
+from tests.django_project.library.models import Author
+
+
+async def one(pk):
+    return await Author.objects.filter(pk=pk).acount()
+
+
+async def each(pks):
+    return [await one(pk) for pk in pks]
+"""
+
+ASYNC_FROM_SYNC = """
+import asynclib
+from asgiref.sync import async_to_sync, sync_to_async
+from tests.django_project.library.models import Author
+
+
+def test_loop_in_the_test(db):
+    for pk in range(6):
+        async_to_sync(asynclib.one)(pk)
+
+
+def test_lines(db):
+    one = async_to_sync(asynclib.one)
+    one(1)
+    one(2)
+    one(3)
+    one(4)
+    one(5)
+    one(6)
+
+
+def test_other_callables_in_the_test(db):
+    async def go():
+        for pk in range(6):
+            await sync_to_async(list)(Author.objects.filter(pk=pk))
+
+    async_to_sync(go)()
+
+
+def test_loop_in_the_application(db):
+    async_to_sync(asynclib.each)(range(6))
+
+
+def test_loop_in_the_application_twice(db):
+    for _ in range(2):
+        async_to_sync(asynclib.each)(range(6))
+"""
+
+
+def test_async_code_called_from_a_sync_test(project: pytest.Pytester) -> None:
+    # asgiref runs the event loop in a thread of its own while the test waits
+    # in this one, where the queries run: the call path is in two parts
+    project.makepyfile(asynclib=ASYNC_APP, test_books=ASYNC_FROM_SYNC)
+    result = _run(project, "--queryguard-mode=fail", "-o", "queryguard_test_code=off")
+    result.assert_outcomes(passed=3, failed=2)
+    result.stdout.fnmatch_lines_random(
+        [
+            "FAILED*test_loop_in_the_application -*",
+            "FAILED*test_loop_in_the_application_twice -*",
+        ]
+    )
