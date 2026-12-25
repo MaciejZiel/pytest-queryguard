@@ -74,10 +74,10 @@ def in_installed_package(filename: str) -> bool:
 def reset_internal() -> None:
     """Classify the files again: a library of ``_INTERNAL_PACKAGES`` was
     imported after the first classification (the Django integration)."""
-    global _prefixes, _application_prefixes, _last_back
+    global _prefixes, _application_prefixes, _epoch
     _prefixes = None
     _application_prefixes = None
-    _last_back = None
+    _epoch += 1
     _internal.clear()
     _kinds.clear()
     _origins.clear()
@@ -224,25 +224,13 @@ def new_measurement() -> None:
     The CallSite objects already handed out keep their callers: an outer
     measurement's events are not changed by an inner one starting.
     """
-    global _last_view, _last_back
+    global _epoch
+    _epoch += 1
     _sites.clear()
-    _last_back = None
     _view_sites.clear()
-    _last_view = None
-    _calls.clear()
     _paths.clear()
     # _origins stays: an origin depends only on the frames' code and
     # instructions and on the test code, which empties it when it changes
-
-
-def end_measurement() -> None:
-    """Let go of the frames kept for the measurement that ended (_last_view):
-    a frame keeps its locals alive, and the test may check that they are
-    collected."""
-    global _last_view, _last_back
-    _last_view = None
-    _last_back = None
-    _calls.clear()
 
 
 def swap_stack_depth(depth: int) -> int:
@@ -490,7 +478,7 @@ def _joined(
     if _track_calls:
         callee = _callee(first, start)
         if callee is not None:
-            call = _call_number(callee, start)
+            call = _call_number(callee)
     return Origin(path, waiting.path, False, call)
 
 
@@ -538,20 +526,20 @@ def _origin(
     signature = tuple(key)
     known = _origins.get(signature)
     if known is not None:
-        _, origin, call, caller = known
+        _, origin, call = known
     else:
-        origin, call, caller = _classify_frames(frames, library)
+        origin, call = _classify_frames(frames, library)
         if len(_origins) >= _MAX_ORIGINS:
             _origins.clear()
-        _origins[signature] = (tuple(f.f_code for f in frames), origin, call, caller)
+        _origins[signature] = (tuple(f.f_code for f in frames), origin, call)
     if call is None or not _track_calls:
         return origin
     if call == _CALLEE:
         callee = _callee(first, start)
         if callee is None:
             return origin
-        return origin._replace(call=_call_number(callee, start))
-    return origin._replace(call=_call_number(frames[call], frames[caller]))
+        return origin._replace(call=_call_number(callee))
+    return origin._replace(call=_call_number(frames[call]))
 
 
 # Origin.call of a test line that called an installed application (or a
@@ -594,14 +582,6 @@ def _test_tool(filename: str) -> bool:
 # application (Origin.call): only the test-code split reads it
 # (queryguard_test_code "off" or "warn"; set_track_calls).
 _track_calls = False
-# The frame of the last call that test code made into the application, per
-# thread (of a coroutine: per calling frame), with its number (see _call_number). Kept until the next call or the
-# end of the measurement (end_measurement): while it is here its id is not
-# reused by the frame of the next call (none is dropped before: a call that
-# goes on would get a second number). It keeps that frame's locals alive
-# that long, which a test that checks an object is collected right after the
-# call could notice; no other reference to a frame is kept.
-_calls: dict[int, tuple[FrameType, int]] = {}
 _call_numbers = itertools.count(1)
 
 
@@ -609,44 +589,95 @@ def set_track_calls(on: bool) -> bool:
     """Record Origin.call or not; return the previous setting."""
     global _track_calls
     old, _track_calls = _track_calls, on
-    _calls.clear()
     return old
 
 
-def _call_number(frame: FrameType, caller: FrameType) -> int:
+class _Mark:
+    """What is known of one frame while it runs, kept on the frame (_mark)."""
+
+    __slots__ = ("call", "callers", "frame", "traced", "view")
+
+    def __init__(self, frame: FrameType) -> None:
+        self.frame = id(frame)
+        # the trace function the frame had: coverage's, or a debugger's
+        self.traced: Callable[..., Any] | None = frame.f_trace
+        # the number of the call that test code made into the application
+        self.call = 0
+        # (_epoch, instruction, stack depth, callers' part of the key), see _site
+        self.callers: tuple[int, int, int, tuple[object, ...]] | None = None
+        # (_epoch, sites cache, site), see _view_site
+        self.view: tuple[int, Sites, CallSite] | None = None
+
+    def __call__(self, frame: FrameType, event: str, arg: Any) -> None:
+        """Pass a trace event on, as Python does: what the trace function
+        returns is the next one of this frame, None keeps it. Returning None
+        here keeps the mark."""
+        if self.traced is not None:
+            self.traced = self.traced(frame, event, arg) or self.traced
+
+    def __bool__(self) -> bool:
+        """Whether the frame is traced: pdb sets its own function on the
+        frames that have none."""
+        return self.traced is not None
+
+    def __del__(self) -> None:
+        """Go back on the frame when a trace function took the place of the
+        mark: Python sets one each time a traced coroutine goes on after an
+        ``await``, and pdb.set_trace() on every frame of the stack. A frame
+        that ended is not on the stack any more, and its id is not reused yet.
+        """
+        if sys.gettrace() is None:
+            return
+        frame: FrameType | None = sys._getframe(1)
+        while frame is not None and id(frame) != self.frame:
+            frame = frame.f_back
+        if frame is not None and type(frame.f_trace) is not _Mark:
+            mark = _Mark(frame)
+            mark.call = self.call
+            frame.f_trace = mark
+
+
+# A mark's callers and view count only while this is the same: a new number
+# when a measurement starts or what is application code changes.
+_epoch = 0
+
+
+def _mark(frame: FrameType) -> _Mark:
+    """The mark of ``frame``, made on first use.
+
+    It is stored in ``f_trace``, the one attribute of a frame that takes any
+    object, and goes away with the frame. A cache that holds the frame instead
+    keeps the locals of the application alive after the call: a Session then
+    answers the test's next ``get()`` with the old object, where it would have
+    read the row. A trace function that is there already goes on being called,
+    through the mark.
+    """
+    mark = frame.f_trace
+    if type(mark) is not _Mark:
+        mark = frame.f_trace = _Mark(frame)
+    return mark
+
+
+def _call_number(frame: FrameType) -> int:
     """The number of the call whose frame is ``frame``: the same for every
     statement of one call, a new one for the next call (the next pass of a
-    loop in the test).
-
-    Calls of plain functions nest, so the calls of one thread never
-    interleave: keeping the last one is enough. The calls of coroutines
-    interleave (two tasks of the test), but ``caller``, the test's frame,
-    awaits one at a time: keeping the last one of each caller is enough. The
-    id of a caller that is gone may be another's; its call has another frame.
-    A generator is never a call here (_classify_frames).
+    loop in the test). A generator is never a call here (_classify_frames).
     """
-    if frame.f_code.co_flags & inspect.CO_COROUTINE:
-        key = id(caller)
-    else:
-        key = threading.get_ident()
-    last = _calls.get(key)
-    if last is not None and last[0] is frame:
-        return last[1]
-    number = next(_call_numbers)
-    _calls[key] = (frame, number)
-    return number
+    mark = _mark(frame)
+    if not mark.call:
+        mark.call = next(_call_numbers)
+    return mark.call
 
 
 def _classify_frames(
     frames: list[FrameType], library: bool
-) -> tuple[Origin, int | None, int]:
+) -> tuple[Origin, int | None]:
     """The origin of ``frames`` (see ``_origin``), innermost first, the
     index in ``frames`` of the frame of the call that test code made into the
     application: the frame the innermost line of ``entry`` called, past the
     frames of test tools (factory_boy's ``create_batch()`` makes a call per
     object). _CALLEE when that frame is inward of ``frames`` (the test's
-    line called an installed package), None when there is no ``entry``. Last
-    the index of the frame of that innermost line."""
+    line called an installed package), None when there is no ``entry``."""
     lines: list[tuple[str, int, int, bool]] = []
     entry: list[tuple[str, int, int, bool]] = []  # the test lines since the last other
     first_entry = 0  # the index of the innermost frame of ``entry``
@@ -689,13 +720,13 @@ def _classify_frames(
                     first_entry = index
                 entry.append(line)
     if not lines:
-        return NO_ORIGIN, None, 0
+        return NO_ORIGIN, None
     if test or not entry:
-        return Origin(_intern(tuple(lines)), None, test), None, 0
+        return Origin(_intern(tuple(lines)), None, test), None
     if first_entry == 0:
         # the test's line called the installed package between it and the
         # statement directly: that call is inward of these frames
-        return Origin(_intern(tuple(lines)), _intern(tuple(entry)), False), _CALLEE, 0
+        return Origin(_intern(tuple(lines)), _intern(tuple(entry)), False), _CALLEE
     call = next(
         (
             i
@@ -711,7 +742,6 @@ def _classify_frames(
     return (
         Origin(_intern(tuple(lines)), _intern(tuple(entry)), False),
         call,
-        first_entry,
     )
 
 
@@ -732,11 +762,9 @@ def _installed_top(filename: str) -> str | None:
 
 # (library, id(code), f_lasti, ...) of the frames from the first application
 # frame up to the test -> (their code objects, the Origin, the index of the
-# call's frame, that of the test's), see _origin. Kept across measurements; emptied when the test
+# call's frame), see _origin. Kept across measurements; emptied when the test
 # code changes, and all at once when full.
-_origins: dict[
-    tuple[object, ...], tuple[tuple[CodeType, ...], Origin, int | None, int]
-] = {}
+_origins: dict[tuple[object, ...], tuple[tuple[CodeType, ...], Origin, int | None]] = {}
 # A suite runs a few thousand distinct stacks; kept across tests, so the
 # stacks of each test are classified once (django-cms: 57 % misses at 1024
 # when it was emptied for every test).
@@ -1248,17 +1276,7 @@ def read_path() -> tuple[tuple[str, int], ...]:
     return path[-_MAX_READ_PATH:]
 
 
-# The calling frame of the last _site() call, its instruction, the stack
-# depth and the callers' part of the key. A frame that is not a generator's or
-# a coroutine's runs once, so while it is at the same instruction the frames
-# above it are those it had: a loop's statements skip the walk. Kept until
-# the measurement ends (end_measurement()), as _last_view; not for the in-app
-# mode's caches, which no measurement end lets go of.
-_last_back: tuple[FrameType, int, int, tuple[object, ...]] | None = None
-
-
 def _site(frame: FrameType, sites: Sites) -> CallSite:
-    global _last_back
     code = frame.f_code
     name = code.co_name
     outer = _outer(frame) if name in _INLINED else frame
@@ -1268,11 +1286,17 @@ def _site(frame: FrameType, sites: Sites) -> CallSite:
     # whichever ran first
     back = outer.f_back
     apps: list[FrameType] | None = None
-    last = _last_back
+    # A frame that is not a generator's or a coroutine's runs once, so while
+    # it is at the same instruction the frames above it are those it had: a
+    # loop's statements skip the walk. Not for the in-app mode's caches.
+    mark = None
+    if sites is _sites and back is not None and not back.f_code.co_flags & _SUSPENDABLE:
+        mark = _mark(back)
+    last = None if mark is None else mark.callers
     if (
         last is not None
-        and last[0] is back
         and back is not None
+        and last[0] == _epoch
         and last[1] == back.f_lasti
         and last[2] == _stack_depth
     ):
@@ -1284,12 +1308,8 @@ def _site(frame: FrameType, sites: Sites) -> CallSite:
             found.append(app.f_code.co_filename)
             found.append(app.f_lineno)
         callers = tuple(found)
-        if (
-            sites is _sites
-            and back is not None
-            and not back.f_code.co_flags & _SUSPENDABLE
-        ):
-            _last_back = (back, back.f_lasti, _stack_depth, callers)
+        if mark is not None and back is not None:
+            mark.callers = (_epoch, back.f_lasti, _stack_depth, callers)
     key = (code.co_filename, frame.f_lineno, name, callers)
     site = sites.get(key)
     if site is None:
@@ -1358,11 +1378,6 @@ _handover_site: Callable[[], CallSite | None] | None = None
 _handover_origin: Callable[[], Origin | None] | None = None
 # (view, the line that made the request) -> CallSite, as _sites
 _view_sites: dict[object, CallSite] = {}
-# The last view call site found: (the _DISPATCH frame, the sites cache, the
-# site), so the statements of one request do not look for it again. The
-# frame is kept until the next request's or the end of the measurement
-# (end_measurement), so its id is not reused while it is here.
-_last_view: tuple[FrameType, Sites, CallSite] | None = None
 
 
 def register_frames(
@@ -1454,9 +1469,10 @@ def _view_site(dispatched: FrameType, first: FrameType, sites: Sites) -> CallSit
     line that made the request and its callers as its callers; else the
     line that made the request, else ``first``.
     """
-    global _last_view
-    last = _last_view
-    if last is not None and last[0] is dispatched and last[1] is sites:
+    # the statements of one request do not look for its view again
+    mark = _mark(dispatched)
+    last = mark.view
+    if last is not None and last[0] == _epoch and last[1] is sites:
         return last[2]
     view = _view_of(dispatched) if _view_of is not None else None
     outside = _outside_request(dispatched)
@@ -1480,7 +1496,7 @@ def _view_site(dispatched: FrameType, first: FrameType, sites: Sites) -> CallSit
                 function=view[2],
                 callers=_callers(outside, _stack_depth) if outside is not None else (),
             )
-    _last_view = (dispatched, sites, site)
+    mark.view = (_epoch, sites, site)
     return site
 
 

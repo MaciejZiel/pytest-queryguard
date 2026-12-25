@@ -8,7 +8,9 @@ SQLAlchemy listeners), and puts the recorded error back afterwards.
 from __future__ import annotations
 
 import copy
+import gc
 import pickle
+import weakref
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -221,10 +223,11 @@ def test_the_view_of_a_request_is_found_or_left_unknown() -> None:
     assert django_backend._view_of(SimpleNamespace(f_locals={})) is None  # type: ignore[arg-type]
 
 
-def test_the_frame_of_a_request_is_let_go_when_the_measurement_ends(client) -> None:  # type: ignore[no-untyped-def]
-    from pytest_queryguard import callsite
-
+def test_a_request_is_let_go_during_the_measurement(client) -> None:  # type: ignore[no-untyped-def]
     with measure():
-        assert client.get("/api/authors/").status_code == 200
-        assert callsite._last_view is not None  # kept for the request's statements
-    assert callsite._last_view is None
+        response = client.get("/api/authors/")
+        assert response.status_code == 200
+        request = weakref.ref(response.wsgi_request)
+        del response
+        gc.collect()
+        assert request() is None

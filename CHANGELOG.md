@@ -73,6 +73,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fetched that value; SQLAlchemy warned that the identity map already had the
   object, and with warnings as errors the test failed or the measurement
   stopped. Seen in the suite of Galaxy.
+- The plugin no longer keeps local variables of the application alive after a
+  call. It remembered the last stack frames, and an object held by one stayed
+  in SQLAlchemy's identity map: a test that read the row again through another
+  Session could get the old object with the old values. What the plugin knows
+  of a frame is now stored on the frame. Seen in the suite of shvatka.
 
 ## [1.4.0] - 2026-12-20
 
