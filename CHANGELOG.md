@@ -59,6 +59,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   thread, and the call path to the awaiting line was not carried into it, so
   four calls of one method on four lines of an async test counted together.
   Seen in the suite of django-organizations.
+- `CREATE`, `ALTER` and `DROP` statements are not reported as a repeated
+  statement. A test that runs Alembic's batch migrations makes the same index
+  once per migration that copies its table: 25 findings in the suite of
+  codex-lb. Budgets still count them.
 
 
 ## [1.4.0] - 2026-12-20

@@ -128,6 +128,20 @@ def is_transaction_control(sql: str) -> bool:
     return False
 
 
+_SCHEMA_VERBS = frozenset(("CREATE", "ALTER", "DROP"))
+
+
+def is_schema_change(sql: str) -> bool:
+    """Whether the statement is a CREATE, ALTER or DROP.
+
+    Leading comments and whitespace are skipped. ``CREATE TABLE ... AS
+    SELECT`` is one too.
+    """
+    start = skip_prefix(sql)
+    word = None if start is None else _WORD.match(sql, start)
+    return word is not None and word[0].upper() in _SCHEMA_VERBS
+
+
 # --- Statement shapes for snapshots (QueryLog.snapshot()) ---------------------
 
 # One token of a statement: (kind, text, space before it). Kinds: "w" a word,
