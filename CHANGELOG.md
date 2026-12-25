@@ -43,6 +43,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   number, or the option. See
   [Limitations](docs/limitations.md).
 
+### Fixed
+
+- A test that patches `importlib.import_module` no longer stops the
+  measurement. The patch is still there when the test's measurement ends, the
+  plugin's own lazy imports went through it, and with a patch that raises no
+  test after it in that process was checked. Seen in the suite of
+  djangopackages.
+
 ## [1.4.0] - 2026-12-20
 
 Baseline and budget output: `--queryguard-prune-baseline` removes the entries

@@ -14,12 +14,15 @@ application has imported ``django.conf`` itself.
 
 from __future__ import annotations
 
-import importlib
 import importlib.abc
 import importlib.machinery
 import itertools
 import sys
 from collections.abc import Sequence
+
+# bound here: a test may patch importlib.import_module, and the patch is still
+# there when its measurement ends
+from importlib import import_module
 from types import ModuleType
 from typing import Any
 
@@ -35,7 +38,7 @@ _sqlalchemy_installed = False
 
 def _module(name: str) -> Any:
     # by name, as plugin._sqlalchemy_check does: one module object for both
-    return importlib.import_module(f"pytest_queryguard.{name}")
+    return import_module(f"pytest_queryguard.{name}")
 
 
 def install() -> None:
