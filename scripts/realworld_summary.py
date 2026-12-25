@@ -46,9 +46,10 @@ from pathlib import Path
 from typing import Any
 
 # worst first: a test listed twice (a call and a teardown error) keeps the worst
+_RANK = {"failed": 0, "skipped": 1, "passed": 2}
+
 # Some projects make a new UUID for a parameter in every run.
 _UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
-_RANK = {"failed": 0, "skipped": 1, "passed": 2}
 
 EXIT_NAMES = {
     0: "all passed",

@@ -1,5 +1,9 @@
 {
-  "_comment": "Projects of the 100-project scan (2026-12-25).",
+  "_comment": [
+    "The wider scan of realworld.yml (suite=scan): same fields as realworld_projects.json,",
+    "plus redis (true starts Redis 7 on 127.0.0.1:6379) and postgres_image.",
+    "First run 2026-12-25. A project whose tests share a folder runs without xdist."
+  ],
   "projects": [
     {
       "python": "3.12",
@@ -308,53 +312,6 @@
     },
     {
       "python": "3.12",
-      "workdir": ".",
-      "prepare": "",
-      "pytest_args": "-n 4 misago/threads misago/categories misago/users",
-      "postgres": true,
-      "env": {
-        "DJANGO_SETTINGS_MODULE": "devproject.test_settings",
-        "POSTGRES_DB": "misago",
-        "POSTGRES_USER": "misago",
-        "POSTGRES_PASSWORD": "misago",
-        "POSTGRES_HOST": "127.0.0.1",
-        "MISAGO_PLUGINS": "plugins"
-      },
-      "name": "misago",
-      "repository": "rafalp/Misago",
-      "ref": "0.39.6",
-      "install": "printf 'multidict>=6.1\\ndjango>=5.2,<6\\n' > /tmp/ov.txt\nuv pip install --override /tmp/ov.txt -e . pytest pytest-django pytest-xdist",
-      "note": "postgres; subset."
-    },
-    {
-      "python": "3.10",
-      "workdir": ".",
-      "prepare": "",
-      "pytest_args": "",
-      "postgres": true,
-      "env": {
-        "DJANGO_SETTINGS_MODULE": "ralph.settings.test",
-        "TEST_DB_ENGINE": "psql",
-        "DATABASE_ENGINE": "django.db.backends.postgresql",
-        "DATABASE_USER": "ralph_ng",
-        "DATABASE_PASSWORD": "ralph_ng",
-        "DATABASE_NAME": "ralph_ng",
-        "DATABASE_HOST": "127.0.0.1",
-        "DATABASE_PORT": "5432",
-        "POSTGRES_USER": "ralph_ng",
-        "POSTGRES_PASSWORD": "ralph_ng",
-        "POSTGRES_DB": "ralph_ng"
-      },
-      "name": "ralph",
-      "repository": "allegro/ralph",
-      "ref": "20261216.1",
-      "install": "sudo apt-get update -qq && sudo apt-get install -yqq libldap2-dev libsasl2-dev libssl-dev\nuv sync --frozen --group test\nuv pip install 'Django>=5.2,<6'",
-      "note": "Django runner via ralph entrypoint; subset of apps; --testrunner override must be accepted by `ralph test`.",
-      "test_command": "ralph test ralph.assets ralph.data_center ralph.back_office ralph.licences ralph.supports",
-      "redis": true
-    },
-    {
-      "python": "3.12",
       "workdir": "backend",
       "prepare": "",
       "pytest_args": "-n 4 --no-cov",
@@ -537,7 +494,7 @@
       "python": "3.12",
       "workdir": ".",
       "prepare": "",
-      "pytest_args": "--ds=test_project.test_project.settings.test -n 4 -o pythonpath=. -o python_files=test*.py spirit",
+      "pytest_args": "--ds=test_project.test_project.settings.test -o pythonpath=. -o python_files=test*.py spirit",
       "postgres": false,
       "env": {},
       "name": "spirit",
@@ -561,21 +518,6 @@
       "ref": "0.13.0",
       "install": "bash scripts/ci/install-bind.sh\nuv pip install -r requirements.d/dev.txt\nuv pip install -e . pytest pytest-django",
       "note": "sqlite; installs local bind9 as CI does."
-    },
-    {
-      "python": "3.12",
-      "workdir": ".",
-      "prepare": "",
-      "pytest_args": "--ds=promgen.settings -o django_find_project=false -o pythonpath=. -o python_files=test*.py promgen/tests",
-      "postgres": false,
-      "env": {
-        "SECRET_KEY": "abcd"
-      },
-      "name": "promgen",
-      "repository": "line/promgen",
-      "ref": "v0.76.0",
-      "install": "curl -fsSL https://github.com/prometheus/prometheus/releases/download/v2.8.1/prometheus-2.8.1.linux-amd64.tar.gz | sudo tar -xz -C /usr/local/bin --strip-components=1 prometheus-2.8.1.linux-amd64/promtool\nuv pip install -r docker/requirements.txt\nuv pip install -e . pytest pytest-django 'setuptools<80'",
-      "note": "sqlite; CI uses mysql and `promgen test`; Django 4.2 under py3.12."
     },
     {
       "python": "3.12",
@@ -766,7 +708,7 @@
       "python": "3.13",
       "workdir": "backend",
       "prepare": "",
-      "pytest_args": "-n 4",
+      "pytest_args": "",
       "postgres": true,
       "env": {
         "POSTGRES_USER": "postgres",
@@ -1377,33 +1319,6 @@
       "redis": true
     },
     {
-      "python": "3.11",
-      "workdir": ".",
-      "prepare": "",
-      "pytest_args": "-p no:warnings tests/api/integration",
-      "postgres": true,
-      "env": {
-        "POSTGRES_USER": "tm",
-        "POSTGRES_PASSWORD": "tm",
-        "POSTGRES_DB": "tm",
-        "POSTGRES_TEST_DB": "tm",
-        "POSTGRES_ENDPOINT": "127.0.0.1",
-        "POSTGRES_PORT": "5432",
-        "TM_SECRET": "dummy-secret-for-ci-0123456789",
-        "TM_CLIENT_ID": "foo",
-        "TM_CLIENT_SECRET": "dummy-client-secret",
-        "TM_REDIRECT_URI": "http://127.0.0.1:3000/authorized",
-        "OHSOME_STATS_TOKEN": "dummy-token",
-        "TM_LOG_DIR": "/tmp/tm-logs"
-      },
-      "name": "tasking-manager",
-      "repository": "hotosm/tasking-manager",
-      "ref": "v5.6.2",
-      "install": "sed -i 's/<=3.11\"/<3.12\"/' pyproject.toml\nuv sync --group test",
-      "note": "integration tests; CI runs in docker compose with example.env, so more env may be needed; anyio/pytest plugin deps unverified",
-      "postgres_image": "postgis/postgis:17-3.5"
-    },
-    {
       "python": "3.12",
       "workdir": ".",
       "prepare": "rm -f restai.db && python database.py",
@@ -1433,24 +1348,6 @@
       "python": "3.12",
       "workdir": ".",
       "prepare": "",
-      "pytest_args": "tests",
-      "postgres": true,
-      "env": {
-        "POSTGRES_USER": "postgres",
-        "POSTGRES_PASSWORD": "postgres",
-        "POSTGRES_DB": "postgres",
-        "PGPASSWORD": "postgres"
-      },
-      "name": "fastapi-sqla",
-      "repository": "dialoguemd/fastapi-sqla",
-      "ref": "v4.0.4",
-      "install": "uvx --with poetry-plugin-export poetry export --with dev --all-extras --without-hashes -o /tmp/req.txt && uv pip install -r /tmp/req.txt\necho \"PYTHONPATH=$PWD\" >> \"$GITHUB_ENV\"\nuv pip install --no-deps .\necho \"sqlalchemy_url=postgresql:/\"\"/$POSTGRES_USER:$POSTGRES_PASSWORD\"\"@127.0.0.1:5432/$POSTGRES_DB\" >> \"$GITHUB_ENV\"\necho '127.0.0.1 postgres' | sudo tee -a /etc/hosts",
-      "note": "no test workflow in repo; env var name from conftest; library suite"
-    },
-    {
-      "python": "3.12",
-      "workdir": ".",
-      "prepare": "",
       "pytest_args": "tests --ignore=tests/performance",
       "postgres": false,
       "env": {},
@@ -1459,25 +1356,6 @@
       "ref": "3.3.0",
       "install": "uv pip install -r requirements.txt -e . pytest httpx hypothesis jsonschema logicbank",
       "note": "core tests as CI, SQLite"
-    },
-    {
-      "python": "3.14",
-      "workdir": "backend",
-      "prepare": "",
-      "pytest_args": "-o addopts= -n 4 --dist loadfile --timeout=120 tests",
-      "postgres": true,
-      "env": {
-        "POSTGRES_USER": "freelingo_ci",
-        "POSTGRES_PASSWORD": "freelingo_ci",
-        "POSTGRES_DB": "freelingo_ci",
-        "DATABASE_URL": "sqlite+aiosqlite:///:memory:",
-        "SECRET_KEY": "ci-secret-key"
-      },
-      "name": "freelingo",
-      "repository": "artcc/freelingo",
-      "ref": "v1.14.85",
-      "install": "uv pip install -r requirements-dev.txt\nuv pip install pytest pytest-asyncio pytest-cov pytest-xdist pytest-timeout\necho \"TEST_POSTGRES_URL=postgresql+asyncpg:/\"\"/$POSTGRES_USER:$POSTGRES_PASSWORD\"\"@127.0.0.1:5432/$POSTGRES_DB\" >> \"$GITHUB_ENV\"",
-      "note": "full backend suite; mostly SQLite in memory"
     },
     {
       "python": "3.12",
@@ -1600,33 +1478,6 @@
       "note": "full suite on SQLite; LDAP tests may fail/skip; check run time"
     },
     {
-      "python": "3.14",
-      "workdir": ".",
-      "prepare": "touch /tmp/liveserver.log",
-      "pytest_args": "biweeklybudget/tests/acceptance/test_db_event_handlers.py biweeklybudget/tests/acceptance/test_budget_spending.py biweeklybudget/tests/acceptance/test_credit_payment.py",
-      "postgres": false,
-      "env": {
-        "DATABASE_PASSWORD": "dbroot",
-        "DATABASE_NAME": "budgettest",
-        "SETTINGS_MODULE": "biweeklybudget.tests.fixtures.test_settings",
-        "CI": "true",
-        "BIWEEKLYBUDGET_TEST_TIMESTAMP": "1501223084",
-        "MYSQL_HOST": "127.0.0.1",
-        "MYSQL_PORT": "3306",
-        "MYSQL_USER": "root",
-        "MYSQL_PASS": "dbroot",
-        "MYSQL_DBNAME": "budgettest",
-        "MYSQL_DBNAME_LEFT": "alembicLeft",
-        "BIWEEKLYBUDGET_LOG_FILE": "/tmp/liveserver.log"
-      },
-      "name": "biweeklybudget",
-      "repository": "jantman/biweeklybudget",
-      "ref": "2.0.0",
-      "install": "uv pip install -r requirements.txt pytest pytest-flask==1.3.0 pytest-timeout selenium pytest-selenium freezegun mock retrying alembic-verify==1.0.2 pymysql\nuv pip install -e .\necho \"DB_CONNSTRING=mysql+pymysql:/\"\"/root:$DATABASE_PASSWORD\"\"@127.0.0.1:3306/$DATABASE_NAME?charset=utf8mb4\" >> \"$GITHUB_ENV\"",
-      "note": "DB-level classes of acceptance dir (marked acceptance but no browser expected); CI uses MariaDB 10.4, MySQL 8.4 unverified",
-      "mysql": true
-    },
-    {
       "python": "3.13",
       "workdir": "backend",
       "prepare": "PGPASSWORD=zimpass psql -h 127.0.0.1 -U zimfarm -d zimtest -c 'DROP SCHEMA public CASCADE; CREATE SCHEMA public; CREATE EXTENSION IF NOT EXISTS \"uuid-ossp\";' && (cd src/zimfarm_backend && alembic upgrade head)",
@@ -1738,67 +1589,6 @@
       "note": "mostly mocked, only a few real-DB tests (skip without postgres); low value"
     },
     {
-      "python": "3.14",
-      "workdir": "apps",
-      "prepare": "",
-      "pytest_args": "",
-      "postgres": true,
-      "env": {
-        "POSTGRES_USER": "jumpserver",
-        "POSTGRES_PASSWORD": "jumpserver",
-        "POSTGRES_DB": "jumpserver"
-      },
-      "name": "jumpserver",
-      "repository": "jumpserver/jumpserver",
-      "ref": "v5.3.0",
-      "install": "sudo apt-get update -qq && sudo apt-get install -yqq default-libmysqlclient-dev libpq-dev libffi-dev libldap2-dev libsasl2-dev pkg-config libxml2-dev libxmlsec1-dev freetds-dev\n(cd .. && uv sync --frozen --no-group xpack --no-binary-package lxml --no-binary-package xmlsec && uv pip install pytest pytest-django)\nprintf 'SECRET_KEY: ci-dummy-secret-key-0123456789abcdefghij\\nBOOTSTRAP_TOKEN: ci-dummy-token-0123456789\\nDB_ENGINE: postgresql\\nDB_HOST: 127.0.0.1\\nDB_PORT: 5432\\nDB_USER: jumpserver\\nDB_PASSWORD: jumpserver\\nDB_NAME: jumpserver\\nREDIS_HOST: 127.0.0.1\\nREDIS_PORT: 6379\\n' > ../config.yml",
-      "note": "no test workflow upstream; very uncertain (system libs, settings, test discovery)",
-      "redis": true,
-      "test_command": "python manage.py test accounts assets authentication"
-    },
-    {
-      "python": "3.12",
-      "workdir": ".",
-      "prepare": "",
-      "pytest_args": "-n 4 api_tests/users api_tests/institutions api_tests/collections api_tests/comments",
-      "postgres": true,
-      "env": {
-        "POSTGRES_USER": "postgres",
-        "POSTGRES_PASSWORD": "postgres",
-        "POSTGRES_DB": "osf",
-        "OSF_DB_PASSWORD": "postgres",
-        "OSF_DB_PORT": "5432",
-        "GITHUB_ACTIONS": "true"
-      },
-      "name": "osf-io",
-      "repository": "CenterForOpenScience/osf.io",
-      "ref": "26.27.0",
-      "install": "sudo apt-get update -qq && sudo apt-get install -yqq libxml2-dev libxslt-dev libpq-dev\ncp website/settings/local-ci.py website/settings/local.py\ncp api/base/settings/local-ci.py api/base/settings/local.py\nuvx --with poetry-plugin-export poetry export --with dev --with addons --without-hashes -o /tmp/req.txt && uv pip install -r /tmp/req.txt\nuv pip install -U 'pytest>=8,<9' pytest-xdist\npython -m invoke ci-addon-settings",
-      "note": "API subset; no elasticsearch; dependency export may fail; settings --ds from pytest.ini; upstream locks pytest 7.4, upgraded to 8"
-    },
-    {
-      "python": "3.12.11",
-      "workdir": ".",
-      "prepare": "",
-      "pytest_args": "-n 4 usaspending_api/references/tests usaspending_api/accounts/tests usaspending_api/agency/tests",
-      "postgres": true,
-      "env": {
-        "POSTGRES_USER": "usaspending",
-        "POSTGRES_PASSWORD": "usaspender",
-        "POSTGRES_DB": "data_store_api",
-        "USASPENDING_DB_HOST": "127.0.0.1",
-        "USASPENDING_DB_PORT": "5432",
-        "USASPENDING_DB_USER": "usaspending",
-        "USASPENDING_DB_PASSWORD": "usaspender",
-        "ES_HOSTNAME": "http://usaspending-es:9200"
-      },
-      "name": "usaspending-api",
-      "repository": "fedspendingtransparency/usaspending-api",
-      "ref": "725adff877e1498be25b9f1bd2ba4f0e28259939",
-      "install": "uv pip install -e '.[dev]'\necho \"DATABASE_URL=postgres:/\"\"/$POSTGRES_USER:$POSTGRES_PASSWORD\"\"@127.0.0.1:5432/$POSTGRES_DB\" >> \"$GITHUB_ENV\"\necho \"BROKER_DB=postgres:/\"\"/$POSTGRES_USER:$POSTGRES_PASSWORD\"\"@127.0.0.1:5432/$POSTGRES_DB\" >> \"$GITHUB_ENV\"",
-      "note": "Django 5.2 on head (release tags are from 2021); requires-python ==3.12.11 (uv may refuse other patch); tests needing elasticsearch will fail"
-    },
-    {
       "python": "3.12",
       "workdir": ".",
       "prepare": "",
@@ -1812,21 +1602,6 @@
       "ref": "v26.1.2",
       "install": "printf 'mercurial==7.2.5\\n' > /tmp/ov.txt\nuv pip install --override /tmp/ov.txt -r requirements.txt -r lib/galaxy/dependencies/pinned-test-requirements.txt\nuv pip install pytest-xdist",
       "note": "ORM model + manager unit tests on SQLite; API suite needs full server, left out"
-    },
-    {
-      "python": "3.12",
-      "workdir": ".",
-      "prepare": "",
-      "pytest_args": "--with-db-init airflow-core/tests/unit/api_fastapi/core_api/routes/public/test_dags.py airflow-core/tests/unit/api_fastapi/core_api/routes/public/test_dag_run.py airflow-core/tests/unit/api_fastapi/core_api/routes/public/test_pools.py airflow-core/tests/unit/api_fastapi/core_api/routes/public/test_connections.py airflow-core/tests/unit/api_fastapi/core_api/routes/public/test_variables.py airflow-core/tests/unit/api_fastapi/core_api/routes/public/test_assets.py",
-      "postgres": false,
-      "env": {
-        "AIRFLOW_HOME": "/tmp/airflow_home"
-      },
-      "name": "airflow",
-      "repository": "apache/airflow",
-      "ref": "3.4.1",
-      "install": "sudo apt-get update -qq && sudo apt-get install -yqq libsqlite3-dev pkg-config libkrb5-dev libsasl2-dev libldap2-dev libssl-dev default-libmysqlclient-dev libxml2-dev libxmlsec1-dev\nuv sync --frozen --package apache-airflow-core",
-      "note": "public API route tests on SQLite; CI uses Breeze image, so local uv setup is unverified"
     }
   ]
 }

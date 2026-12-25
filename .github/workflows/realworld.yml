@@ -30,7 +30,7 @@ on:
   workflow_dispatch:
     inputs:
       suite:
-        description: "Which projects: the SQLAlchemy ones or the Django ones"
+        description: "Which projects: the SQLAlchemy ones, the Django ones or the wider scan"
         type: choice
         options: [sqlalchemy, django, scan]
         default: sqlalchemy
