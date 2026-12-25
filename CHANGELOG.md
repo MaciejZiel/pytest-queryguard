@@ -50,6 +50,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plugin's own lazy imports went through it, and with a patch that raises no
   test after it in that process was checked. Seen in the suite of
   djangopackages.
+- The search for a project's source packages closes the folders it reads. An
+  open one gave a `ResourceWarning` in whichever test was running when it was
+  collected, and with `filterwarnings = error` that test failed: 1 test of
+  fastapi-filter and 4 of Flask-Security.
+
 
 ## [1.4.0] - 2026-12-20
 
