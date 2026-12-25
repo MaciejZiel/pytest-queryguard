@@ -43,6 +43,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   number, or the option. See
   [Limitations](docs/limitations.md).
 
+### Fixed
+
+- `CREATE`, `ALTER` and `DROP` statements are not reported as a repeated
+  statement. A test that runs Alembic's batch migrations makes the same index
+  once per migration that copies its table: 25 findings in the suite of
+  codex-lb. Budgets still count them.
+
 ## [1.4.0] - 2026-12-20
 
 Baseline and budget output: `--queryguard-prune-baseline` removes the entries

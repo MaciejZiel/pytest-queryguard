@@ -27,7 +27,12 @@ from .findings import (
     KIND_REPEAT,
     KIND_WRITE_LOOP,
 )
-from .sqltext import is_transaction_control, is_write, skip_prefix
+from .sqltext import (
+    is_schema_change,
+    is_transaction_control,
+    is_write,
+    skip_prefix,
+)
 
 _STRING = re.compile(r"'(?:[^']|'')*'")
 _NUMBER = re.compile(r"(?<![\w.])\d+(?:\.\d+)?(?![\w.])")
@@ -1209,9 +1214,10 @@ def _repeat_groups(
 ) -> dict[str, list[StatementEvent]]:
     """The statements the repeat rules count, by normalized text.
 
-    Writes, transaction control (BEGIN, COMMIT, SAVEPOINT, ...) and schema
-    reflection are left out: a loop that commits each pass runs one BEGIN and
-    one COMMIT per pass. Budgets still count them.
+    Writes, transaction control (BEGIN, COMMIT, SAVEPOINT, ...), DDL and
+    schema reflection are left out: a loop that commits each pass runs one
+    BEGIN and one COMMIT per pass, and Alembic's batch mode makes a table's
+    indexes again in each migration that copies it. Budgets still count them.
     """
     groups: dict[str, list[StatementEvent]] = {}
     for stmt in _side(collector.statements, test_code):
@@ -1223,7 +1229,9 @@ def _repeat_groups(
     return {
         key: g
         for key, g in groups.items()
-        if not is_catalog_statement(key) and not _is_probe(key, g)
+        if not is_catalog_statement(key)
+        and not is_schema_change(g[0].sql)
+        and not _is_probe(key, g)
     }
 
 
