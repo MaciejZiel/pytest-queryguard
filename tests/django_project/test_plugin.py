@@ -809,3 +809,53 @@ def test_the_fixture_files_of_a_django_test_case_are_not_checked(
     result.assert_outcomes(passed=2, failed=1)
     result.stdout.fnmatch_lines(["*N+1 detected in setUpClass()"])
     result.stdout.no_fnmatch_line("*library_book_tags*")
+
+
+ASYNC_LINES = """
+import pytest
+from asgiref.sync import async_to_sync
+from tests.django_project.library.seed import seed
+from asynclib import count_by, count_each
+
+
+@pytest.fixture
+def seeded(db):
+    seed()
+
+
+def test_lines(seeded):
+    async def go():
+        await count_by("a")
+        await count_by("b")
+        await count_by("c")
+        await count_by("d")
+        await count_by("e")
+
+    async_to_sync(go)()
+
+
+def test_loop(seeded):
+    async_to_sync(count_each)("abcde")
+"""
+
+ASYNC_LIB = """
+from tests.django_project.library.models import Author
+
+
+async def count_by(name):
+    return await Author.objects.filter(name=name).acount()
+
+
+async def count_each(names):
+    return [await count_by(name) for name in names]
+"""
+
+
+def test_async_calls_on_separate_lines_are_no_loop(project: pytest.Pytester) -> None:
+    # the query runs in asgiref's thread, whose stack has no line of the test
+    project.makepyfile(asynclib=ASYNC_LIB, test_books=ASYNC_LINES)
+    result = _run(project, "--queryguard-mode=fail")
+    result.assert_outcomes(passed=1, failed=1)
+    result.stdout.fnmatch_lines(
+        ["*the same statement ran 5 times*", "FAILED*test_loop*"]
+    )

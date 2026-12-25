@@ -54,6 +54,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   open one gave a `ResourceWarning` in whichever test was running when it was
   collected, and with `filterwarnings = error` that test failed: 1 test of
   fastapi-filter and 4 of Flask-Security.
+- With Django's async ORM (`aget()`, `acount()`, `aexists()` ...), awaits on
+  separate lines are no longer reported as a loop. The query runs in asgiref's
+  thread, and the call path to the awaiting line was not carried into it, so
+  four calls of one method on four lines of an async test counted together.
+  Seen in the suite of django-organizations.
 
 
 ## [1.4.0] - 2026-12-20
