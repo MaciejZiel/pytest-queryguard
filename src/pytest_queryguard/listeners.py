@@ -12,6 +12,7 @@ from sqlalchemy import event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Mapper, ORMExecuteState, Session
 from sqlalchemy.orm.attributes import instance_state
+from sqlalchemy.orm.base import PASSIVE_NO_RESULT
 from sqlalchemy.pool import Pool
 
 from . import (
@@ -221,9 +222,14 @@ def flush_record(session: Any) -> _Written:
     # wrote. An object in dirty without a net change (an attribute set to
     # its own value) got no UPDATE, so a refresh of it reads back nothing.
     states = {instance_state(obj) for obj in session.new}
-    states.update(
-        instance_state(obj) for obj in session.dirty if session.is_modified(obj)
-    )
+    for obj in session.dirty:
+        state = instance_state(obj)
+        # The other side of a one-to-one set without loading it has an unknown
+        # old value, which is_modified() would fetch. A SELECT here, inside the
+        # flush, loads the objects being written a second time.
+        old = state.committed_state.values()
+        if any(value is PASSIVE_NO_RESULT for value in old) or session.is_modified(obj):
+            states.add(state)
     return _Written(states)
 
 

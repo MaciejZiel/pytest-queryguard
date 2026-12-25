@@ -43,6 +43,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   number, or the option. See
   [Limitations](docs/limitations.md).
 
+### Fixed
+
+- A test that patches `importlib.import_module` no longer stops the
+  measurement. The patch is still there when the test's measurement ends, the
+  plugin's own lazy imports went through it, and with a patch that raises no
+  test after it in that process was checked. Seen in the suite of
+  djangopackages.
+- The search for a project's source packages closes the folders it reads. An
+  open one gave a `ResourceWarning` in whichever test was running when it was
+  collected, and with `filterwarnings = error` that test failed: 1 test of
+  fastapi-filter and 4 of Flask-Security.
+- With Django's async ORM (`aget()`, `acount()`, `aexists()` ...), awaits on
+  separate lines are no longer reported as a loop. The query runs in asgiref's
+  thread, and the call path to the awaiting line was not carried into it, so
+  four calls of one method on four lines of an async test counted together.
+  Seen in the suite of django-organizations.
+- `CREATE`, `ALTER` and `DROP` statements are not reported as a repeated
+  statement. A test that runs Alembic's batch migrations makes the same index
+  once per migration that copies its table: 25 findings in the suite of
+  codex-lb. Budgets still count them.
+- A loop of an async test that awaits the application once per pass is the
+  test code's, as it is in a sync test: left out by default, a warning with
+  `queryguard_test_code = warn`. Only calls of plain functions were
+  recognised before. Seen in the suites of fastcrud, fastapi-template and
+  fastapi-boilerplate.
+- The plugin runs no `SELECT` of its own inside a flush. After a one-to-one
+  was set without loading its old value, the note of what the flush wrote
+  fetched that value; SQLAlchemy warned that the identity map already had the
+  object, and with warnings as errors the test failed or the measurement
+  stopped. Seen in the suite of Galaxy.
+
 ## [1.4.0] - 2026-12-20
 
 Baseline and budget output: `--queryguard-prune-baseline` removes the entries

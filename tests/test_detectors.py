@@ -1066,3 +1066,19 @@ def test_strict_reports_the_site_the_report_names() -> None:
     [f] = detect(c, relationship_threshold=2, repeat_threshold=5)
     assert isinstance(f, RelationshipFinding)
     assert f.first == READ_2
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "CREATE INDEX idx_logs_time ON logs (time)",
+        "create table _alembic_tmp_logs (id INTEGER NOT NULL)",
+        "-- batch\nDROP TABLE logs",
+        "ALTER TABLE _alembic_tmp_logs RENAME TO logs",
+    ],
+)
+def test_repeated_ddl_is_not_reported(sql: str) -> None:
+    """Migrations run in a test: a batch migration makes the indexes again."""
+    c = QueryCollector()
+    c.statements.extend(_stmts(sql, 6))
+    assert detect(c, relationship_threshold=2, repeat_threshold=5) == []

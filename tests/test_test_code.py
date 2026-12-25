@@ -894,3 +894,87 @@ def test_the_summary_names_five_tests_and_counts_the_rest() -> None:
         "  test_x.py::test_4",
         "  and 2 more",
     ]
+
+
+# ------------------------------------------------------------- async tests
+
+ASYNC_APP = """
+from qgmodels import Customer
+from sqlalchemy import select
+
+
+async def lookup(session, name):
+    return await session.scalar(select(Customer).where(Customer.name == name))
+
+
+async def lookups(session, names):
+    return [await lookup(session, name) for name in names]
+"""
+
+ASYNC_TEST = """
+import asyncio
+
+from ashop import lookup, lookups
+from qgmodels import Base
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.pool import StaticPool
+
+NAMES = ["c1", "c2", "c3", "c4", "c5", "c6"]
+
+
+async def one(session, names):
+    for name in names:
+        await lookup(session, name)
+
+
+async def some(session, names):
+    await lookups(session, names)
+
+
+def test_loop():
+    async def main():
+        engine = create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with AsyncSession(engine) as session, AsyncSession(engine) as other:
+            BODY
+        await engine.dispose()
+
+    asyncio.run(main())
+"""
+
+
+@pytest.mark.parametrize(
+    ("body", "reported"),
+    [
+        ("await one(session, NAMES)", False),
+        ("await asyncio.gather(one(session, NAMES), one(other, NAMES))", False),
+        ("await some(session, NAMES)", True),
+        # the statements of two calls of the application in turns: each is
+        # still one call, with a loop of its own
+        ("await asyncio.gather(some(session, NAMES), some(other, NAMES))", True),
+        (
+            "many = [AsyncSession(engine) for _ in range(300)]; "
+            + "await asyncio.gather(*[some(s, NAMES) for s in many])",
+            True,
+        ),
+    ],
+    ids=[
+        "test-loop",
+        "test-loops-in-turns",
+        "app-loop",
+        "app-loops-in-turns",
+        "many-app-loops-in-turns",
+    ],
+)
+def test_a_loop_of_awaits(project: Any, body: str, reported: bool) -> None:
+    project.makepyfile(ashop=ASYNC_APP, test_a=ASYNC_TEST.replace("BODY", body))
+    # a process of its own: pytester imports greenlet again for each session
+    # in this one, and the stack of the awaiting code is lost
+    result = project.runpytest_subprocess()
+    if reported:
+        result.assert_outcomes(failed=1)
+        result.stdout.fnmatch_lines(["*the same statement ran * times*"])
+    else:
+        result.assert_outcomes(passed=1)
+        result.stdout.fnmatch_lines(["*1 N+1 finding in test code left out*"])
