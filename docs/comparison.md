@@ -53,7 +53,7 @@ and [choosing](#choosing) have the details.
 
 | Tool | Version (release date) | First release on PyPI | Targets | License |
 |---|---|---|---|---|
-| pytest-queryguard | 1.4.0 (2026-12-20) | 2026-10-10 | SQLAlchemy 2; Django (since 1.1.0) | MIT |
+| pytest-queryguard | 1.5.0 (2026-12-25) | 2026-10-10 | SQLAlchemy 2; Django (since 1.1.0) | MIT |
 | [queryspy](https://github.com/sqla-native/queryspy) | 0.9.0 (2026-12-18) | 2026-08-04 | SQLAlchemy 2.0+, Python 3.11+ | MIT |
 | [pytest-querycount](https://github.com/ldavidsm/pytest-querycount) | 0.4.0 (2026-09-27) | 2026-09-27 | SQLAlchemy 2.x | MIT |
 | [nplusone](https://github.com/jmcarp/nplusone) | 1.0.0 (2018-05-21) | 2015-06-30 | Django, SQLAlchemy, Peewee | MIT |
