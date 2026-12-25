@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-25
+
+The set-up of unittest test cases is no longer part of the measured test, and
+the new option `queryguard_fixtures` checks fixtures and set-up methods on
+their own. The fixes come from running the plugin on the test suites of about
+100 open-source projects. Three of those bugs could change the result of a
+test: the plugin kept local variables of the application alive, so a Session
+could return an old object; and with warnings as errors, a folder left open or
+a `SELECT` inside a flush failed the test.
+
 ### Added
 
 - `queryguard_fixtures = warn` or `fail` (off by default) checks the setup of the project's own fixtures for N+1s, which were never looked at: a fixture that calls a view or a service with a lazy load in a loop passed. Each fixture is measured on its own and reported at the first test that used it, as `N+1 detected in the setup of fixture 'report'`. Rows a fixture seeds in its own code are test code and are not reported. The set-up methods are checked in the same way, under their own names: `setUp()`, `asyncSetUp()`, `setUpClass()` (with Django's `setUpTestData()`), `setup_method()`, `setup_class()`, `setup_function()` and `setup_module()`. See [Fixtures](https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#fixtures).
@@ -61,7 +71,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Seen in the suite of django-organizations.
 - `CREATE`, `ALTER` and `DROP` statements are not reported as a repeated
   statement. A test that runs Alembic's batch migrations makes the same index
-  once per migration that copies its table: 25 findings in the suite of
+  once per migration that copies its table: 115 findings in the suite of
   codex-lb. Budgets still count them.
 - A loop of an async test that awaits the application once per pass is the
   test code's, as it is in a sync test: left out by default, a warning with
@@ -3840,7 +3850,8 @@ First release.
 - An internal error disables the plugin with a single warning instead of
   failing the test suite.
 
-[Unreleased]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.0...v1.2.1
