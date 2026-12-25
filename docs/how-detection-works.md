@@ -198,6 +198,8 @@ statements: `BEGIN`, `COMMIT`, `ROLLBACK` (also `ROLLBACK TO SAVEPOINT`),
 `SAVEPOINT`, `RELEASE`, `START TRANSACTION` and `SET TRANSACTION`. A loop that
 commits on each pass runs one `BEGIN` and one `COMMIT` per pass, for example
 with SQLAlchemy's pysqlite `BEGIN` recipe, and that is not a query to batch.
+`CREATE`, `ALTER` and `DROP` are not counted either: migrations that a test
+runs make the same index or table more than once.
 Budgets (`max_queries`) still count these statements. Other `SET` statements
 (`SET search_path`, `SET LOCAL ...`) are counted like any statement, and so is
 a `BEGIN` that opens a block rather than a transaction (`BEGIN
@@ -247,8 +249,8 @@ which sends the value as a parameter. Budgets still count every probe.
 With `queryguard_small_repeat_threshold` set (off by default, for example
 `2`), a statement that ran at least that many times but fewer than the repeat
 threshold is reported too, if all of these hold: every run came from the same
-source line, every run had different parameters, the statement is not a write
-or transaction control, and it is not pagination (`OFFSET`, or `LIMIT` with a `>` or `<` condition on
+source line, every run had different parameters, the statement is not a write,
+transaction control or a schema change, and it is not pagination (`OFFSET`, or `LIMIT` with a `>` or `<` condition on
 a parameter) or a chunked `IN` load as described below.
 
 #### Pagination and chunks

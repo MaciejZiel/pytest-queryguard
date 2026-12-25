@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import contextlib
 import glob
-import importlib
 import importlib.metadata
 import os
 import shlex
@@ -13,6 +12,10 @@ import warnings as std_warnings
 from collections.abc import Callable, Generator, Iterable, Sequence
 from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
+
+# bound here: a test may patch importlib.import_module, and the patch is still
+# there when its measurement ends
+from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -134,7 +137,7 @@ def _sqlalchemy_check(name: str) -> Any:
     They import SQLAlchemy; a project that does not switch them on (or uses
     only Django) never imports it through them.
     """
-    return importlib.import_module(f"pytest_queryguard.{name}")
+    return import_module(f"pytest_queryguard.{name}")
 
 
 _MODES = ("fail", "warn", "off")
@@ -1357,7 +1360,7 @@ def _configure(config: pytest.Config) -> None:
         # it is imported here, outside them, as before SQLAlchemy was loaded
         # only when the project imports it (backends._sqlalchemy).
         with contextlib.suppress(ImportError):
-            importlib.import_module("sqlalchemy.orm")
+            import_module("sqlalchemy.orm")
     config.stash[_outer_stopped] = indexes.swap_stopped(None)
     config.stash[_outer_catalog_error] = indexes.swap_catalog_error(None)
     config.stash[_outer_no_plpgsql] = indexes.swap_no_plpgsql(indexes.EngineSet())

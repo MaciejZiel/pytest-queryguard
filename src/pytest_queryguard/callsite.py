@@ -457,10 +457,41 @@ def _site_origin(
             site = _site(frame, sites)
         if not walking:
             return site, NO_ORIGIN  # found above the test: no call path
-        return site, _origin(frame, library, parents, first)
+        origin = _origin(frame, library, parents, first)
+        if handed and _handover_origin is not None:
+            awaited = _handover_origin()
+            if awaited is not None:
+                origin = _joined(awaited, origin, first, frame)
+        return site, origin
     if skipped is not None and sites is not None:
         return _site(skipped, sites), NO_ORIGIN
     return None, NO_ORIGIN
+
+
+def _joined(
+    awaited: Origin, waiting: Origin, first: FrameType, start: FrameType
+) -> Origin:
+    """The origin of a call that a coroutine handed over to this thread.
+
+    ``awaited`` is that of the coroutine, up to its event loop; ``waiting``
+    that of the frames of this thread below the call, which wait for the loop
+    (asgiref's ``async_to_sync()`` runs it in another thread, and the calls it
+    hands over in this one). ``first`` and ``start`` as in _callee. When the
+    coroutine has no line of the test above it, the test is in ``waiting``.
+    """
+    path = _intern(((awaited.path or ()) + (waiting.path or ()))[:_MAX_ENTRY_LINES])
+    if awaited.test_code or awaited.entry is not None:
+        test = awaited.test_code and waiting.test_code
+        return awaited._replace(path=path, test_code=test)
+    if not waiting.test_code:
+        return waiting._replace(path=path)
+    # the test's line called async_to_sync()
+    call = None
+    if _track_calls:
+        callee = _callee(first, start)
+        if callee is not None:
+            call = _call_number(callee, start)
+    return Origin(path, waiting.path, False, call)
 
 
 def _origin(
@@ -507,20 +538,20 @@ def _origin(
     signature = tuple(key)
     known = _origins.get(signature)
     if known is not None:
-        _, origin, call = known
+        _, origin, call, caller = known
     else:
-        origin, call = _classify_frames(frames, library)
+        origin, call, caller = _classify_frames(frames, library)
         if len(_origins) >= _MAX_ORIGINS:
             _origins.clear()
-        _origins[signature] = (tuple(f.f_code for f in frames), origin, call)
+        _origins[signature] = (tuple(f.f_code for f in frames), origin, call, caller)
     if call is None or not _track_calls:
         return origin
     if call == _CALLEE:
         callee = _callee(first, start)
         if callee is None:
             return origin
-        return origin._replace(call=_call_number(callee))
-    return origin._replace(call=_call_number(frames[call]))
+        return origin._replace(call=_call_number(callee, start))
+    return origin._replace(call=_call_number(frames[call], frames[caller]))
 
 
 # Origin.call of a test line that called an installed application (or a
@@ -533,14 +564,14 @@ def _callee(first: FrameType | None, start: FrameType) -> FrameType | None:
     """The frame of the call that ``start``, a line of test code, made on the
     way to ``first``: the outermost frame between them that is not of a test
     tool (_TEST_LIBRARIES). None when ``start`` is in another greenlet, or
-    the frame is a generator or coroutine (see _classify_frames)."""
+    the frame is a generator (see _classify_frames)."""
     found: FrameType | None = None
     frame = first
     while frame is not None and frame is not start:
         if not _test_tool(frame.f_code.co_filename):
             found = frame
         frame = frame.f_back
-    if frame is None or found is None or found.f_code.co_flags & _SUSPENDABLE:
+    if frame is None or found is None or found.f_code.co_flags & _GENERATOR:
         return None
     return found
 
@@ -564,9 +595,10 @@ def _test_tool(filename: str) -> bool:
 # (queryguard_test_code "off" or "warn"; set_track_calls).
 _track_calls = False
 # The frame of the last call that test code made into the application, per
-# thread, with its number (see _call_number). Kept until the next call or the
+# thread (of a coroutine: per calling frame), with its number (see _call_number). Kept until the next call or the
 # end of the measurement (end_measurement): while it is here its id is not
-# reused by the frame of the next call. It keeps that frame's locals alive
+# reused by the frame of the next call (none is dropped before: a call that
+# goes on would get a second number). It keeps that frame's locals alive
 # that long, which a test that checks an object is collected right after the
 # call could notice; no other reference to a frame is kept.
 _calls: dict[int, tuple[FrameType, int]] = {}
@@ -581,34 +613,40 @@ def set_track_calls(on: bool) -> bool:
     return old
 
 
-def _call_number(frame: FrameType) -> int:
+def _call_number(frame: FrameType, caller: FrameType) -> int:
     """The number of the call whose frame is ``frame``: the same for every
     statement of one call, a new one for the next call (the next pass of a
     loop in the test).
 
     Calls of plain functions nest, so the calls of one thread never
-    interleave: keeping the last one is enough. A generator or coroutine,
-    whose frame is suspended and resumed, is never a call here
-    (_classify_frames).
+    interleave: keeping the last one is enough. The calls of coroutines
+    interleave (two tasks of the test), but ``caller``, the test's frame,
+    awaits one at a time: keeping the last one of each caller is enough. The
+    id of a caller that is gone may be another's; its call has another frame.
+    A generator is never a call here (_classify_frames).
     """
-    thread = threading.get_ident()
-    last = _calls.get(thread)
+    if frame.f_code.co_flags & inspect.CO_COROUTINE:
+        key = id(caller)
+    else:
+        key = threading.get_ident()
+    last = _calls.get(key)
     if last is not None and last[0] is frame:
         return last[1]
     number = next(_call_numbers)
-    _calls[thread] = (frame, number)
+    _calls[key] = (frame, number)
     return number
 
 
 def _classify_frames(
     frames: list[FrameType], library: bool
-) -> tuple[Origin, int | None]:
-    """The origin of ``frames`` (see ``_origin``), innermost first, and the
+) -> tuple[Origin, int | None, int]:
+    """The origin of ``frames`` (see ``_origin``), innermost first, the
     index in ``frames`` of the frame of the call that test code made into the
     application: the frame the innermost line of ``entry`` called, past the
     frames of test tools (factory_boy's ``create_batch()`` makes a call per
     object). _CALLEE when that frame is inward of ``frames`` (the test's
-    line called an installed package), None when there is no ``entry``."""
+    line called an installed package), None when there is no ``entry``. Last
+    the index of the frame of that innermost line."""
     lines: list[tuple[str, int, int, bool]] = []
     entry: list[tuple[str, int, int, bool]] = []  # the test lines since the last other
     first_entry = 0  # the index of the innermost frame of ``entry``
@@ -651,13 +689,13 @@ def _classify_frames(
                     first_entry = index
                 entry.append(line)
     if not lines:
-        return NO_ORIGIN, None
+        return NO_ORIGIN, None, 0
     if test or not entry:
-        return Origin(_intern(tuple(lines)), None, test), None
+        return Origin(_intern(tuple(lines)), None, test), None, 0
     if first_entry == 0:
         # the test's line called the installed package between it and the
         # statement directly: that call is inward of these frames
-        return Origin(_intern(tuple(lines)), _intern(tuple(entry)), False), _CALLEE
+        return Origin(_intern(tuple(lines)), _intern(tuple(entry)), False), _CALLEE, 0
     call = next(
         (
             i
@@ -666,19 +704,21 @@ def _classify_frames(
         ),
         None,
     )
-    # a generator or coroutine is resumed by each pass of the loop that reads
-    # it: one call of the application, whatever the test's loop does
-    if call is not None and frames[call].f_code.co_flags & _SUSPENDABLE:
+    # a generator is resumed by each pass of the loop that reads it: one call
+    # of the application, whatever the test's loop does
+    if call is not None and frames[call].f_code.co_flags & _GENERATOR:
         call = None
-    return Origin(_intern(tuple(lines)), _intern(tuple(entry)), False), call
+    return (
+        Origin(_intern(tuple(lines)), _intern(tuple(entry)), False),
+        call,
+        first_entry,
+    )
 
 
-_SUSPENDABLE = (
-    inspect.CO_GENERATOR
-    | inspect.CO_COROUTINE
-    | inspect.CO_ASYNC_GENERATOR
-    | inspect.CO_ITERABLE_COROUTINE
+_GENERATOR = (
+    inspect.CO_GENERATOR | inspect.CO_ASYNC_GENERATOR | inspect.CO_ITERABLE_COROUTINE
 )
+_SUSPENDABLE = _GENERATOR | inspect.CO_COROUTINE
 
 
 def _installed_top(filename: str) -> str | None:
@@ -692,9 +732,11 @@ def _installed_top(filename: str) -> str | None:
 
 # (library, id(code), f_lasti, ...) of the frames from the first application
 # frame up to the test -> (their code objects, the Origin, the index of the
-# call's frame), see _origin. Kept across measurements; emptied when the test
+# call's frame, that of the test's), see _origin. Kept across measurements; emptied when the test
 # code changes, and all at once when full.
-_origins: dict[tuple[object, ...], tuple[tuple[CodeType, ...], Origin, int | None]] = {}
+_origins: dict[
+    tuple[object, ...], tuple[tuple[CodeType, ...], Origin, int | None, int]
+] = {}
 # A suite runs a few thousand distinct stacks; kept across tests, so the
 # stacks of each test are classified once (django-cms: 57 % misses at 1024
 # when it was emptied for every test).
@@ -986,7 +1028,8 @@ def _source_packages(folder: str) -> set[str]:
     """The modules and packages (a folder with ``.py`` files) in ``folder``."""
     names: set[str] = set()
     try:
-        entries = list(os.scandir(folder))
+        with os.scandir(folder) as found:
+            entries = list(found)
     except OSError:
         return names
     for item in entries:
@@ -1002,9 +1045,12 @@ def _source_packages(folder: str) -> set[str]:
 
 def _has_python(folder: str) -> bool:
     try:
-        return any(
-            entry.name.endswith(".py") or entry.is_dir() for entry in os.scandir(folder)
-        )
+        # closed also when any() stops early: an open iterator is a
+        # ResourceWarning in some later test of the user's
+        with os.scandir(folder) as entries:
+            return any(
+                entry.name.endswith(".py") or entry.is_dir() for entry in entries
+            )
     except OSError:
         return False
 
@@ -1309,6 +1355,7 @@ _special_files: frozenset[str] = frozenset()
 # it called, or None when that is not known.
 _view_of: Callable[[FrameType], tuple[str, int, str] | None] | None = None
 _handover_site: Callable[[], CallSite | None] | None = None
+_handover_origin: Callable[[], Origin | None] | None = None
 # (view, the line that made the request) -> CallSite, as _sites
 _view_sites: dict[object, CallSite] = {}
 # The last view call site found: (the _DISPATCH frame, the sites cache, the
@@ -1324,6 +1371,7 @@ def register_frames(
     view_of: Callable[[FrameType], tuple[str, int, str] | None],
     handovers: Iterable[CodeType],
     handover_site: Callable[[], CallSite | None],
+    handover_origin: Callable[[], Origin | None],
 ) -> None:
     """Frames of a web framework that the walks for the call site treat apart.
 
@@ -1332,9 +1380,10 @@ def register_frames(
     ``view_of`` gives the view a ``dispatch`` frame called: the view, not
     the middleware, is the call site of a statement no line of the project
     runs. Past a frame of ``handovers`` the call site is ``handover_site()``
-    when it gives one (see _special).
+    when it gives one (see _special), and ``handover_origin()`` is the first
+    part of the origin (see _joined).
     """
-    global _view_of, _handover_site, _special_files
+    global _view_of, _handover_site, _handover_origin, _special_files
     _special.clear()
     for kind, codes in (
         (_DISPATCH, dispatch),
@@ -1345,6 +1394,7 @@ def register_frames(
     _special_files = frozenset(code.co_filename for code, _ in _special.values())
     _view_of = view_of
     _handover_site = handover_site
+    _handover_origin = handover_origin
     _kinds.clear()
 
 
