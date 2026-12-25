@@ -32,7 +32,7 @@ on:
       suite:
         description: "Which projects: the SQLAlchemy ones or the Django ones"
         type: choice
-        options: [sqlalchemy, django]
+        options: [sqlalchemy, django, scan]
         default: sqlalchemy
       projects:
         description: "Projects to run, comma-separated names from the suite's projects file (empty: all)"
@@ -83,7 +83,7 @@ jobs:
         id: matrix
         env:
           FILTER: ${{ inputs.projects }}
-          FILE: ${{ inputs.suite == 'django' && 'scripts/realworld_django_projects.json' || 'scripts/realworld_projects.json' }}
+          FILE: ${{ inputs.suite == 'scan' && 'scripts/realworld_scan_projects.json' || inputs.suite == 'django' && 'scripts/realworld_django_projects.json' || 'scripts/realworld_projects.json' }}
         run: |
           matrix=$(jq -c --arg filter "$FILTER" '
             ($filter | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(. != ""))) as $names
@@ -144,14 +144,18 @@ jobs:
           POSTGRES_USER: ${{ matrix.env.POSTGRES_USER }}
           POSTGRES_PASSWORD: ${{ matrix.env.POSTGRES_PASSWORD }}
           POSTGRES_DB: ${{ matrix.env.POSTGRES_DB }}
+          IMAGE: ${{ matrix.postgres_image || 'postgres:17' }}
         run: |
           docker run -d --name realworld-postgres -p 127.0.0.1:5432:5432 \
-            -e POSTGRES_USER -e POSTGRES_PASSWORD -e POSTGRES_DB postgres:17
+            -e POSTGRES_USER -e POSTGRES_PASSWORD -e POSTGRES_DB "$IMAGE"
           for _ in $(seq 1 60); do
             docker exec realworld-postgres pg_isready -h localhost -U "$POSTGRES_USER" && break
             sleep 1
           done
           docker exec realworld-postgres pg_isready -h localhost -U "$POSTGRES_USER"
+      - name: Start Redis
+        if: matrix.redis
+        run: docker run -d --name realworld-redis -p 127.0.0.1:6379:6379 redis:7
       # MySQL for a project with "mysql": true; its env names the root password
       # (DATABASE_PASSWORD) and the database (DATABASE_NAME) the tests use
       - name: Start MySQL

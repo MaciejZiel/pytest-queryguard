@@ -1,0 +1,450 @@
+{
+  "_comment": "Projects of the 100-project scan (2026-12-25).",
+  "projects": [
+    {
+      "python": "3.12",
+      "workdir": "netbox",
+      "prepare": "",
+      "pytest_args": "--ds=netbox.settings -n 4 circuits/tests tenancy/tests virtualization/tests vpn/tests wireless/tests users/tests",
+      "postgres": true,
+      "env": {
+        "NETBOX_CONFIGURATION": "netbox.configuration_testing",
+        "POSTGRES_USER": "netbox",
+        "POSTGRES_PASSWORD": "netbox",
+        "POSTGRES_DB": "netbox"
+      },
+      "name": "netbox",
+      "repository": "netbox-community/netbox",
+      "ref": "v4.7.8",
+      "install": "sed -i 's/^psycopg\\[c,pool\\]==/psycopg[binary,pool]==/' requirements.txt\nuv pip install -r requirements.txt -r requirements_testing.txt pytest pytest-django pytest-xdist\npython netbox/manage.py collectstatic --no-input",
+      "note": "Subset of apps; full suite too long. CI uses manage.py test, so pytest collection may need tweaks.",
+      "redis": true
+    },
+    {
+      "python": "3.12",
+      "workdir": ".",
+      "prepare": "",
+      "pytest_args": "--ds=wagtail.test.settings -n 4 -o python_files=test*.py wagtail/admin/tests/pages wagtail/tests wagtail/api wagtail/snippets/tests",
+      "postgres": false,
+      "env": {
+        "DATABASE_ENGINE": "django.db.backends.sqlite3"
+      },
+      "name": "wagtail",
+      "repository": "wagtail/wagtail",
+      "ref": "v8.1.1",
+      "install": "uv pip install -e '.[testing]' pytest pytest-django pytest-xdist",
+      "note": "CI uses runtests.py (sqlite); pytest over selected dirs, some tests may depend on runtests env."
+    },
+    {
+      "python": "3.12",
+      "workdir": ".",
+      "prepare": "",
+      "pytest_args": "tests",
+      "postgres": false,
+      "env": {},
+      "name": "django-ninja",
+      "repository": "vitalik/django-ninja",
+      "ref": "v1.8.0",
+      "install": "uv sync --frozen --no-default-groups --group test",
+      "note": "Whole tests dir; only part hits the DB."
+    },
+    {
+      "python": "3.12",
+      "workdir": ".",
+      "prepare": "mkdir -p /tmp/wger-test; rm -f database.sqlite",
+      "pytest_args": "--ds=settings.ci -n 4 -o python_files=test*.py wger/core wger/manager wger/nutrition",
+      "postgres": false,
+      "env": {
+        "DJANGO_SETTINGS_MODULE": "settings.ci",
+        "DJANGO_MEDIA_ROOT": "/tmp/wger-test"
+      },
+      "name": "wger",
+      "repository": "wger-project/wger",
+      "ref": "2.7",
+      "install": "uv sync --group dev\nuv pip install pytest pytest-django pytest-xdist",
+      "note": "sqlite, settings.ci"
+    },
+    {
+      "python": "3.12",
+      "workdir": ".",
+      "prepare": "",
+      "pytest_args": "--ds=hc.settings -n 4 -o python_files=test*.py hc",
+      "postgres": false,
+      "env": {
+        "SECRET_KEY": "dummy-key"
+      },
+      "name": "healthchecks",
+      "repository": "healthchecks/healthchecks",
+      "ref": "v5.1",
+      "install": "sudo apt-get update -qq && sudo apt-get install -yqq libcurl4-openssl-dev libssl-dev\nuv pip install -r requirements.txt -r requirements-dev.txt pytest pytest-django pytest-xdist",
+      "note": "sqlite, whole suite"
+    },
+    {
+      "python": "3.12",
+      "workdir": ".",
+      "prepare": "",
+      "pytest_args": "-n 4 files migrationservice identity_providers actions users tests",
+      "postgres": true,
+      "env": {
+        "TESTING": "True",
+        "POSTGRES_USER": "mediacms",
+        "POSTGRES_PASSWORD": "mediacms",
+        "POSTGRES_DB": "mediacms"
+      },
+      "name": "mediacms",
+      "repository": "mediacms-io/mediacms",
+      "ref": "v9.10.3",
+      "install": "sudo apt-get update -qq && sudo apt-get install -yqq ffmpeg pkg-config libxml2-dev libxmlsec1-dev libxmlsec1-openssl\nuv pip install --no-binary lxml --no-binary xmlsec -r requirements-dev.txt pytest",
+      "note": "cms.test_settings, DB creds hardcoded; CI runs inside docker so some media tests may fail on missing tools.",
+      "redis": true
+    },
+    {
+      "python": "3.12",
+      "workdir": "project",
+      "prepare": "",
+      "pytest_args": "tests",
+      "postgres": false,
+      "env": {
+        "DB_ENGINE": "sqlite3",
+        "DB_NAME": ":memory:"
+      },
+      "name": "django-silk",
+      "repository": "django-commons/django-silk",
+      "ref": "5.6.0",
+      "install": "uv pip install -r ../requirements.txt\nuv pip install -e '..[formatting]' pytest pytest-django pytest-cov",
+      "note": "sqlite; ini with --cov is in the repo root."
+    },
+    {
+      "python": "3.12",
+      "workdir": "src/backend/InvenTree",
+      "prepare": "rm -rf /tmp/inv && mkdir -p /tmp/inv/media /tmp/inv/static /tmp/inv/backup",
+      "pytest_args": "",
+      "postgres": false,
+      "env": {
+        "INVENTREE_DB_ENGINE": "sqlite3",
+        "INVENTREE_DB_NAME": "/tmp/inv/db.sqlite3",
+        "INVENTREE_MEDIA_ROOT": "/tmp/inv/media",
+        "INVENTREE_STATIC_ROOT": "/tmp/inv/static",
+        "INVENTREE_BACKUP_DIR": "/tmp/inv/backup",
+        "INVENTREE_SITE_URL": "http://localhost:8000",
+        "INVENTREE_PLUGINS_ENABLED": "true",
+        "INVENTREE_CONSOLE_LOG": "false",
+        "INVENTREE_DEBUG": "true"
+      },
+      "name": "inventree",
+      "repository": "inventree/InvenTree",
+      "ref": "1.7.8",
+      "install": "sudo apt-get update -qq && sudo apt-get install -yqq gettext poppler-utils libldap2-dev libsasl2-dev\nuv pip install -r src/backend/requirements.txt\nuv pip install -r src/backend/requirements-dev.txt",
+      "note": "Django runner on a subset of apps (CI runs all via invoke); slow migrations, time limit is a risk.",
+      "test_command": "python manage.py test company build stock --exclude-tag migration_test --exclude-tag performance_test"
+    },
+    {
+      "python": "3.12",
+      "workdir": "src",
+      "prepare": "",
+      "pytest_args": "--ds=config.test_settings -n 4 app/tests users/tests integrations/tests lists/tests events/tests",
+      "postgres": false,
+      "env": {
+        "SECRET": "dummy"
+      },
+      "name": "yamtrack",
+      "repository": "FuzzyGrim/Yamtrack",
+      "ref": "v0.26.3",
+      "install": "uv sync --frozen --no-default-groups --group test\nuv pip install pytest pytest-django pytest-xdist",
+      "note": "Some tests call external APIs and will fail without keys; playwright tests under app may fail.",
+      "redis": true
+    },
+    {
+      "python": "3.12",
+      "workdir": ".",
+      "prepare": "",
+      "pytest_args": "-n 4 tests --ignore=tests/e2e",
+      "postgres": false,
+      "env": {},
+      "name": "django-oauth-toolkit",
+      "repository": "django-oauth/django-oauth-toolkit",
+      "ref": "3.4.2",
+      "install": "uv pip install -e '.[test]'",
+      "note": "sqlite, repo pytest config"
+    },
+    {
+      "python": "3.12",
+      "workdir": ".",
+      "prepare": "",
+      "pytest_args": "--ds=settings -o pythonpath=tests -o python_files=test*.py tests/core",
+      "postgres": false,
+      "env": {},
+      "name": "django-import-export",
+      "repository": "django-import-export/django-import-export",
+      "ref": "4.4.8",
+      "install": "uv pip install -e '.[tests]' pytest pytest-django",
+      "note": "sqlite; CI uses tests/manage.py test core"
+    },
+    {
+      "python": "3.12",
+      "workdir": "web",
+      "prepare": "",
+      "pytest_args": "tests",
+      "postgres": true,
+      "env": {
+        "POSTGRES_USER": "app",
+        "POSTGRES_PASSWORD": "dummypass",
+        "POSTGRES_DB": "app",
+        "DJANGO_SETTINGS_MODULE": "opencve.conf.settings"
+      },
+      "name": "opencve",
+      "repository": "opencve/opencve",
+      "ref": "v3.1.0",
+      "install": "cp opencve/conf/settings.py.example opencve/conf/settings.py\nuv pip install -r requirements.txt -r tests/requirements.txt\necho \"OPENCVE_DATABASE_URL=postgresql:/\"\"/$POSTGRES_USER:$POSTGRES_PASSWORD\"\"@127.0.0.1:5432/$POSTGRES_DB\" >> \"$GITHUB_ENV\"",
+      "note": "web tests only",
+      "redis": true
+    },
+    {
+      "python": "3.12",
+      "workdir": ".",
+      "prepare": "",
+      "pytest_args": "--ds=dojo.settings.settings -n 4 -o python_files=test*.py unittests/test_rest_framework.py unittests/test_apiv2_metadata.py unittests/test_apiv2_methods.py unittests/test_apiv2_notifications.py unittests/test_apiv2_user.py",
+      "postgres": true,
+      "env": {
+        "POSTGRES_USER": "app",
+        "POSTGRES_PASSWORD": "dummypass",
+        "POSTGRES_DB": "app",
+        "DD_DATABASE_ENGINE": "django.db.backends.postgresql",
+        "DD_DATABASE_HOST": "127.0.0.1",
+        "DD_DATABASE_PORT": "5432",
+        "DD_DATABASE_NAME": "app",
+        "DD_TEST_DATABASE_NAME": "test_app",
+        "DD_DATABASE_USER": "app",
+        "DD_DATABASE_PASSWORD": "dummypass",
+        "DD_SECRET_KEY": "dummy",
+        "DD_CREDENTIAL_AES_256_KEY": "dummydummydummydummydummydummydu",
+        "DD_CELERY_BROKER_SCHEME": "memory",
+        "DD_CELERY_BROKER_PATH": "",
+        "DD_CELERY_BROKER_URL": "",
+        "DD_CACHE_URL": ""
+      },
+      "name": "django-defectdojo",
+      "repository": "DefectDojo/django-DefectDojo",
+      "ref": "3.6.201",
+      "install": "sudo apt-get update -qq && sudo apt-get install -yqq libcurl4-openssl-dev libssl-dev libpq-dev\nuv pip install -r requirements.txt pytest pytest-django pytest-xdist",
+      "note": "Small API subset of unittests; postgres; schema_snapshot step of CI skipped (plain migrations, slow). Check file names/migrate time."
+    },
+    {
+      "python": "3.14",
+      "workdir": "server",
+      "prepare": "touch /tmp/email-renderer",
+      "pytest_args": "-n 4 -p no:split -p no:sugar -p no:cov -p no:codspeed -p no:locust -m not(tinybird)and(not(benchmark)) tests/checkout tests/subscription tests/order tests/customer_portal tests/product tests/benefit",
+      "postgres": true,
+      "env": {
+        "POSTGRES_USER": "polar",
+        "POSTGRES_PASSWORD": "polar",
+        "POSTGRES_DB": "polar_test",
+        "POLAR_ENV": "testing",
+        "POLAR_EMAIL_RENDERER_BINARY_PATH": "/tmp/email-renderer",
+        "POLAR_TEST_XDIST": "true"
+      },
+      "name": "polar",
+      "repository": "polarsource/polar",
+      "ref": "2b2362465db97e851e7894cabcde5e3406a09eed",
+      "install": "uv sync --frozen --dev && uv pip install pytest-xdist",
+      "note": "API/service dirs only; CI uses postgres 18 and its own sharding instead of xdist; may need trimming for time. -m written without spaces",
+      "redis": true
+    },
+    {
+      "python": "3.12",
+      "workdir": ".",
+      "prepare": "CONFIG=tests/test.env alembic upgrade head",
+      "pytest_args": "tests",
+      "postgres": true,
+      "env": {
+        "POSTGRES_USER": "test",
+        "POSTGRES_PASSWORD": "test",
+        "POSTGRES_DB": "test",
+        "GITHUB_ACTIONS_TEST": "true"
+      },
+      "name": "simplelogin",
+      "repository": "simple-login/app",
+      "ref": "v4.85.4",
+      "install": "sudo apt-get update -qq && sudo apt-get install -yqq libre2-dev libpq-dev\nuv sync --frozen --all-extras\nbash scripts/generate-build-info.sh $(git rev-parse HEAD) ci || true\necho \"DB_URI=postgresql:/\"\"/$POSTGRES_USER:$POSTGRES_PASSWORD\"\"@127.0.0.1:5432/$POSTGRES_DB\" >> \"$GITHUB_ENV\"",
+      "note": "full suite as CI; DB_URI env overrides port 15432 in tests/test.env",
+      "redis": true
+    },
+    {
+      "python": "3.12",
+      "workdir": ".",
+      "prepare": "",
+      "pytest_args": "-n 4 tests/integration tests/unit/mcpgateway/db",
+      "postgres": false,
+      "env": {
+        "JWT_SECRET_KEY": "ci-test-jwt-secret-DO-NOT-USE-IN-PRODUCTION-this-is-only-for-ci-pytest",
+        "AUTH_ENCRYPTION_SECRET": "ci-test-enc-secret-DO-NOT-USE-IN-PRODUCTION-this-is-only-for-ci-pytest",
+        "PLATFORM_ADMIN_PASSWORD": "ci-test-admin-P@ssw0rd-DO-NOT-USE-IN-PRODUCTION",
+        "DEFAULT_USER_PASSWORD": "ci-test-user-P@ssw0rd-DO-NOT-USE-IN-PRODUCTION"
+      },
+      "name": "mcp-context-forge",
+      "repository": "IBM/mcp-context-forge",
+      "ref": "v1.1.4",
+      "install": "uv sync --frozen --extra plugins --extra llmchat",
+      "note": "SQLite; integration + db unit dirs. CI runs py3.14 with rstest"
+    },
+    {
+      "python": "3.12",
+      "workdir": ".",
+      "prepare": "rm -f tests/app.db",
+      "pytest_args": "tests --ignore=tests/security/test_auth_ldap.py",
+      "postgres": false,
+      "env": {},
+      "name": "flask-appbuilder",
+      "repository": "dpgaspar/Flask-AppBuilder",
+      "ref": "v5.3.1",
+      "install": "sudo apt-get update -qq && sudo apt-get install -yqq libldap2-dev libsasl2-dev libssl-dev libmysqlclient-dev unixodbc-dev pkg-config\nuv pip install -r requirements/base.txt -r requirements/extra.txt -r requirements/tests.txt\nuv pip install --no-deps -e .\nuv pip install pytest",
+      "note": "CI uses nose2; pytest runs the same unittest classes on SQLite; LDAP server absent, so LDAP tests may fail"
+    },
+    {
+      "python": "3.13",
+      "workdir": ".",
+      "prepare": "",
+      "pytest_args": "-n 4 tests/integration",
+      "postgres": false,
+      "env": {},
+      "name": "codex-lb",
+      "repository": "Soju06/codex-lb",
+      "ref": "v1.24.0",
+      "install": "uv sync --frozen --dev",
+      "note": "SQLite; integration dir only; CI splits it into shards, may be close to the time limit"
+    },
+    {
+      "python": "3.12",
+      "workdir": ".",
+      "prepare": "",
+      "pytest_args": "-n 4 tests/unit/api tests/unit/test_admin_org_domains_service.py tests/unit/test_admin_registry_service.py tests/unit/test_admin_users_service.py tests/unit/test_agent_catalog_service.py tests/unit/test_agent_folders_service.py tests/unit/test_agent_preset_service.py tests/unit/test_agent_tags_service.py tests/unit/test_approvals_service.py tests/unit/test_authz_membership_service.py tests/unit/test_case_attachments_service.py",
+      "postgres": true,
+      "env": {
+        "POSTGRES_USER": "postgres",
+        "POSTGRES_PASSWORD": "postgres",
+        "POSTGRES_DB": "postgres",
+        "TRACECAT__DB_ENCRYPTION_KEY": "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=",
+        "TRACECAT__SERVICE_KEY": "test-service-key",
+        "TRACECAT__SIGNING_SECRET": "test-signing-secret"
+      },
+      "name": "tracecat",
+      "repository": "TracecatHQ/tracecat",
+      "ref": "1.6.0",
+      "install": "uv sync --frozen && uv pip install pytest-xdist",
+      "note": "DB service tests + api; no minio/temporal here, a few may fail",
+      "redis": true,
+      "postgres_image": "pgvector/pgvector:pg17"
+    },
+    {
+      "python": "3.14",
+      "workdir": "backend",
+      "prepare": "cp -n config/.env.example config/.env || true",
+      "pytest_args": "tests",
+      "postgres": true,
+      "env": {
+        "POSTGRES_USER": "open_wearables",
+        "POSTGRES_PASSWORD": "open_wearables",
+        "POSTGRES_DB": "open_wearables_test"
+      },
+      "name": "open-wearables",
+      "repository": "the-momentum/open-wearables",
+      "ref": "0.11.0",
+      "install": "uv sync --frozen\necho \"TEST_DATABASE_URL=postgresql+psycopg:/\"\"/$POSTGRES_USER:$POSTGRES_PASSWORD\"\"@127.0.0.1:5432/$POSTGRES_DB\" >> \"$GITHUB_ENV\"\necho \"TEST_REDIS_URL=redis://127.0.0.1:6379/0\" >> \"$GITHUB_ENV\"",
+      "note": "full backend suite; upstream uses postgres 18",
+      "redis": true
+    },
+    {
+      "python": "3.12",
+      "workdir": ".",
+      "prepare": "",
+      "pytest_args": "tests",
+      "postgres": false,
+      "env": {},
+      "name": "flaskbb",
+      "repository": "flaskbb/flaskbb",
+      "ref": "v3.0.1",
+      "install": "uv sync --frozen --group dev",
+      "note": "full suite, SQLite; -n auto comes from addopts"
+    },
+    {
+      "python": "3.12",
+      "workdir": ".",
+      "prepare": "",
+      "pytest_args": "tests/ext/test_sqlalchemy.py tests/ext/test_sqlmodel.py",
+      "postgres": true,
+      "env": {
+        "POSTGRES_USER": "postgres",
+        "POSTGRES_PASSWORD": "postgres",
+        "POSTGRES_DB": "postgres"
+      },
+      "name": "fastapi-pagination",
+      "repository": "uriyyo/fastapi-pagination",
+      "ref": "0.17.0",
+      "install": "uv sync --frozen --all-extras --dev",
+      "note": "only SQLAlchemy/SQLModel ext tests; pytest.ini DSNs point to local postgres"
+    },
+    {
+      "python": "3.11",
+      "workdir": ".",
+      "prepare": "",
+      "pytest_args": "tests",
+      "postgres": false,
+      "env": {},
+      "name": "fastcrud",
+      "repository": "benavlabs/fastcrud",
+      "ref": "v0.23.0",
+      "install": "uv sync --frozen --all-extras --dev",
+      "note": "full suite; uses testcontainers postgres/mysql via runner docker"
+    },
+    {
+      "python": "3.11",
+      "workdir": "backend",
+      "prepare": "",
+      "pytest_args": "tests",
+      "postgres": false,
+      "env": {
+        "ENVIRONMENT": "local",
+        "SECRET_KEY": "test-secret-key-for-testing-only"
+      },
+      "name": "fastapi-boilerplate",
+      "repository": "benavlabs/FastAPI-boilerplate",
+      "ref": "v0.20.0",
+      "install": "uv sync --all-packages --all-extras --frozen",
+      "note": "backend suite; testcontainers postgres via runner docker"
+    },
+    {
+      "python": "3.12",
+      "workdir": ".",
+      "prepare": "",
+      "pytest_args": "tests/integration/sqla",
+      "postgres": false,
+      "env": {},
+      "name": "starlette-admin",
+      "repository": "jowilf/starlette-admin",
+      "ref": "1.0.5",
+      "install": "uv sync --frozen",
+      "note": "SQLA integration dir; testcontainers (mysql/postgres/minio) via runner docker"
+    },
+    {
+      "python": "3.12",
+      "workdir": ".",
+      "prepare": "",
+      "pytest_args": "-n 4 --no-cov tests --ignore=tests/functional",
+      "postgres": true,
+      "env": {
+        "POSTGRES_USER": "postgres",
+        "POSTGRES_PASSWORD": "postgres",
+        "POSTGRES_DB": "bitcart",
+        "DB_PASSWORD": "postgres",
+        "DB_DATABASE": "bitcart",
+        "BITCART_CRYPTOS": "btc"
+      },
+      "name": "bitcart",
+      "repository": "bitcart/bitcart",
+      "ref": "0.11.2.0",
+      "install": "uv sync --frozen --no-dev --group web --group otel --group test --group btc",
+      "note": "CI also starts a btc testnet daemon; tests needing it may fail",
+      "redis": true
+    }
+  ]
+}
