@@ -457,6 +457,9 @@ def _site_origin(
             site = _site(frame, sites)
         if not walking:
             return site, NO_ORIGIN  # found above the test: no call path
+        if handed and _handover_origin is not None:
+            # the frames from here on are what the thread ran before
+            return site, _handover_origin()
         return site, _origin(frame, library, parents, first)
     if skipped is not None and sites is not None:
         return _site(skipped, sites), NO_ORIGIN
@@ -1309,6 +1312,7 @@ _special_files: frozenset[str] = frozenset()
 # it called, or None when that is not known.
 _view_of: Callable[[FrameType], tuple[str, int, str] | None] | None = None
 _handover_site: Callable[[], CallSite | None] | None = None
+_handover_origin: Callable[[], Origin] | None = None
 # (view, the line that made the request) -> CallSite, as _sites
 _view_sites: dict[object, CallSite] = {}
 # The last view call site found: (the _DISPATCH frame, the sites cache, the
@@ -1324,6 +1328,7 @@ def register_frames(
     view_of: Callable[[FrameType], tuple[str, int, str] | None],
     handovers: Iterable[CodeType],
     handover_site: Callable[[], CallSite | None],
+    handover_origin: Callable[[], Origin],
 ) -> None:
     """Frames of a web framework that the walks for the call site treat apart.
 
@@ -1332,9 +1337,9 @@ def register_frames(
     ``view_of`` gives the view a ``dispatch`` frame called: the view, not
     the middleware, is the call site of a statement no line of the project
     runs. Past a frame of ``handovers`` the call site is ``handover_site()``
-    when it gives one (see _special).
+    when it gives one (see _special), and the origin ``handover_origin()``.
     """
-    global _view_of, _handover_site, _special_files
+    global _view_of, _handover_site, _handover_origin, _special_files
     _special.clear()
     for kind, codes in (
         (_DISPATCH, dispatch),
@@ -1345,6 +1350,7 @@ def register_frames(
     _special_files = frozenset(code.co_filename for code, _ in _special.values())
     _view_of = view_of
     _handover_site = handover_site
+    _handover_origin = handover_origin
     _kinds.clear()
 
 

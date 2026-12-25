@@ -210,6 +210,10 @@ _units = itertools.count(1)
 # running in this thread through asgiref's sync_to_async: the thread itself
 # has no frame of the application. asgiref copies the context into it.
 _async_site: ContextVar[Any] = ContextVar("queryguard_django_async_site", default=None)
+# ... and the call path to that line: awaits on separate lines are no loop.
+_async_origin: ContextVar[Origin] = ContextVar(
+    "queryguard_django_async_origin", default=NO_ORIGIN
+)
 # The len() or bool() of a queryset running in this context, for the
 # queryset-len check: its first SELECT is the statement the finding shows.
 _counted: ContextVar[queryset_len.Evaluation | None] = ContextVar(
@@ -476,6 +480,7 @@ def _install() -> None:
         _view_of,
         _codes(getattr(sync, "SyncToAsync", None), "thread_handler"),
         _async_site.get,
+        _async_origin.get,
     )
     # Frames of Django, asgiref and DRF are never the application's, also
     # when installed outside site-packages; classify the files again.
@@ -1248,8 +1253,7 @@ def _site_origin() -> tuple[Any, Origin]:
     """``_site()`` and the call path (``callsite.find_origin``) in one walk.
 
     In an asgiref thread (the async ORM) the stack holds no line of the
-    application: the site is the awaiting line's, and the origin unknown, so
-    the event counts as the application's and with the passes of a loop.
+    application: the site and the call path are the awaiting line's.
 
     For an in-app unit alone (no measurement of the plugin): the site from
     the unit's own call site cache and no call path, as the in-app
@@ -1261,7 +1265,7 @@ def _site_origin() -> tuple[Any, Origin]:
             return find_callsite(app.tracker.sites) or _async_site.get(), NO_ORIGIN
     site, origin = find_site_origin()
     if site is None:
-        site = _async_site.get()
+        return _async_site.get(), _async_origin.get()
     return site, origin
 
 
@@ -1846,14 +1850,19 @@ def _sync_to_async_call(original: Callable[..., Any]) -> Callable[..., Any]:
         ):
             return await original(self, *args, **kwargs)
         try:
-            site = find_callsite()
+            if collector._active_full:
+                site, origin = find_site_origin()
+            else:
+                site, origin = find_callsite(), NO_ORIGIN
         except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
             _fail(exc, "Django integration (async call site)")
-            site = None
+            site, origin = None, NO_ORIGIN
         token = _async_site.set(site)
+        origin_token = _async_origin.set(origin)
         try:
             return await original(self, *args, **kwargs)
         finally:
+            _async_origin.reset(origin_token)
             _async_site.reset(token)
 
     return __call__

@@ -43,6 +43,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   number, or the option. See
   [Limitations](docs/limitations.md).
 
+### Fixed
+
+- With Django's async ORM (`aget()`, `acount()`, `aexists()` ...), awaits on
+  separate lines are no longer reported as a loop. The query runs in asgiref's
+  thread, and the call path to the awaiting line was not carried into it, so
+  four calls of one method on four lines of an async test counted together.
+  Seen in the suite of django-organizations.
+
 ## [1.4.0] - 2026-12-20
 
 Baseline and budget output: `--queryguard-prune-baseline` removes the entries
