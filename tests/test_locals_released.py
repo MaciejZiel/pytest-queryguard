@@ -160,6 +160,9 @@ def _pdb_session(mark: bool) -> str:
 
 
 def test_pdb_steps_out_into_a_marked_frame() -> None:
+    # under coverage's sys.monitoring core the first pdb session of a process
+    # stops one event later than the others, marked or not
+    _pdb_session(mark=False)
     session = _pdb_session(mark=True)
     assert "('in the caller', " in session
     assert session == _pdb_session(mark=False)
