@@ -68,6 +68,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `queryguard_test_code = warn`. Only calls of plain functions were
   recognised before. Seen in the suites of fastcrud, fastapi-template and
   fastapi-boilerplate.
+- The plugin runs no `SELECT` of its own inside a flush. After a one-to-one
+  was set without loading its old value, the note of what the flush wrote
+  fetched that value; SQLAlchemy warned that the identity map already had the
+  object, and with warnings as errors the test failed or the measurement
+  stopped. Seen in the suite of Galaxy.
 
 ## [1.4.0] - 2026-12-20
 

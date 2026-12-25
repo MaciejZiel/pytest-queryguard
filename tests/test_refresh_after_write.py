@@ -13,12 +13,13 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import warnings
 import weakref
 from collections.abc import Iterator
 from typing import Any
 
 import pytest
-from sqlalchemy import ForeignKey, create_engine, select
+from sqlalchemy import ForeignKey, create_engine, event, select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
 from sqlalchemy.pool import StaticPool
@@ -54,6 +55,21 @@ class Member(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     team_id: Mapped[int] = mapped_column(ForeignKey("team.id"))
+
+
+class Job(Base):
+    __tablename__ = "job"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    link: Mapped[Link | None] = relationship(back_populates="job")
+
+
+class Link(Base):
+    __tablename__ = "link"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    job_id: Mapped[int | None] = mapped_column(ForeignKey("job.id"))
+    job: Mapped[Job | None] = relationship(back_populates="link")
 
 
 @pytest.fixture
@@ -256,3 +272,30 @@ def test_a_bug_in_the_after_flush_listener_is_reported_not_raised() -> None:
         assert "after_flush" in failure.source
     finally:
         listeners.swap_error(saved)
+
+
+def test_the_flush_record_runs_no_statement(engine: Any) -> None:
+    # Session.is_modified() fetches the old value of a one-to-one that was set
+    # without loading it. A SELECT inside the flush puts the object being
+    # written into the Session a second time, and SQLAlchemy warns.
+    statements: list[str] = []
+    event.listen(
+        engine,
+        "before_cursor_execute",
+        lambda conn, cursor, statement, *args: statements.append(statement.split()[0]),
+    )
+    with Session(engine) as session, record_queries():
+        job = Job()
+        session.add(job)
+        session.commit()
+        assert job.id
+        statements.clear()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            session.add(Link(job=job))
+            session.flush()
+        # the first SELECT is SQLAlchemy's own, before the write
+        assert statements == ["SELECT", "INSERT"]
+        states = session.__dict__[listeners._WRITTEN_ATTR].states
+        assert {type(state.obj()) for state in states} == {Job, Link}
+    assert errors.internal_error() is None
