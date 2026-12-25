@@ -43,6 +43,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   number, or the option. See
   [Limitations](docs/limitations.md).
 
+### Fixed
+
+- A loop of an async test that awaits the application once per pass is the
+  test code's, as it is in a sync test: left out by default, a warning with
+  `queryguard_test_code = warn`. Only calls of plain functions were
+  recognised before. Seen in the suites of fastcrud, fastapi-template and
+  fastapi-boilerplate.
+
 ## [1.4.0] - 2026-12-20
 
 Baseline and budget output: `--queryguard-prune-baseline` removes the entries
