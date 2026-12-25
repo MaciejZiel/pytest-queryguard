@@ -27,10 +27,12 @@
   that the test's data gives one row per call (a customer with one order,
   in a loop of the test over customers) is taken for the test's repetition:
   give the test two rows, or set `queryguard_test_code = fail`. A generator
-  or coroutine of the application that the test's loop resumes is one call,
-  so loops of an `async` test that await the application keep counting
+  of the application that the test's loop reads is one call. A coroutine that
+  the test awaits is a call too, but not one it hands to `asyncio.gather()`
+  or a task: that call has no line of the test above it, and the calls count
   together. To tell calls apart, the plugin keeps the frame of the last
-  call into the application of each thread until the next statement or the
+  call into the application of each thread (in an `async` test, of each
+  function of the test that awaits) until the next statement or the
   end of the test, with that call's local variables; a test that checks an
   object of that call is garbage-collected right after it can see it alive. Set `queryguard_scope = session` to count per
   `Session`; that has limits of its own, listed in [Tests with several
