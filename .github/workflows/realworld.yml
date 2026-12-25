@@ -229,9 +229,15 @@ jobs:
           read -r -a args <<< "$PYTEST_ARGS"
           read -r -a plugin_args <<< "$PLUGIN_ARGS"
           read -r -a test_command <<< "$TEST_COMMAND"
+          # Files the tests leave in the project (uploads, SQLite databases) are
+          # removed before each run: a name taken in the first run is another
+          # name in the second.
+          snapshot="$RUNNER_TEMP/project-snapshot"
+          cp -a "$GITHUB_WORKSPACE/project" "$snapshot"
           run() {
             local name=$1 start end code
             shift
+            rsync -a --delete "$snapshot/" "$GITHUB_WORKSPACE/project/"
             if [ -n "$PREPARE" ]; then bash -euo pipefail -c "$PREPARE"; fi
             start=$(date +%s.%N)
             set +e
@@ -262,8 +268,8 @@ jobs:
             if [ -n "$PLUGIN_ARGS" ]; then
               echo "::warning::plugin-args are pytest arguments: not used for this manage.py test project"
             fi
-            run baseline --testrunner realworld_runner.Baseline
-            run plugin --testrunner realworld_runner.Guarded --queryguard-mode warn
+            run baseline --testrunner=realworld_runner.Baseline
+            run plugin --testrunner=realworld_runner.Guarded --queryguard-mode=warn
             exit 0
           fi
           run baseline -p no:queryguard

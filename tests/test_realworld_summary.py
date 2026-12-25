@@ -259,6 +259,19 @@ def test_a_test_missing_from_the_plugin_run_is_a_problem(
     assert "for example `tests.test_app::test_b`" in report
 
 
+def test_a_new_uuid_in_a_test_name_is_the_same_test(
+    summary: ModuleType, tmp_path: Path
+) -> None:
+    write_runs(
+        tmp_path,
+        baseline=junit(("test_a[f08293a9-22eb-406c-8d5e-5e03087baa2d]", "passed")),
+        counts=counts_file({"test_a": []}),
+        plugin=junit(("test_a[a124ebfb-ff85-447a-ad19-19686529b82a]", "passed")),
+    )
+    _, problems = summarize(summary, tmp_path, "shop", "acme/shop@1")
+    assert problems == []
+
+
 def test_a_baseline_without_junit_is_not_the_plugins_problem(
     summary: ModuleType, tmp_path: Path
 ) -> None:

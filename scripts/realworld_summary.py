@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import xml.etree.ElementTree as ET
 from collections import defaultdict
@@ -45,6 +46,8 @@ from pathlib import Path
 from typing import Any
 
 # worst first: a test listed twice (a call and a teardown error) keeps the worst
+# Some projects make a new UUID for a parameter in every run.
+_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _RANK = {"failed": 0, "skipped": 1, "passed": 2}
 
 EXIT_NAMES = {
@@ -85,7 +88,7 @@ def read_junit(path: Path) -> tuple[dict[str, str], dict[str, str]] | None:
     for case in root.iter("testcase"):
         classname = case.get("classname", "")
         name = case.get("name", "")
-        test_id = f"{classname}::{name}" if classname else name
+        test_id = _UUID.sub("<uuid>", f"{classname}::{name}" if classname else name)
         outcome = "passed"
         message = ""
         for child in case:
