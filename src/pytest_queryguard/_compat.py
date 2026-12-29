@@ -30,6 +30,9 @@ import sys
 from typing import Any
 
 import sqlalchemy.orm.session as _orm_session
+from sqlalchemy import Column as _Column
+from sqlalchemy import ColumnClause as _ColumnClause
+from sqlalchemy import TextClause as _TextClause
 from sqlalchemy.orm import InstrumentedAttribute as _InstrumentedAttribute
 from sqlalchemy.orm import loading as _loading
 
@@ -38,6 +41,7 @@ from sqlalchemy.orm import loading as _loading
 # ``refresh`` events receive. listeners.py and unused_columns.py check
 # ``isinstance(context, QueryContext)``.
 from sqlalchemy.orm.context import QueryContext
+from sqlalchemy.sql.visitors import iterate as _iterate
 
 __all__ = ["QueryContext"]
 
@@ -222,21 +226,63 @@ ADAPTED_CURSOR = "_cursor"
 PYMYSQL_RESULT = "_result"
 
 
-# --- the mapped tables (keys.repeats) -------------------------------------
+# --- the mapped classes (keys.repeats, fixpatch) --------------------------
 
 
-def mapped_tables(name: str) -> set[Any]:
-    """The tables of that name that a mapped class of the process selects from.
+def _mappers() -> list[Any]:
+    """Every mapper of the process.
 
     orm.mapper._all_registries(), every registry with a mapped class: 2.0.13+.
-    Without it none, and a fix hint stays general.
+    Without it none: a fix hint stays general and a patch is left out.
     """
     module = sys.modules.get("sqlalchemy.orm.mapper")
     registries: Any = getattr(module, "_all_registries", set)()
+    return [m for r in list(registries) for m in list(r.mappers)]
+
+
+def mapped_tables(name: str) -> set[Any]:
+    """The tables of that name that a mapped class selects from."""
     return {
         table
-        for registry in list(registries)
-        for mapper in list(registry.mappers)
+        for mapper in _mappers()
         for table in mapper.tables
         if getattr(table, "name", None) == name and hasattr(table, "constraints")
     }
+
+
+def mapped(name: str) -> list[Any]:
+    """The mappers of the classes of that name that have been queried."""
+    return [m for m in _mappers() if m.configured and m.class_.__name__ == name]
+
+
+def plain_attribute(name: str, attribute: str) -> bool:
+    """Whether the attribute is a column of a table or a relationship, in every
+    mapped class of that name that has it: not a hybrid or a SQL expression."""
+    found = [m for m in mapped(name) if attribute in m.all_orm_descriptors]
+    return bool(found) and all(
+        isinstance(mapper.columns.get(attribute), _Column)
+        or attribute in mapper.relationships
+        for mapper in found
+    )
+
+
+def raw_relationship(name: str, attribute: str) -> bool:
+    """Whether raw SQL is part of the relationship's join or of the columns
+    either of its classes selects (``column_property(text(...))``)."""
+    return any(
+        isinstance(element, _TextClause)
+        or (
+            isinstance(element, _ColumnClause)
+            and element.table is None
+            and element.name != "*"  # count(*)
+        )
+        for mapper in mapped(name)
+        for prop in [mapper.relationships.get(attribute)]
+        if prop is not None
+        for expression in (
+            *mapper.columns.values(),
+            *prop.mapper.columns.values(),
+            prop.primaryjoin,
+        )
+        for element in _iterate(expression)
+    )

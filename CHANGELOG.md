@@ -86,8 +86,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   run (`only(..., "body")`), and `bulk_create()` is said not to work for a model with
   multi-table inheritance.
 - `--queryguard-write-patch` adds no `joinedload()` to a query with raw SQL, or with
-  an argument that may hold some (a condition in a variable, the result of a
-  helper): a column named there (`text("id > 3")`) became ambiguous, and the patched
+  an argument that may hold some (a condition in a variable, an imported name, the
+  result of a helper, a hybrid property): a column named there (`text("id > 3")`) became ambiguous, and the patched
   query failed.
 
 ## [1.5.0] - 2026-12-25

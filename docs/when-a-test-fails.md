@@ -331,11 +331,14 @@ certain, and otherwise only the `fix:` hint:
   suffix: its outer join would put `FOR UPDATE` on the nullable side of the
   join, or the joined columns outside the `GROUP BY`. Nor on one with
   raw SQL, whose column names (`text("id > 3")`) it would make ambiguous, or
-  with an argument that may hold some: a condition in a variable
-  (`where(recent)`), a name imported from another module, or the result of a
-  call that is not SQLAlchemy's (`Order.created > datetime.now()`). Mapped
-  attributes compared with values (`Order.id == order_id`) are fine. A
-  `selectinload` does;
+  with an argument that may hold some. Known arguments are the columns and
+  relationships of mapped classes (not a hybrid property) with operators,
+  methods and SQLAlchemy's functions, compared with constants, parameters of
+  the function (`Order.id == order_id`, `order.id`) and variables it sets only
+  to those. Not a condition in a variable (`where(recent)`), an attribute of
+  `self`, a name from the module or another one, or the result of any other
+  call (`Order.created > datetime.now()`). Nor when a class of the join has
+  raw SQL of its own (`column_property(text(...))`). A `selectinload` does;
 - the file is inside the rootdir, UTF-8 with `\n` or `\r\n` line ends
   (which the patch keeps), and was not modified after the session started,
   so it is the code that ran.

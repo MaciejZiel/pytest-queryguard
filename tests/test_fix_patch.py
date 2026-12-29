@@ -21,6 +21,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy import ForeignKey, String, and_, literal_column, text, true
+from sqlalchemy.ext.hybrid import hybrid_property
+from sqlalchemy.orm import (
+    DeclarativeBase,
+    Mapped,
+    column_property,
+    mapped_column,
+    relationship,
+)
 
 from pytest_queryguard import fixpatch
 from pytest_queryguard.detectors import RelationshipFinding
@@ -53,8 +62,8 @@ def _write(
 
 
 def _line(file: Path, marker: str = "# parents") -> int:
-    for number, text in enumerate(file.read_text().splitlines(), start=1):
-        if text.rstrip().endswith(marker):
+    for number, code in enumerate(file.read_text().splitlines(), start=1):
+        if code.rstrip().endswith(marker):
             return number
     raise AssertionError(marker)
 
@@ -876,54 +885,179 @@ def test_no_patch_for_a_receiver_not_known_as_a_session(
     assert _make(tmp_path, _finding(file)) is None
 
 
+class Base(DeclarativeBase):
+    """The models that app/views.py imports, as the process has them mapped."""
+
+
+class Order(Base):
+    __tablename__ = "patch_order"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str]
+    total: Mapped[int]
+    state: Mapped[str]
+    customer_id: Mapped[int] = mapped_column(ForeignKey("patch_customer.id"))
+    customer: Mapped[Customer] = relationship()
+
+    @hybrid_property
+    def newest(self) -> Any:
+        return literal_column("id")
+
+
+class Customer(Base):
+    __tablename__ = "patch_customer"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str]
+
+
+# as after a query of them
+Base.registry.configure()
+
+RAW_HEADER = (
+    HEADER
+    + """\
+import sqlalchemy as sa
+from sqlalchemy import and_, desc, func, literal_column, or_, text
+from sqlalchemy import text as sql_text
+from app import rules
+from app.rules import ID, Rules, newest
+from app.rules import ID as RULE_ID
+
+if True:
+    from app.rules import MAYBE
+
+CONST = text("id")
+
+
+def helper():
+    return text("id > 3")
+"""
+)
+
+
 @pytest.mark.parametrize(
     "raw",
     [
+        # written in the query
         '.where(text("id > 3"))',
         '.where(sa.text("id > 3"))',
-        '.order_by(text("name DESC"))',
-        '.where(Order.id > 1).filter(literal_column("id") > 3)',
         '.where(sql_text("id > 3"))',
+        '.order_by(text("name DESC"))',
         '.where(sa.column("id") > 3)',
+        '.where(Order.id > 1).filter(literal_column("id") > 3)',
         '.where(and_(Order.id > 1, sql_text("id > 3")))',
         '.where((Order.id > 1) & sql_text("id > 3"))',
+        '.where(~text("id > 3"))',
         '.where(Order.id.in_([sql_text("id")]))',
-        ".where(recent)",
-        ".where(~recent)",
-        ".where(or_(Order.id > 1, recent))",
-        ".where(recent == 3)",
-        ".where(Order.id == recent)",
-        ".where(Order.id > recent + 1)",
+        '.where(Order.id.between(1, text("id")))',
+        '.where(Order.id == -literal_column("id"))',
+        '.where(Order.id == (1, text("id")))',
+        '.where(Order.id.op("> id AND id =")(3))',
+        '.join(Customer, text("id > 3"))',
+        '.join(Customer, onclause=text("id > 3"))',
+        '.join(Order.customer.and_(text("id > 3")))',
+        '.where(Order.customer.has(text("id > 3")))',
+        '.filter_by(id=text("id"))',
+        '.limit(text("id"))',
+        # in the arguments of a function, with a method on its result
+        '.where(func.lower(text("name")) == "a")',
+        '.where(func.lower(text("name")).like("a%"))',
+        '.order_by(func.lower(text("name")).desc())',
+        '.order_by(sa.func.lower(sa.text("name")).desc())',
+        '.order_by(desc(text("name")).nulls_last())',
+        '.where(or_(Order.id > 1, text("id > 3")).is_(True))',
+        '.where(func.lower(func.trim(text("name"))).like("a%"))',
+        # imported or made in the module
         ".where(Order.id == ID)",
+        ".where(Order.id == RULE_ID)",
+        ".where(Order.id == MAYBE)",
+        ".where(Order.id == CONST)",
         ".where(Order.id == rules.ID)",
-        ".where(Order.id == inner)",
-        ".where(Order.id == inner.id)",
-        ".where(recent())",
+        ".where(Order.id == Rules.ID)",
+        ".where(Rules.recent)",
+        ".where(Rules.id == 3)",
+        ".order_by(rules.ID)",
         ".where(Order.id == newest())",
-        ".where(*recent)",
-        ".order_by(recent.desc())",
-        ".where(self.recent)",
+        ".where(Order.id == helper())",
+        ".where(Order.id == helper)",
         ".filter_by(id=newest())",
-        ".filter_by(**recent)",
-        ".where(Order.id > 1).order_by(rules.ID)",
+        # a hybrid property of the model
+        ".where(Order.newest > 3)",
+        ".order_by(Order.newest)",
+        # in a variable
+        ".where(assigned)",
+        ".where(Order.id == assigned)",
+        ".where(Order.id > assigned + 1)",
+        ".where(Order.id == copied)",
+        ".where(Order.id == annotated)",
+        ".where(Order.id == added)",
+        ".where(Order.id == first)",
+        ".where(Order.id == looped)",
+        ".where(Order.id == looped.id)",
+        ".where(Order.id == opened)",
+        ".where(Order.id == local)",
+        ".where(Order.id == local.id)",
+        ".where(Order.id == defined)",
+        ".where(Order.id.in_(filled))",
+        ".where(Order.id == default)",
+        ".where(Order.id == only)",
+        ".where(Order.id == again)",
+        ".where(Order.id == enclosing)",
+        ".where(Order.id == outer_param)",
+        ".where(Order.id == shared)",
+        ".where(Order.id == nested)",
+        ".where(Order.id == rebound)",
+        ".where(Order.id == self.recent)",
+        # a parameter that is a condition by itself
+        ".where(given)",
+        ".where(~given)",
+        ".where(or_(Order.id > 1, given))",
+        ".where(given == 3)",
+        ".where(given.id == 3)",
+        ".order_by(given.desc())",
+        ".join(given, Order.id == 3)",
+        ".select_from(given)",
+        ".where(*given)",
+        ".filter_by(**given)",
+        ".where(given())",
+        '.where(Order.name == f"{given}")',
     ],
 )
-def test_no_joined_load_where_raw_sql_names_columns(tmp_path: Path, raw: str) -> None:
+def test_no_joined_load_where_raw_sql_may_hide(tmp_path: Path, raw: str) -> None:
     # "id" is ambiguous once the customers are joined: the patched query fails
     file = _write(
         tmp_path,
         f"""\
-        def load(self, session):
-            from app.rules import inner
+        def outer(session, outer_param):
+            enclosing = nested = text("id")
 
-            recent = sql_text("id > 3")
-            return session.scalars(select(Order){raw}).all()  # parents
+            def load(self, session, given, again, default=text("id"), *, only=text("id")):
+                global shared
+                from app.rules import local
+
+                def defined():
+                    nonlocal rebound
+                    nested = 3
+                    rebound = text("id")
+
+                rebound = 3
+                assigned = text("id")
+                copied = assigned
+                annotated: object = text("id")
+                added = 1
+                added += text("id")
+                first, second = text("id"), 2
+                again = text("id")
+                filled = []
+                filled.append(text("id"))
+                for looped in (text("id"), text("name")):
+                    pass
+                with rules.open() as opened:
+                    pass
+                return session.scalars(select(Order){raw}).all()  # parents
         """,
-        header=HEADER
-        + "import sqlalchemy as sa\n"
-        + "from sqlalchemy import and_, literal_column, or_, text\n"
-        + "from sqlalchemy import text as sql_text\n"
-        + "from app import rules\nfrom app.rules import ID, newest\n",
+        header=RAW_HEADER,
     )
     assert _make(tmp_path, _finding(file)) is None
     # selectinload() runs a query of its own
@@ -939,16 +1073,21 @@ def test_no_joined_load_where_raw_sql_names_columns(tmp_path: Path, raw: str) ->
     "known",
     [
         ".where(Order.id == order_id)",
-        ".where(Order.id == self.order_id, Order.total > 3)",
-        ".where(Order.id == found.id)",
+        ".where(Order.id == found.id, Order.total > 3)",
+        ".where(models.Order.id == found.user.id)",
         ".where(Order.id.in_(ids)).order_by(Order.id.desc()).limit(size * 2)",
+        ".where(Order.id.in_([1, order_id]))",
         ".where(or_(Order.id == 1, sa.not_(Order.total > least)))",
+        ".where((Order.total > 1) | ~(Order.id == 2)).offset(size)",
+        ".where(Order.id == each)",
+        ".where(Order.customer.has(Customer.name == order_id))",
+        ".where(Order.name.like('a%'), Order.state.is_(None))",
         ".join(Order.customer).where(func.lower(Customer.name) == order_id)",
         ".join(Customer, Customer.id == Order.customer_id)",
-        ".where((Order.total > 1) | ~(Order.id == 2)).offset(self.size)",
+        ".join(Order.customer, isouter=True)",
+        ".order_by(func.lower(Order.name).desc(), desc(Order.id))",
         ".filter_by(id=order_id)",
         '.order_by("id").execution_options(yield_per=10)',
-        ".where(Order.state == State.OPEN)",
     ],
 )
 def test_a_joined_load_where_every_argument_is_known(
@@ -957,19 +1096,59 @@ def test_a_joined_load_where_every_argument_is_known(
     file = _write(
         tmp_path,
         f"""\
-        def load(self, session, order_id, ids, found, size):
+        def load(self, session, order_id, ids, found, size=20):
             least = 3
-            return session.scalars(select(Order){known}).all()  # parents
+            for each in ids:
+                return session.scalars(select(Order){known}).all()  # parents
         """,
-        header=HEADER
-        + "import sqlalchemy as sa\nfrom sqlalchemy import func, or_\n"
-        + "from app.models import State\n",
+        header=RAW_HEADER + "from app import models\n",
     )
     fix = _make(tmp_path, _finding(file))
     assert fix is not None
     assert f"select(Order).options(joinedload(Order.customer)){known}" in _patched(
         tmp_path, fix
     )
+
+
+@pytest.mark.parametrize("where", ["Bill.payer_id", "Payer.name", "join"])
+def test_no_joined_load_of_a_model_with_raw_sql_of_its_own(
+    tmp_path: Path, where: str
+) -> None:
+    class Own(DeclarativeBase):
+        pass
+
+    class Payer(Own):
+        __tablename__ = "payer"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        if where == "Payer.name":
+            label: Mapped[str] = column_property(literal_column("id || 'x'", String))
+
+    class Bill(Own):
+        __tablename__ = "bill"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        payer_id: Mapped[int] = mapped_column(ForeignKey("payer.id"))
+        payer: Mapped[Payer] = relationship(
+            primaryjoin=lambda: and_(
+                Payer.id == Bill.payer_id,
+                text("payer_id > 0") if where == "join" else true(),
+            )
+        )
+        if where == "Bill.payer_id":
+            label: Mapped[str] = column_property(literal_column("id || 'x'", String))
+
+    Own.registry.configure()
+    file = _write(
+        tmp_path,
+        """\
+        def load(session):
+            return session.scalars(select(Bill)).all()  # parents
+        """,
+        header=HEADER.replace("Customer, Order", "Bill"),
+    )
+    finding = _finding(file, relationship="Bill.payer", root="Bill")
+    assert _make(tmp_path, finding) is None
 
 
 def test_a_joined_load_of_the_selectin_query_takes_for_update(

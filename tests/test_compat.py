@@ -505,3 +505,15 @@ def test_the_mapped_tables_of_a_name() -> None:
     _attr(module, "_all_registries", "orm.mapper")
     assert Shelf.__table__ in mapped_tables("compat_shelf")
     assert mapped_tables("compat_none") == set()
+
+
+def test_the_plain_attributes_of_a_mapped_class() -> None:
+    from pytest_queryguard._compat import mapped, plain_attribute, raw_relationship
+
+    Base.registry.configure()
+    assert Shelf.__mapper__ in mapped("Shelf")
+    assert plain_attribute("Shelf", "name")
+    assert plain_attribute("Shelf", "books")
+    assert not plain_attribute("Shelf", "metadata")
+    assert not plain_attribute("Shelf", "missing")
+    assert not raw_relationship("Shelf", "books")
