@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `write-loop` rule leaves the chunks of one long list of keys alone:
   `DELETE ... WHERE id IN (...)` for 500 keys at a time was reported as run "one
   row at a time", with the advice to do what it did.
+- `IN` lists of tuples (`tuple_(T.a, T.b).in_(pairs)`, a composite key) are read
+  as `IN` lists of plain values are. Statements with lists of different lengths
+  counted as different statements, so a loop over them was not found; and the
+  chunks of one long list were reported as a repeated statement. The label of a
+  finding ends in `IN (...)` instead of every pair; baseline entries written
+  before still match.
 
 ## [1.5.0] - 2026-12-25
 

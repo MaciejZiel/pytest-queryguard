@@ -191,7 +191,8 @@ and is tested from SQLAlchemy 2.0.13 to 2.1.
 One `SELECT` runs at least `queryguard_repeat_threshold` (default 5) times in
 one test. Statements are compared after normalization: whitespace is
 collapsed, literals and parameter placeholders become `?`, and `IN (...)`
-lists of any length are one shape. Statements already reported as a
+lists of any length are one shape, also lists of tuples (`(a, b) IN ((?, ?),
+(?, ?))`, a composite key). Statements already reported as a
 relationship or column load are not counted again, and `INSERT`, `UPDATE`
 and `DELETE` are never counted by this rule (nor `REPLACE`, `MERGE` and a write
 behind a `WITH`, as `WITH c AS (...) UPDATE ...`), nor are transaction-control
@@ -293,7 +294,8 @@ The runs are a **chunked `IN` load** when all of these hold:
 - one `IN` list changes from run to run and everything else is the same;
 - the lists share no value: together they partition one list of keys;
 - every list has the same length, at least 50 values, except one shorter list
-  (the remainder, in any position).
+  (the remainder, in any position). In a list of tuples each tuple is one
+  value.
 
 The minimum of 50 is there because per-item lists are short: the two
 addresses of an order, a customer's ten orders. A helper called with each
@@ -305,8 +307,7 @@ What these rules cannot see, and so still report: a polling loop and a
 loop-invariant query, which both repeat one statement with the same
 parameters (the first is fine, the second is a bug, and the statements are the
 same); composite keyset conditions such as `a < ? OR (a = ? AND b < ?)`, where
-the bound is also a plain value; keyset walks on a string or date column;
-MySQL's `LIMIT offset, count`; `IN` lists
+the bound is also a plain value; keyset walks on a string or date column; `IN` lists
 written as literals; and two chunked loads of the same keys in one test (the
 lists overlap). A parameter that cannot be read (an unknown placeholder
 style, values that do not compare) means the statements are reported as

@@ -8,6 +8,7 @@ expects it to be reported.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Sequence
 
 import pytest
@@ -18,6 +19,7 @@ from pytest_queryguard.detectors import (
     SCOPE_SESSION,
     RepeatFinding,
     detect,
+    normalize,
 )
 from pytest_queryguard.events import CallSite, StatementEvent
 
@@ -133,6 +135,16 @@ def test_literal_limit_and_offset_are_read_from_the_text() -> None:
         for o in range(0, 28, 4)
     ]
     assert _repeats(_collector(runs)) == []
+
+
+def test_mysql_pagination_with_the_offset_first_is_not_reported() -> None:
+    sql = "SELECT id FROM t ORDER BY id LIMIT %s, %s"
+    runs = [(sql, (offset, 4)) for offset in range(0, 28, 4)]
+    assert _repeats(_collector(runs)) == []
+    literal = [
+        (f"SELECT id FROM t ORDER BY id LIMIT {o}, 4", ()) for o in range(0, 28, 4)
+    ]
+    assert _repeats(_collector(literal)) == []
 
 
 def test_the_same_walk_twice_is_not_reported() -> None:
@@ -340,3 +352,65 @@ def test_small_repeat_still_reports_three_lookups() -> None:
 def test_offset_pagination_of_any_length_is_not_reported(pages: int) -> None:
     runs = [(OFFSET_SQL, (10, 10 * page)) for page in range(pages)]
     assert _repeats(_collector(runs)) == []
+
+
+# IN lists of tuples: tuple_(T.a, T.b).in_(pairs), a composite key
+
+
+PAIR_LISTS = {
+    "sqlite": ("(VALUES {})", "(?, ?)"),
+    "postgresql": ("({})", "(?, ?)"),
+    "asyncpg": ("({})", "($%d::INTEGER, $%d::VARCHAR(20))"),
+    "cast": ("({})", "(CAST(? AS INTEGER), CAST(? AS VARCHAR(20)))"),
+}
+
+
+def _pair_sql(style: str, n: int) -> str:
+    outer, row = PAIR_LISTS[style]
+    numbered = "%d" in row
+    rows = [row % (2 * i + 1, 2 * i + 2) if numbered else row for i in range(n)]
+    return f"SELECT t.n FROM t WHERE (t.a, t.b) IN {outer.format(', '.join(rows))}"
+
+
+def _pair_runs(
+    style: str, sizes: Sequence[int], step: int | None = None
+) -> list[tuple[str, object]]:
+    """One run per size, its pairs ``(key, "x")``: the second value repeats."""
+    runs: list[tuple[str, object]] = []
+    start = 0
+    for size in sizes:
+        params = [v for key in range(start, start + size) for v in (key, "x")]
+        runs.append((_pair_sql(style, size), tuple(params)))
+        start += size if step is None else step
+    return runs
+
+
+@pytest.mark.parametrize("style", PAIR_LISTS)
+def test_lists_of_pairs_of_any_length_are_one_shape(style: str) -> None:
+    (finding,) = _repeats(_collector(_pair_runs(style, [1, 2, 3, 4, 5, 6])))
+    assert finding.count == 6
+    assert finding.sql == "SELECT t.n FROM t WHERE (t.a, t.b) IN (...)"
+
+
+@pytest.mark.parametrize("style", PAIR_LISTS)
+def test_chunked_pairs_are_not_reported(style: str) -> None:
+    sizes = [MIN_CHUNK] * 5
+    assert _repeats(_collector(_pair_runs(style, sizes))) == []
+    assert _repeats(_collector(_pair_runs(style, [*sizes, 7]))) == []
+
+
+def test_chunks_of_pairs_count_pairs_not_values() -> None:
+    sizes = [MIN_CHUNK - 1] * 6
+    assert len(_repeats(_collector(_pair_runs("sqlite", sizes)))) == 1
+
+
+def test_overlapping_lists_of_pairs_are_reported() -> None:
+    runs = _pair_runs("sqlite", [MIN_CHUNK] * 6, step=MIN_CHUNK - 1)
+    assert len(_repeats(_collector(runs))) == 1
+
+
+def test_a_long_unclosed_list_of_pairs_is_read_in_linear_time() -> None:
+    sql = "SELECT 1 FROM t WHERE (a, b) IN (" + "(?, ?), " * 5000
+    start = time.perf_counter()
+    normalize(sql)
+    assert time.perf_counter() - start < 2

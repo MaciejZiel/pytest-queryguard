@@ -93,6 +93,18 @@ def test_one_statement_has_one_label_everywhere(sql: str) -> None:
             "DELETE FROM `shop`.`orders` WHERE `orders`.`id` = %s",
             "DELETE FROM orders WHERE orders.id = ?",
         ),
+        # a list of tuples, which labels spelled out up to 1.5.0
+        (
+            "SELECT count(*) FROM t WHERE (t.a, t.b) IN (VALUES (?, ?), (?, ?))",
+            "SELECT count(*) FROM t WHERE (t.a, t.b) IN (...)",
+        ),
+        (
+            (
+                "SELECT count(*) FROM t WHERE (t.a, t.b) IN "
+                "((%(p_1)s::INTEGER, %(p_2)s::VARCHAR(?)))"
+            ),
+            "SELECT count(*) FROM t WHERE (t.a, t.b) IN (...)",
+        ),
         # a schema named like a table: only the qualifier goes
         ("SELECT auth.auth.id FROM auth.auth", "SELECT auth.id FROM auth"),
         # a FROM list: the schema is known from the first table

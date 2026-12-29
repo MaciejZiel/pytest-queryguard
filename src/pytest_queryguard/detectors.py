@@ -50,10 +50,15 @@ _ITEM = (
     rf"(?:CAST\s*\(\s*(?:{_PLACEHOLDER})\s+AS\s+{_TYPE}\s*\)"
     rf"|(?:{_PLACEHOLDER})(?:\s*::\s*{_TYPE})?)"
 )
+# A row of values, for a list of tuples: (a, b) IN ((?, ?), (?, ?)), which
+# SQLite wants as IN (VALUES (?, ?), (?, ?)).
+_ROW = rf"\(\s*{_ITEM}(?:\s*,\s*{_ITEM})*\s*\)"
 _IN_LIST = re.compile(
-    rf"\bIN\s*\(\s*{_ITEM}(?:\s*,\s*{_ITEM})*\s*\)",
+    rf"\bIN\s*(?:{_ROW}"
+    rf"|\(\s*(?:VALUES\s*)?(?P<rows>{_ROW}(?:\s*,\s*{_ROW})*)\s*\))",
     re.IGNORECASE,
 )
+_IN_ROWS = re.compile(_ROW, re.IGNORECASE)
 _DOLLAR_PARAM = re.compile(r"\$\d+")
 _WS = re.compile(r"\s+")
 # Pagination: OFFSET, or LIMIT with a range comparison on a parameter (keyset).
@@ -927,17 +932,22 @@ _PLAIN, _LIMIT_ROLE, _OFFSET_ROLE, _RANGE_ROLE = "plain", "limit", "offset", "ra
 
 
 @functools.lru_cache(maxsize=512)
-def _layout(sql: str) -> tuple[str, tuple[tuple[str, object, int], ...]]:
+def _layout(
+    sql: str,
+) -> tuple[str, tuple[tuple[str, object, int], ...], tuple[int, ...]]:
     """The text that every run of a statement shares, and its parameters.
 
     Returns the text with ``IN`` lists collapsed and literal ``LIMIT`` and
-    ``OFFSET`` values masked, and one ``(role, key, in_list)`` per parameter:
-    the role (plain, limit, offset or range), the key that finds its value in
-    the driver's parameters, and the number of the ``IN`` list it belongs to
-    (-1 when none). Literal ``LIMIT`` and ``OFFSET`` values become parameters
-    with an ``int`` value as key.
+    ``OFFSET`` values masked; one ``(role, key, in_list)`` per parameter: the
+    role (plain, limit, offset or range), the key that finds its value in the
+    driver's parameters, and the number of the ``IN`` list it belongs to (-1
+    when none); and for each ``IN`` list its number of rows when it holds
+    tuples, 0 when it holds plain values. Literal ``LIMIT`` and ``OFFSET``
+    values become parameters with an ``int`` value as key.
     """
-    lists = [m.span() for m in _IN_LIST.finditer(sql)]
+    found = list(_IN_LIST.finditer(sql))
+    lists = [m.span() for m in found]
+    rows = tuple(len(_IN_ROWS.findall(m.group("rows") or "")) for m in found)
     slots: list[tuple[str, object, int]] = []
     position = 0
     for m in _BIND.finditer(sql):
@@ -980,7 +990,7 @@ def _layout(sql: str) -> tuple[str, tuple[tuple[str, object, int], ...]]:
         role = _OFFSET_ROLE if offset else _LIMIT_ROLE
         slots.append((role, _Literal(int(m.group(2))), -1))
     text = _PAGE_LITERAL.sub(_mask_page_literal, collapse_lists(sql))
-    return text, tuple(slots)
+    return text, tuple(slots), rows
 
 
 def _mask_page_literal(m: re.Match[str]) -> str:
@@ -1005,7 +1015,8 @@ class _Run:
     cursor: tuple[Any, ...]  # OFFSET values, then range bounds, in text order
     offsets: tuple[Any, ...]
     bounds: tuple[Any, ...]  # the range bounds (keyset cursors) alone
-    lists: tuple[tuple[str, ...], ...]  # the values of each IN list (repr)
+    # the values of each IN list (repr), a tuple per row in a list of tuples
+    lists: tuple[tuple[object, ...], ...]
 
 
 _MISSING = object()
@@ -1028,7 +1039,7 @@ def _value(parameters: object, key: object) -> object:
 
 def _run(stmt: StatementEvent) -> _Run | None:
     """The parameters of one run by role, or None when they cannot be read."""
-    text, slots = _layout(stmt.sql)
+    text, slots, rows = _layout(stmt.sql)
     plain: list[str] = []
     limits: list[object] = []
     cursor: list[Any] = []
@@ -1057,8 +1068,16 @@ def _run(stmt: StatementEvent) -> _Run | None:
         tuple(cursor),
         tuple(offsets),
         tuple(bounds),
-        tuple(tuple(lists[i]) for i in sorted(lists)),
+        tuple(_rows(lists[i], rows[i]) for i in sorted(lists)),
     )
+
+
+def _rows(values: list[str], rows: int) -> tuple[object, ...]:
+    """The values of one IN list: one by one, or per row in a list of tuples."""
+    if rows == 0:
+        return tuple(values)
+    width = len(values) // rows
+    return tuple(tuple(values[i : i + width]) for i in range(0, len(values), width))
 
 
 def _step(before: Any, after: Any) -> int:
@@ -1177,7 +1196,7 @@ def _partitions(runs: Sequence[_Run]) -> bool:
     size = max(len(c) for c in chunks)
     if size < MIN_CHUNK or sum(len(c) != size for c in chunks) > 1:
         return False
-    seen: set[str] = set()
+    seen: set[object] = set()
     for chunk in chunks:
         seen.update(chunk)
     return len(seen) == sum(len(c) for c in chunks)

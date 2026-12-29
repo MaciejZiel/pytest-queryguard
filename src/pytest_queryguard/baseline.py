@@ -54,6 +54,11 @@ _CAST = (
 _PARAMETER = re.compile(
     rf"(?:%\(\w+\)s|%s|(?<![:\w]):[A-Za-z_]\w*|\$\d+|\?)(?:{_CAST})?", re.IGNORECASE
 )
+# An IN list of tuples. A label written by 1.5.0 or older spells out every
+# tuple, where a list of plain values was always "(...)".
+_IN_TUPLES = re.compile(
+    r"\bIN \((?:VALUES )?\(\?(?:, \?)*\)(?:, \(\?(?:, \?)*\))*\)", re.IGNORECASE
+)
 # A quoted identifier: "name" (standard) or `name` (MySQL). String literals
 # are already "?" in a normalized statement.
 _QUOTED = re.compile(r'"((?:[^"]|"")*)"|`((?:[^`]|``)*)`')
@@ -293,7 +298,7 @@ def portable_sql(sql: str) -> str:
 
 def _portable_names(sql: str) -> str:
     """The statement without schemas, quotes, placeholder style and 2.0 labels."""
-    text = _PARAMETER.sub("?", sql)
+    text = _IN_TUPLES.sub("IN (...)", _PARAMETER.sub("?", sql))
     text = _QUOTED.sub(_unquote, text)
     chains = list(_DOTTED.finditer(text))
     schemas: set[str] = set()
