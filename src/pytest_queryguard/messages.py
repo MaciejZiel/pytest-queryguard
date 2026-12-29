@@ -77,17 +77,16 @@ _AGGREGATE_ONCE_FIX = [
     "  fix: the same aggregate over the whole table: run it once, before the",
     "       loop, and reuse the result",
 ]
-# the same aggregate per day, per week, per price band
+# the same count per day, per week, per price band
 _RANGE_FIX = [
-    "  fix: compute all the ranges in one query: group by what they divide, e.g.",
-    "       select(func.date(Model.created), func.count())",
-    "       .group_by(func.date(Model.created)), or one",
-    "       func.sum(case((condition, 1), else_=0)) per range",
+    "  fix: count all the ranges in one query, one column for each, e.g.",
+    "       select(*(func.count(case((condition, 1))) for condition in ranges)),",
+    "       or group by the day when every range is a day",
 ]
 _RANGE_FIX_DJANGO = [
-    "  fix: compute all the ranges in one query: group by what they divide, e.g.",
-    '       .annotate(day=TruncDate("created")).values("day").annotate(n=Count("pk")),',
-    '       or one Count("pk", filter=Q(...)) per range in one aggregate()',
+    "  fix: count all the ranges in one query, e.g. Model.objects.aggregate(",
+    '       a=Count("pk", filter=Q(...)), b=Count("pk", filter=Q(...))),',
+    "       or group by the day when every range is a day",
 ]
 _SAME_FIX = [
     "  fix: every run asked for the same rows: run it once, before the loop, and",
@@ -95,26 +94,19 @@ _SAME_FIX = [
     "       first and write the changes together (a queue read in batches on",
     "       purpose is a case for pytest_queryguard.ignore())",
 ]
-_KEYSET_NOTE = [
-    "  note: if each run starts where the one before ended, this reads one result",
-    "        page by page and is no N+1: leave it out with",
-    '        pytest_queryguard.ignore("repeated-statement") around the loop',
-]
 _AGGREGATES = ("count", "sum", "avg", "min", "max")
 _IN_LIST = "IN (...)"
 
 
-def _is_aggregate(sql: str) -> bool:
-    """Whether the statement is a SELECT whose first column is an aggregate
-    (COUNT(*), SUM(x), ...), as obj.children.count() runs."""
+def _aggregate(sql: str) -> str | None:
+    """The aggregate that is the first column of a SELECT ("count" for
+    COUNT(*)), as obj.children.count() runs; None for any other statement."""
     start = skip_prefix(sql)
     if start is None or sql[start : start + 6].upper() != "SELECT":
-        return False
-    rest = sql[start + 6 :].lstrip()
-    if rest[:9].upper() == "DISTINCT ":
-        return False
-    name, paren, _ = rest.partition("(")
-    return bool(paren) and name.strip().lower() in _AGGREGATES
+        return None
+    name, paren, _ = sql[start + 6 :].lstrip().partition("(")
+    name = name.strip().lower()
+    return name if paren and name in _AGGREGATES else None
 
 
 # a statement whose only filter is one column against one parameter, as
@@ -126,9 +118,14 @@ _ONE_KEY = re.compile(
 )
 
 
-_RANGE = re.compile(r"[<>]=?\s*\(?\s*(?:\?|%s|%\(\w+\)s|:\w+|\$\d+)")
-_EQUAL = re.compile(r"(?<![<>!])=\s*(?:\?|%s|%\(\w+\)s|:\w+|\$\d+)")
-_PAGE = re.compile(r"\bORDER BY\b.*\bLIMIT\b", re.IGNORECASE | re.DOTALL)
+# SELECT count(*) FROM ... WHERE a >= ? AND a < ?, and nothing else: no other
+# parameter and no other condition, so each run counts one range of a column.
+_BIND = r"(?:\?|%s|%\(\w+\)s|:\w+|\$\d+)(?:::\w+(?: WITH(?:OUT)? TIME ZONE)?)?"
+_RANGE_COUNT = re.compile(
+    r"SELECT COUNT\(\*\)(?: AS \S+)? FROM (?:(?! WHERE )[^()?%:$])+ WHERE "
+    rf"\(?([\w.\"`]+) >=? {_BIND} AND \1 <=? {_BIND}\)?",
+    re.IGNORECASE,
+)
 
 
 def _key_column(sql: str) -> str | None:
@@ -151,16 +148,14 @@ def _repeat_fix(
         return list(_SAME_FIX)
     if _IN_LIST in sql:
         return list(_BATCHED_FIX)
-    if _is_aggregate(sql):
+    if _aggregate(sql):
         if " WHERE " not in sql.upper():
             return list(_AGGREGATE_ONCE_FIX)
-        if _RANGE.search(sql) and not _EQUAL.search(sql):
+        if _RANGE_COUNT.fullmatch(sql):
             return list(_RANGE_FIX_DJANGO if django else _RANGE_FIX)
         return list(_AGGREGATE_FIX_DJANGO if django else _AGGREGATE_FIX)
     if django and through:
         return _through_fix(through, lookup)
-    if _RANGE.search(sql) and _PAGE.search(sql):
-        return [*(_REPEAT_FIX_DJANGO if django else _REPEAT_FIX), *_KEYSET_NOTE]
     column = _key_column(sql)
     if django:
         return [
@@ -418,7 +413,7 @@ def django_loader_query(
 
 def _django_relationship_fix(finding: RelationshipFinding) -> list[str]:
     root, method, lookup = django_lookup(finding)
-    name = finding.relationship.partition(".")[2]
+    owner, _, name = finding.relationship.partition(".")
     lines = [
         "  fix: load it with the parent query, e.g.",
         f'       {root}.objects.{method}("{lookup}")',
@@ -427,30 +422,43 @@ def _django_relationship_fix(finding: RelationshipFinding) -> list[str]:
         lines.append(
             "       or, on Django 6.1+, .fetch_mode(models.FETCH_PEERS) on that query"
         )
-    elif finding.sample_sql is not None and _is_aggregate(finding.sample_sql):
+    elif finding.sample_sql is not None and finding.query_name:
         # obj.children.count() per item: one COUNT ... GROUP BY with the parents
-        function = finding.sample_sql.partition("(")[0].split()[-1].capitalize()
-        if function == "Count":
+        function = _aggregate(finding.sample_sql)
+        text = finding.sample_sql.upper()
+        # COUNT(column) leaves NULLs out, DISTINCT repeated values: other numbers
+        if "DISTINCT" in text or (function == "count" and "COUNT(*)" not in text):
+            function = None
+        if function == "count" and not finding.parent_path:
             lines.append(
-                "       or count them with it: "
-                f'{root}.objects.annotate(n=Count("{lookup}"))'
+                f"       or count them with it: {root}.objects.annotate("
+                f'n=Count("{finding.query_name}"))'
             )
-        else:  # aggregate(Sum("views")): a prefetch does not serve it
-            lines[1] = f'       {root}.objects.annotate(n={function}("{lookup}__..."))'
+        elif function is not None and function != "count":
+            # aggregate(Sum("views")): a prefetch does not serve it
+            lines = [
+                "  fix: compute it for every item in one query, e.g.",
+                (
+                    f"       {owner}.objects.annotate("
+                    f'n={function.capitalize()}("{finding.query_name}__<field>"))'
+                ),
+            ]
     if finding.nested:
         lines += [
             "       that loads one level, and these are the levels of a tree: name each",
-            f'       level ("{name}__{name}"), or read the rows of the tree in one',
-            "       query and link them by their parent id",
+            f'       level, e.g. {owner}.objects.{method}("{name}__{name}"),',
+            "       or read the rows of the tree in one query and link them by their",
+            "       parent id",
         ]
     return lines
 
 
-_NESTED_FIX = [
-    "       that loads one level, and these are the levels of a tree: use",
-    "       selectinload(..., recursion_depth=-1), one query per level, or read the",
-    "       tree in one query with a recursive cte()",
-]
+def _nested_fix(relationship: str) -> list[str]:
+    return [
+        "       that loads one level, and these are the levels of a tree: use",
+        f"       selectinload({relationship}, recursion_depth=-1), one query",
+        "       per level, or read the tree in one query with a recursive cte()",
+    ]
 
 
 def _relationship_block(
@@ -481,7 +489,7 @@ def _relationship_block(
         *_scope_hint(finding),
         "  fix: load it with the parent query, e.g.",
         f"       {_parent_query(finding)}",
-        *(_NESTED_FIX if finding.nested else []),
+        *(_nested_fix(finding.relationship) if finding.nested else []),
     ]
 
 

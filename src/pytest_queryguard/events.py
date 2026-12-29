@@ -173,6 +173,9 @@ class RelationshipLoadEvent:
     path: tuple[tuple[str, int, int, bool], ...] | None = field(
         default=None, compare=False
     )
+    # Django: the relation's name in a lookup, which differs from the attribute
+    # of a reverse one ("book" for author.book_set).
+    query_name: str | None = field(default=None, compare=False)
 
 
 def query_line(load: RelationshipLoadEvent) -> object:

@@ -52,10 +52,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `write-loop` rule counts the rows of MySQL's `VALUES ROW(...), ROW(...)`.
 - The fix that a finding suggests fits more loops. The same statement with the same
   parameters says to run it once, not to use `IN (...)`; a count per day says to
-  group by the day; a page after a date or string says when it is pagination and
-  how to leave it out; a walk through a tree says that one loader option covers
-  one level; and Django's `aggregate(Sum(...))` per parent suggests `annotate()`
-  with that function.
+  count all the ranges in one query; a walk through a tree says that one loader
+  option covers one level; and Django's `aggregate(Sum(...))` per parent suggests
+  `annotate()` with that function.
+- Django's suggested `annotate(n=Count(...))` names a reverse relation as a lookup
+  does (`Count("book")`, not `Count("book_set")`, which Django rejects).
 - `session.refresh(obj, ["tags"])` in a loop, which async code uses to load a
   relationship, gets the loader option as its fix
   (`select(Product).options(selectinload(Product.tags))`), not a reload of the

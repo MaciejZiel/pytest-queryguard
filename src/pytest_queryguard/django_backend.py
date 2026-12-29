@@ -94,7 +94,7 @@ _MARK = "_queryguard_load"
 _ORIGIN = "_queryguard_origin"
 _ORIGINAL = "_queryguard_original"
 _INSTRUMENTED = "_queryguard_instrumented"
-_LABEL = "_queryguard_label"
+_NAMES = "_queryguard_names"
 _DISPATCH_UID = "pytest_queryguard.django_backend"
 
 # The django.db.models.query module the patches were installed on; a new
@@ -150,14 +150,19 @@ class _Origin(_Frozen):
 
 
 class _Load(_Frozen):
-    """A collection load: the mark a related manager puts on its query."""
+    """A collection load: the mark a related manager puts on its query.
 
-    __slots__ = ("key", "label", "origin")
+    ``query_name``: the relation's name in a lookup (``annotate()``)."""
 
-    def __init__(self, label: str, key: object, origin: _Origin | None) -> None:
+    __slots__ = ("key", "label", "origin", "query_name")
+
+    def __init__(
+        self, label: str, key: object, origin: _Origin | None, query_name: str
+    ) -> None:
         self.label = label
         self.key = key
         self.origin = origin
+        self.query_name = query_name
 
 
 class _Through(_Frozen):
@@ -1671,38 +1676,44 @@ def _receivers(send: Callable[..., Any]) -> Callable[..., Any]:
     return method
 
 
-def _manager_label(manager: Any) -> str:
-    """``Author.books`` for the related manager of ``author.books``."""
+def _manager_names(manager: Any) -> tuple[str, str]:
+    """``("Author.book_set", "book")`` for the related manager of
+    ``author.book_set``: its label, and the relation's name in a lookup."""
     cls = type(manager)
-    label = cls.__dict__.get(_LABEL)
-    if label is not None:
-        return str(label)
+    names: tuple[str, str] | None = cls.__dict__.get(_NAMES)
+    if names is not None:
+        return names
     # instance attributes: Manager proxies QuerySet methods such as reverse()
     attributes = vars(manager)
+    reverse = None
     if "content_type_field_name" in attributes:  # a GenericRelation
         field = manager.instance._meta.get_field(manager.prefetch_cache_name)
-        label = f"{field.model.__name__}.{field.name}"
     elif "query_field_name" in attributes:  # many-to-many, either side
         if attributes["reverse"]:
-            field = manager.model._meta.get_field(manager.query_field_name)
-            rel = field.remote_field
-            label = f"{rel.model.__name__}.{rel.get_accessor_name()}"
+            field = reverse = manager.model._meta.get_field(manager.query_field_name)
         else:
             field = manager.instance._meta.get_field(manager.prefetch_cache_name)
-            label = f"{field.model.__name__}.{field.name}"
     else:  # the reverse side of a foreign key
-        rel = manager.field.remote_field
-        label = f"{rel.model.__name__}.{rel.get_accessor_name()}"
-    setattr(cls, _LABEL, label)
-    return label
+        field = reverse = manager.field
+    if reverse is None:
+        names = f"{field.model.__name__}.{field.name}", field.name
+    else:
+        rel = field.remote_field
+        names = (
+            f"{rel.model.__name__}.{rel.get_accessor_name()}",
+            field.related_query_name(),
+        )
+    setattr(cls, _NAMES, names)
+    return names
 
 
 def _mark(queryset: Any, manager: Any) -> None:
     instance = manager.instance
     # _query, not query: the property would apply a deferred filter now
     query = queryset._query
+    label, query_name = _manager_names(manager)
     query.__dict__[_MARK] = _Load(
-        _manager_label(manager), _key(instance), _origin_of(instance)
+        label, _key(instance), _origin_of(instance), query_name
     )
 
 
@@ -1803,6 +1814,7 @@ def _execute_sql(
                 call=path.call,
                 read_path=_read_path(),
                 path=path.path,
+                query_name=mark.query_name,
             )
             pending: _Pending | None = (
                 event,

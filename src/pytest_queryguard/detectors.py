@@ -171,9 +171,10 @@ class RelationshipFinding:
     # Test code drives the repetition (see _driven): it belongs with the test
     # code's findings (queryguard_test_code).
     driven: bool = False
-    # A parent was itself loaded through this relationship: a walk down (or up)
-    # a tree, which an option for one level does not cover.
+    # A parent was itself loaded through this relationship, which therefore leads
+    # to its own model: a walk through a tree, more than one level.
     nested: bool = False
+    query_name: str | None = None  # RelationshipLoadEvent.query_name
 
 
 @dataclass(frozen=True, slots=True)
@@ -647,9 +648,12 @@ def _relationship_findings(
                 best[-1].orm,
                 is_driven,
                 any(
-                    load.parent is not None and name in dict(load.parent.path)
+                    load.parent is not None
+                    and load.parent.path
+                    and load.parent.path[-1][0] == name
                     for load in best
                 ),
+                best[-1].query_name,
             )
         )
     return sorted(found, key=lambda f: -f.count)
@@ -1557,13 +1561,32 @@ def _repeat_findings(
     return sorted(found, key=lambda f: -f.count), hidden
 
 
+# What may answer anew every time, with the same parameters: a function (only the
+# words that take a bracket without being one, and the aggregates, are known not
+# to), a sequence, a clock, a server variable; and FOR UPDATE, which takes rows
+# from a queue.
+_ANEW = re.compile(
+    r"""(?<![\w"])(?!(?:SELECT|FROM|JOIN|ON|USING|WHERE|AND|OR|NOT|IN|EXISTS|AS|BY
+        |HAVING|UNION|ALL|DISTINCT|COUNT|SUM|AVG|MIN|MAX)\b)["\w]+\s*\(
+    | \b(?:FOR|NEXTVAL|CURRVAL|CURRENT_\w+|LOCALTIME\w*|SYSDATE|SYSTIMESTAMP)\b
+    | @@""",
+    re.IGNORECASE | re.VERBOSE,
+)
+
+
 def _same_question(stmts: Sequence[StatementEvent]) -> bool:
-    """Whether every run had the same text and the same known parameters."""
+    """Whether every run had the same text and the same known parameters, and
+    its answer depends on the rows alone."""
     first = stmts[0]
-    parameters = repr(first.parameters)
-    return first.parameters is not None and all(
-        s.sql == first.sql and repr(s.parameters) == parameters for s in stmts
-    )
+    if first.parameters is None or any(s.sql != first.sql for s in stmts):
+        return False
+    if _ANEW.search(_STRING.sub("?", first.sql)):
+        return False
+    try:
+        parameters = repr(first.parameters)
+        return all(repr(s.parameters) == parameters for s in stmts)
+    except Exception:  # noqa: BLE001  # a parameter without a repr: unknown
+        return False
 
 
 def detect(
