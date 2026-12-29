@@ -295,7 +295,8 @@ The runs are a **chunked `IN` load** when all of these hold:
 - the lists share no value: together they partition one list of keys;
 - every list has the same length, at least 50 values, except one shorter list
   (the remainder, in any position). In a list of tuples each tuple is one
-  value.
+  value. PostgreSQL's `id = ANY(...)` with an array parameter (a Python list or
+  tuple) is read the same way.
 
 The minimum of 50 is there because per-item lists are short: the two
 addresses of an order, a customer's ten orders. A helper called with each

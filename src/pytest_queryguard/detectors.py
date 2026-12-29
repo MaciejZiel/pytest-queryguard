@@ -95,6 +95,10 @@ _BEFORE_LIMIT_COUNT = re.compile(
 )
 _BEFORE_LIMIT_ONLY = re.compile(r"\bLIMIT\s*$", re.IGNORECASE)
 _COMMA_NEXT = re.compile(r"\s*,")
+# PostgreSQL's list in one array parameter: id = ANY(%s), ANY (CAST($1 AS ...)).
+_ANY_OPEN = rf"=\s*ANY\s*\(\s*{_CAST_OPEN}"
+_ANY_ARRAY = re.compile(_ANY_OPEN, re.IGNORECASE)
+_BEFORE_ARRAY = re.compile(rf"{_ANY_OPEN}$", re.IGNORECASE)
 # LIMIT 4 OFFSET 8 rendered with literal values, and MySQL's LIMIT 8, 4.
 _PAGE_LITERAL = re.compile(
     r"\b(LIMIT|OFFSET)\s+(\d+)\b(?:\s*,\s*(\d+)\b)?", re.IGNORECASE
@@ -986,6 +990,7 @@ def _paginates(sql: str) -> bool:
 
 
 _PLAIN, _LIMIT_ROLE, _OFFSET_ROLE, _RANGE_ROLE = "plain", "limit", "offset", "range"
+_ARRAY_ROLE = "array"
 
 
 @functools.lru_cache(maxsize=512)
@@ -996,7 +1001,7 @@ def _layout(
 
     Returns the text with ``IN`` lists collapsed and literal ``LIMIT`` and
     ``OFFSET`` values masked; one ``(role, key, in_list)`` per parameter: the
-    role (plain, limit, offset or range), the key that finds its value in the
+    role (plain, limit, offset, range or array), the key that finds its value in the
     driver's parameters, and the number of the ``IN`` list it belongs to (-1
     when none); and for each ``IN`` list its number of rows when it holds
     tuples, 0 when it holds plain values. Literal ``LIMIT`` and ``OFFSET``
@@ -1034,6 +1039,8 @@ def _layout(
             role = _OFFSET_ROLE if comma else _LIMIT_ROLE
         elif _BEFORE_RANGE.search(tail):
             role = _RANGE_ROLE
+        elif _BEFORE_ARRAY.search(tail):
+            role = _ARRAY_ROLE
         else:
             role = _PLAIN
         slots.append((role, key, in_list))
@@ -1072,7 +1079,8 @@ class _Run:
     cursor: tuple[Any, ...]  # OFFSET values, then range bounds, in text order
     offsets: tuple[Any, ...]
     bounds: tuple[Any, ...]  # the range bounds (keyset cursors) alone
-    # the values of each IN list (repr), a tuple per row in a list of tuples
+    # the values of each IN list (repr), a tuple per row in a list of tuples, and
+    # of each array of an = ANY(...)
     lists: tuple[tuple[object, ...], ...]
 
 
@@ -1103,6 +1111,7 @@ def _run(stmt: StatementEvent) -> _Run | None:
     offsets: list[Any] = []
     bounds: list[Any] = []
     lists: dict[int, list[str]] = {}
+    arrays: list[tuple[object, ...]] = []
     for role, key, in_list in slots:
         value = _value(stmt.parameters, key)
         if value is _MISSING:
@@ -1117,6 +1126,8 @@ def _run(stmt: StatementEvent) -> _Run | None:
         elif role == _RANGE_ROLE:
             cursor.append(value)
             bounds.append(value)
+        elif role == _ARRAY_ROLE and isinstance(value, (list, tuple)):
+            arrays.append(tuple(repr(v) for v in value))
         else:
             plain.append(repr(value))
     return _Run(
@@ -1125,7 +1136,7 @@ def _run(stmt: StatementEvent) -> _Run | None:
         tuple(cursor),
         tuple(offsets),
         tuple(bounds),
-        tuple(_rows(lists[i], rows[i]) for i in sorted(lists)),
+        (*(_rows(lists[i], rows[i]) for i in sorted(lists)), *arrays),
     )
 
 
@@ -1228,7 +1239,8 @@ def _partitions(runs: Sequence[_Run]) -> bool:
 
     One ``IN`` list differs from run to run and everything else is the same;
     the lists do not share a value; and every list has the same size, at least
-    ``MIN_CHUNK``, except one shorter list (the remainder).
+    ``MIN_CHUNK``, except one shorter list (the remainder). The array of an
+    ``= ANY(...)`` is such a list.
     """
     first = runs[0]
     if not first.lists:
@@ -1270,7 +1282,7 @@ def _batching(stmts: Sequence[StatementEvent]) -> bool:
         return False
     sql = stmts[0].sql
     pages = _paginates(sql)
-    if not pages and _IN_LIST.search(sql) is None:
+    if not (pages or _IN_LIST.search(sql) or _ANY_ARRAY.search(sql)):
         return False
     try:
         runs = []
