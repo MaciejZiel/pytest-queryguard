@@ -379,6 +379,7 @@ def test_alembic_snippet_with_schema_where_and_order() -> None:
     )
 
 
+@pytest.mark.sqlite_only("PostgreSQL's quotes, which MySQL takes for a string")
 @pytest.mark.parametrize("column", ["createdAt", "order", "b c", 'q"q', "plain"])
 def test_the_alembic_snippet_makes_the_index(column: str) -> None:
     class Op:  # what op.create_index() does with its arguments
