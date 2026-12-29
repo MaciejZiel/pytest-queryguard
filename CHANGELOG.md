@@ -42,6 +42,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is named like a verb (`WITH ..., delete AS (...) SELECT`) by its own verb, and
   a `MERGE` behind a `WITH` as `other`, as a plain `MERGE` is.
 - The `write-loop` rule counts the rows of MySQL's `VALUES ROW(...), ROW(...)`.
+- The fix that a finding suggests fits more loops. The same statement with the same
+  parameters says to run it once, not to use `IN (...)`; a count per day says to
+  group by the day; a page after a date or string says when it is pagination and
+  how to leave it out; a walk through a tree says that one loader option covers
+  one level; and Django's `aggregate(Sum(...))` per parent suggests `annotate()`
+  with that function.
 
 ## [1.5.0] - 2026-12-25
 

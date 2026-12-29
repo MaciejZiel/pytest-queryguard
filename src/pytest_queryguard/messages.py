@@ -77,6 +77,29 @@ _AGGREGATE_ONCE_FIX = [
     "  fix: the same aggregate over the whole table: run it once, before the",
     "       loop, and reuse the result",
 ]
+# the same aggregate per day, per week, per price band
+_RANGE_FIX = [
+    "  fix: compute all the ranges in one query: group by what they divide, e.g.",
+    "       select(func.date(Model.created), func.count())",
+    "       .group_by(func.date(Model.created)), or one",
+    "       func.sum(case((condition, 1), else_=0)) per range",
+]
+_RANGE_FIX_DJANGO = [
+    "  fix: compute all the ranges in one query: group by what they divide, e.g.",
+    '       .annotate(day=TruncDate("created")).values("day").annotate(n=Count("pk")),',
+    '       or one Count("pk", filter=Q(...)) per range in one aggregate()',
+]
+_SAME_FIX = [
+    "  fix: every run asked for the same rows: run it once, before the loop, and",
+    "       reuse the result. If the rows change in between, read all of them",
+    "       first and write the changes together (a queue read in batches on",
+    "       purpose is a case for pytest_queryguard.ignore())",
+]
+_KEYSET_NOTE = [
+    "  note: if each run starts where the one before ended, this reads one result",
+    "        page by page and is no N+1: leave it out with",
+    '        pytest_queryguard.ignore("repeated-statement") around the loop',
+]
 _AGGREGATES = ("count", "sum", "avg", "min", "max")
 _IN_LIST = "IN (...)"
 
@@ -103,6 +126,11 @@ _ONE_KEY = re.compile(
 )
 
 
+_RANGE = re.compile(r"[<>]=?\s*\(?\s*(?:\?|%s|%\(\w+\)s|:\w+|\$\d+)")
+_EQUAL = re.compile(r"(?<![<>!])=\s*(?:\?|%s|%\(\w+\)s|:\w+|\$\d+)")
+_PAGE = re.compile(r"\bORDER BY\b.*\bLIMIT\b", re.IGNORECASE | re.DOTALL)
+
+
 def _key_column(sql: str) -> str | None:
     """The column of ``WHERE column = ?`` when it is the statement's only
     filter, else None."""
@@ -117,18 +145,28 @@ def _repeat_fix(
     django: bool,
     through: str | None = None,
     lookup: tuple[str, str] | None = None,
+    same: bool = False,
 ) -> list[str]:
+    if same:
+        return list(_SAME_FIX)
     if _IN_LIST in sql:
         return list(_BATCHED_FIX)
     if _is_aggregate(sql):
         if " WHERE " not in sql.upper():
             return list(_AGGREGATE_ONCE_FIX)
+        if _RANGE.search(sql) and not _EQUAL.search(sql):
+            return list(_RANGE_FIX_DJANGO if django else _RANGE_FIX)
         return list(_AGGREGATE_FIX_DJANGO if django else _AGGREGATE_FIX)
     if django and through:
         return _through_fix(through, lookup)
-    if django:
-        return list(_REPEAT_FIX_DJANGO)
+    if _RANGE.search(sql) and _PAGE.search(sql):
+        return [*(_REPEAT_FIX_DJANGO if django else _REPEAT_FIX), *_KEYSET_NOTE]
     column = _key_column(sql)
+    if django:
+        return [
+            *_REPEAT_FIX_DJANGO,
+            *([] if column is None else [f"       here the key is {column}"]),
+        ]
     if column is None:
         return list(_REPEAT_FIX)
     return [
@@ -380,6 +418,7 @@ def django_loader_query(
 
 def _django_relationship_fix(finding: RelationshipFinding) -> list[str]:
     root, method, lookup = django_lookup(finding)
+    name = finding.relationship.partition(".")[2]
     lines = [
         "  fix: load it with the parent query, e.g.",
         f'       {root}.objects.{method}("{lookup}")',
@@ -390,10 +429,28 @@ def _django_relationship_fix(finding: RelationshipFinding) -> list[str]:
         )
     elif finding.sample_sql is not None and _is_aggregate(finding.sample_sql):
         # obj.children.count() per item: one COUNT ... GROUP BY with the parents
-        lines.append(
-            f'       or count them with it: {root}.objects.annotate(n=Count("{lookup}"))'
-        )
+        function = finding.sample_sql.partition("(")[0].split()[-1].capitalize()
+        if function == "Count":
+            lines.append(
+                "       or count them with it: "
+                f'{root}.objects.annotate(n=Count("{lookup}"))'
+            )
+        else:  # aggregate(Sum("views")): a prefetch does not serve it
+            lines[1] = f'       {root}.objects.annotate(n={function}("{lookup}__..."))'
+    if finding.nested:
+        lines += [
+            "       that loads one level, and these are the levels of a tree: name each",
+            f'       level ("{name}__{name}"), or read the rows of the tree in one',
+            "       query and link them by their parent id",
+        ]
     return lines
+
+
+_NESTED_FIX = [
+    "       that loads one level, and these are the levels of a tree: use",
+    "       selectinload(..., recursion_depth=-1), one query per level, or read the",
+    "       tree in one query with a recursive cte()",
+]
 
 
 def _relationship_block(
@@ -424,6 +481,7 @@ def _relationship_block(
         *_scope_hint(finding),
         "  fix: load it with the parent query, e.g.",
         f"       {_parent_query(finding)}",
+        *(_NESTED_FIX if finding.nested else []),
     ]
 
 
@@ -435,11 +493,17 @@ def _block(finding: Detection, stack: Stack, cwd: Path | None) -> list[str]:
     if isinstance(finding, WriteLoopFinding):
         return _write_block(finding, stack, cwd)
     how = " with different parameters" if finding.varying else ""
+    if finding.same:
+        how = " with the same parameters"
     where = _across(
         finding, _units(finding, "Sessions or connection checkouts")
     ) + _in_one(finding, _unit(finding, "Session or connection checkout"))
     fix = _repeat_fix(
-        finding.sql, _django(finding), finding.through, finding.through_lookup
+        finding.sql,
+        _django(finding),
+        finding.through,
+        finding.through_lookup,
+        finding.same,
     )
     return [
         f"  the same statement ran {finding.count} times{how}{where}",

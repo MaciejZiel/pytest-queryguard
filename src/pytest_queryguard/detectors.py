@@ -171,6 +171,9 @@ class RelationshipFinding:
     # Test code drives the repetition (see _driven): it belongs with the test
     # code's findings (queryguard_test_code).
     driven: bool = False
+    # A parent was itself loaded through this relationship: a walk down (or up)
+    # a tree, which an option for one level does not cover.
+    nested: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,6 +194,8 @@ class RepeatFinding:
     through: str | None = None
     # (query class, lookup) for its Prefetch (StatementEvent.through_lookup)
     through_lookup: tuple[str, str] | None = None
+    # Every run had the same text and parameters: nothing to fetch with IN (...).
+    same: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -639,6 +644,10 @@ def _relationship_findings(
                 *_parents(best),
                 best[-1].orm,
                 is_driven,
+                any(
+                    load.parent is not None and name in dict(load.parent.path)
+                    for load in best
+                ),
             )
         )
     return sorted(found, key=lambda f: -f.count)
@@ -1528,9 +1537,19 @@ def _repeat_findings(
                 is_driven,
                 _through(best),
                 _through_lookup(best),
+                _same_question(best),
             )
         )
     return sorted(found, key=lambda f: -f.count), hidden
+
+
+def _same_question(stmts: Sequence[StatementEvent]) -> bool:
+    """Whether every run had the same text and the same known parameters."""
+    first = stmts[0]
+    parameters = repr(first.parameters)
+    return first.parameters is not None and all(
+        s.sql == first.sql and repr(s.parameters) == parameters for s in stmts
+    )
 
 
 def detect(
