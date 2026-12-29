@@ -1085,11 +1085,32 @@ def _baseline_path(config: pytest.Config) -> Path | None:
     return Path(config.rootpath, raw.strip()) if raw.strip() else None
 
 
-def _baseline_configured(config: pytest.Config) -> bool:
-    """Whether a plain ``pytest`` reads a baseline (the option, or addopts)."""
-    return bool(config.getini("queryguard_baseline").strip()) or any(
-        str(arg).startswith("--queryguard-baseline") for arg in config.getini("addopts")
-    )
+def _baseline_configured(config: pytest.Config, written: Path) -> bool:
+    """Whether a plain ``pytest`` reads ``written``: by the ini option or addopts,
+    not by a ``-o`` of this run."""
+    prefix = "queryguard_baseline="
+    ini = flag = None
+    overrides = config.getoption("override_ini", None) or ()
+    if not any(str(one).startswith(prefix) for one in overrides):
+        try:
+            ini = config.getini("queryguard_baseline")
+        except _INI_ERRORS:
+            ini = None  # not a path: the next run stops at it
+    args = [str(arg) for arg in config.getini("addopts")]
+    for at, arg in enumerate(args):
+        if arg == "--queryguard-baseline":
+            flag = "".join(args[at + 1 : at + 2])
+        elif arg.startswith("--queryguard-baseline="):
+            flag = arg.partition("=")[2]
+        elif arg.removeprefix("--override-ini=").removeprefix("-o").startswith(prefix):
+            ini = arg.partition(prefix)[2]
+    if flag is not None:
+        path = Path(config.invocation_params.dir, flag.strip())
+    elif isinstance(ini, str) and ini.strip():
+        path = Path(config.rootpath, ini.strip())
+    else:
+        return False
+    return path.resolve() == written.resolve()
 
 
 def _budgets_path(config: pytest.Config) -> Path | None:
@@ -1694,7 +1715,9 @@ def _analyse(
                 item, settings, findings, marker_rules, later=setup is not None
             )
         if _near_misses in item.config.stash:
-            _note_near_misses(item, collector, settings, marker_rules)
+            # only extra lines of the report: an error must not cost the findings
+            with contextlib.suppress(Exception):
+                _note_near_misses(item, collector, settings, marker_rules)
         if settings.test_code == "off":
             findings = _leave_out_test_code(
                 settings, findings, item.nodeid, counted=setup is None
@@ -3374,7 +3397,7 @@ def _write_baseline_summary(
             terminalreporter.write_sep("=", "queryguard: baseline updated")
             terminalreporter.write_line(settings.baseline_written)
             if settings.baseline_path is not None and not _baseline_configured(
-                terminalreporter.config
+                terminalreporter.config, settings.baseline_path
             ):
                 shown = _shown(settings.baseline_path, settings.rootpath)
                 terminalreporter.write_line(

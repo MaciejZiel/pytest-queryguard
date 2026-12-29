@@ -276,3 +276,78 @@ def test_ten_places_and_a_count_of_the_rest() -> None:
     assert lines[1] == "  3 runs at m11.py:1 in f, below the limit of 5  (t)"
     assert lines[2].startswith("  2 runs at m00.py:1 ")
     assert lines[-1] == "  and 2 more"
+
+
+def test_a_parameter_without_a_repr_leaves_the_findings_alone(
+    project: pytest.Pytester,
+) -> None:
+    project.makepyfile(
+        app="""
+        from sqlalchemy import Integer, literal, select
+        from sqlalchemy.types import TypeDecorator
+
+
+        class Odd(int):
+            def __repr__(self):
+                raise RuntimeError("no repr")
+
+
+        class OddType(TypeDecorator):
+            impl = Integer
+            cache_ok = True
+
+            def process_bind_param(self, value, dialect):
+                return Odd(value)
+
+
+        def odd(session):
+            for i in range(3):
+                session.scalar(select(literal(i, OddType())))
+
+
+        def loop(session):
+            from qgmodels import Customer
+
+            for i in range(6):
+                session.scalars(select(Customer).where(Customer.id == i)).all()
+        """,
+        test_a="""
+        import app
+        from qgmodels import make_sync_session
+
+
+        def test_first():
+            session = make_sync_session()
+            app.odd(session)
+            app.loop(session)
+
+
+        def test_second():
+            app.loop(make_sync_session())
+        """,
+    )
+    for options in ((), ("--queryguard-report",)):
+        result = project.runpytest(*options)
+        result.assert_outcomes(failed=2)
+        result.stdout.no_fnmatch_line("*disabled itself*")
+
+
+def test_an_error_while_looking_for_near_misses_leaves_the_findings_alone(
+    project: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(near, "add_findings", broken)
+    project.makepyfile(
+        app=APP,
+        test_a=IMPORTS
+        + THREE
+        + """
+def test_six():
+    app.load(make_sync_session(), range(6))
+""",
+    )
+    result = project.runpytest("--queryguard-report")
+    result.assert_outcomes(passed=1, failed=1)
+    result.stdout.no_fnmatch_line("*disabled itself*")
