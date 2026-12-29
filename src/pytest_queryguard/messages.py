@@ -149,7 +149,8 @@ def _repeat_fix(
     if _IN_LIST in sql:
         return list(_BATCHED_FIX)
     if _aggregate(sql):
-        if " WHERE " not in sql.upper():
+        # a parameter anywhere (JOIN ... ON, HAVING) makes each run another question
+        if " WHERE " not in sql.upper() and not re.search(_BIND, sql):
             return list(_AGGREGATE_ONCE_FIX)
         if _RANGE_COUNT.fullmatch(sql):
             return list(_RANGE_FIX_DJANGO if django else _RANGE_FIX)

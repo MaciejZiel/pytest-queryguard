@@ -61,6 +61,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   relationship, gets the loader option as its fix
   (`select(Product).options(selectinload(Product.tags))`), not a reload of the
   instances.
+- An aggregate without a `WHERE` but with a parameter elsewhere (`JOIN ... ON`,
+  `HAVING`) is no longer said to be the same every time, with the advice to run it
+  once and reuse the result.
 
 ## [1.5.0] - 2026-12-25
 

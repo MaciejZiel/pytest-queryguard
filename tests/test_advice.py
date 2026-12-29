@@ -3,20 +3,22 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 
 import pytest
-from sqlalchemy import ForeignKey, case, create_engine, func, select
+from sqlalchemy import ForeignKey, and_, case, create_engine, func, select
 from sqlalchemy.orm import (
     DeclarativeBase,
     Mapped,
     Session,
+    aliased,
     mapped_column,
     relationship,
     selectinload,
 )
 from sqlalchemy.pool import StaticPool
 
-from pytest_queryguard import record_queries
+from pytest_queryguard import QueryLog, record_queries
 from pytest_queryguard.collector import QueryCollector
 from pytest_queryguard.detectors import (
     RelationshipFinding,
@@ -47,6 +49,7 @@ class Order(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     created: Mapped[int]
+    user_id: Mapped[int] = mapped_column(default=0)
 
 
 class Node(Base):
@@ -58,6 +61,9 @@ class Node(Base):
         back_populates="children", remote_side=[id]
     )
     children: Mapped[list[Node]] = relationship(back_populates="parent")
+
+
+MODELS = {"Order": Order, "Node": Node}
 
 
 def _message(sql: str, params: list[object], orm: str = "sqlalchemy") -> str:
@@ -256,3 +262,67 @@ def test_a_flat_read_of_a_tree_relation_keeps_the_usual_option() -> None:
         RelationshipLoadEvent("Node.children", i, SITE) for i in range(6)
     )
     assert "recursion_depth" not in _relationship(collector)
+
+
+# Findings of real loops, whose suggested code answers the same
+
+
+@pytest.fixture
+def orders() -> Iterator[Session]:
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add_all(
+            Order(user_id=user, created=day)
+            for user in range(1, 7)
+            for day in range(user + 2)
+        )
+        session.commit()
+    with Session(engine) as session:
+        yield session
+
+
+def _loop_message(log: QueryLog) -> str:
+    (found,) = detect(log._collector, relationship_threshold=2, repeat_threshold=5)
+    return make_finding(found).message
+
+
+def test_an_aggregate_with_a_parameter_in_a_join_is_not_run_once(
+    orders: Session,
+) -> None:
+    other = aliased(Order)
+    with record_queries() as log:
+        wanted = {
+            user: orders.scalar(
+                select(func.count())
+                .select_from(Order)
+                .join(other, and_(other.id == Order.id, other.user_id == user))
+            )
+            for user in range(1, 7)
+        }
+    message = _loop_message(log)
+    assert "run it once" not in message
+    assert "reuse" not in message
+    snippet = "".join(
+        re.findall(r"select\(Child.*\)|\.group_by\(Child\.\w+\)", message)
+    )
+    snippet = snippet.replace("Child.parent_id", "Order.user_id")
+    rows = orders.execute(eval(snippet, {"select": select, "func": func, **MODELS}))
+    assert dict(rows.tuples().all()) == wanted
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT count(*) FROM o GROUP BY o.user_id HAVING o.user_id = ?",
+        "SELECT sum(o.x) FROM o JOIN u ON u.id = o.u_id AND u.id = %(id)s",
+        "SELECT max(x) FROM report($1)",
+    ],
+)
+def test_an_aggregate_with_a_parameter_is_not_the_whole_table(sql: str) -> None:
+    assert "run it once" not in _message(sql, [(i,) for i in range(6)])
+
+
+def test_an_aggregate_of_the_whole_table_is_run_once() -> None:
+    message = _message("SELECT count(*) AS count_1 FROM orders", [None] * 6)
+    assert "same aggregate over the whole table: run it once" in message
