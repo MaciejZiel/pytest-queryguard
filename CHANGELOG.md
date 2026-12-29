@@ -80,7 +80,7 @@ The fix that a finding suggests:
   through a tree: a note that one loader option covers one level.
 - The key column is named (`here the key is ...`) for Django too, and with
   asyncpg, psycopg and pg8000, for which SQLAlchemy writes a cast after the
-  parameter (`$1::INTEGER`).
+  parameter (`$1::INTEGER`, `$1::NUMERIC(10, 2)`), and in MySQL's quotes.
 - `session.refresh(obj, ["tags"])` in a loop: the loader option for that
   relationship, not a reload of the instances. `session.refresh(obj)`: the model's
   own primary key, not always `id`.

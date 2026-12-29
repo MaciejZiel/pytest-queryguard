@@ -43,7 +43,7 @@ def set_by_update(sql: str | None) -> list[str]:
     (``onupdate=func.now()``, ``server_onupdate``); [] otherwise."""
     from ._compat import mapped_tables
 
-    match = _COLUMNS.match(sql or "")
+    match = _COLUMNS.match((sql or "").replace("`", '"'))
     if match is None:
         return []
     table = match["table"]

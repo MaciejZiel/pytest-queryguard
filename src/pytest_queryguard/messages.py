@@ -133,7 +133,12 @@ def _aggregate(sql: str, wrapped: bool = False) -> str | None:
 
 
 # a parameter, with the cast SQLAlchemy writes for some PostgreSQL drivers
-_BIND = r"(?:\?|%s|%\(\w+\)s|:\w+|\$\d+)(?:::\w+(?: WITH(?:OUT)? TIME ZONE)?)?"
+# ($1::INTEGER, NUMERIC(?, ?), app.mood, TIMESTAMP(?) WITH TIME ZONE), normalized
+_BIND = (
+    r"(?:\?|%s|%\(\w+\)s|:\w+|\$\d+)"
+    r"(?:::(?:\"?\w+\"?\.)?\"?\w+\"?(?: PRECISION| VARYING)?(?: ?\([?, ]+\))?"
+    r"(?: WITH(?:OUT)? TIME ZONE)?(?:\[\])*)?"
+)
 # a statement whose only filter is one column against one parameter, as
 # session.get() or a hand-written lookup in a loop runs: the fix can name it
 _ONE_KEY = re.compile(
@@ -148,7 +153,7 @@ _FIRST_ROWS = re.compile(r"\bORDER BY ([\w.\"]*).*\b(?:LIMIT|FETCH)\b", re.IGNOR
 # parameter and no other condition, so each run counts one range of a column.
 _RANGE_COUNT = re.compile(
     r"SELECT COUNT\(\*\)(?: AS \S+)? FROM (?:(?! WHERE )[^()?%:$])+ WHERE "
-    rf"\(?([\w.\"`]+) >=? {_BIND} AND \1 <=? {_BIND}\)?",
+    rf"\(?([\w.\"]+) >=? {_BIND} AND \1 <=? {_BIND}\)?",
     re.IGNORECASE,
 )
 
@@ -172,6 +177,7 @@ def _repeat_fix(
 ) -> list[str]:
     if same:
         return list(_SAME_FIX)
+    sql = sql.replace("`", '"')  # MySQL's quotes; string literals are "?" by now
     if _IN_LIST in sql:
         return list(_BATCHED_FIX)
     if _aggregate(sql, wrapped=True):
