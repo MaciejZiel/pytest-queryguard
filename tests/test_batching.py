@@ -458,3 +458,12 @@ def test_an_array_compared_another_way_is_reported() -> None:
     # an array written as a string, as some drivers want it, cannot be read
     text = [(ANY_SQL[0], ("x", f"{{{i},{i + 1}}}")) for i in range(6)]
     assert len(_repeats(_collector(text))) == 1
+
+
+def test_chunks_with_a_comment_of_their_own_are_not_reported() -> None:
+    runs = _chunks(range(MIN_CHUNK * 6), MIN_CHUNK)
+    tagged = [
+        (f"{sql} /* what? req {tag} */", params)
+        for tag, (sql, params) in zip("abcdef", runs, strict=True)
+    ]
+    assert _repeats(_collector(tagged)) == []

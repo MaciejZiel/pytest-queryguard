@@ -110,6 +110,15 @@ def test_one_statement_has_one_label_everywhere(sql: str) -> None:
             "SELECT count(*) FROM t WHERE t.a = -? AND t.b - ? > -?",
             "SELECT count(*) FROM t WHERE t.a = ? AND t.b - ? > ?",
         ),
+        # a comment, which labels kept up to 1.5.0; a hint stays
+        (
+            "SELECT /* app:web */ count(*) FROM t /* x */",
+            "SELECT count(*) FROM t",
+        ),
+        (
+            "SELECT /*+ INDEX(t ix) */ count(*) FROM t",
+            "SELECT /*+ INDEX(t ix) */ count(*) FROM t",
+        ),
         # a schema named like a table: only the qualifier goes
         ("SELECT auth.auth.id FROM auth.auth", "SELECT auth.id FROM auth"),
         # a FROM list: the schema is known from the first table
@@ -474,7 +483,8 @@ def test_subqueries_in_the_list_on_other_tables_keep_other_entries() -> None:
         # FROM in a function, in IS DISTINCT FROM, a comment or a quoted name
         ("SELECT t.a, EXTRACT(year FROM t.c) AS y FROM t", "SELECT ... FROM t"),
         ("SELECT t.a IS DISTINCT FROM t.b AS d FROM t", "SELECT ... FROM t"),
-        ("/* from ( */ SELECT t.a FROM t", "/* from ( */ SELECT ... FROM t"),
+        ("/* from ( */ SELECT t.a FROM t", "SELECT ... FROM t"),
+        ("/*+ from ( */ SELECT t.a FROM t", "/*+ from ( */ SELECT ... FROM t"),
         ('SELECT t."from", "c d".x FROM t, "c d"', 'SELECT ... FROM t, "c d"'),
         # WITH: only a SELECT statement
         (

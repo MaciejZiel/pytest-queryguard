@@ -1121,3 +1121,58 @@ def test_the_sign_of_a_literal_is_part_of_its_value(
 )
 def test_a_subtraction_keeps_its_minus(sql: str) -> None:
     assert normalize(sql) == sql.replace("1", "?")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "/* request_id:ab12 */ SELECT n FROM t WHERE a = ?",
+        "SELECT /* request_id:ab12 */ n FROM t WHERE a = ?",
+        "SELECT n FROM t WHERE a = ? /* it's req */",
+        "-- request ab12\nSELECT n FROM t WHERE a = ?",
+        "SELECT n -- don't\nFROM t WHERE a = 'x -- y'",
+    ],
+)
+def test_a_comment_is_not_part_of_the_shape(sql: str) -> None:
+    assert normalize(sql) == "SELECT n FROM t WHERE a = ?"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT /*+ INDEX(t ix) */ n FROM t",
+        "SELECT /*! STRAIGHT_JOIN */ n FROM t",
+        'SELECT "a -- b", "/* c */" FROM t',
+    ],
+)
+def test_hints_and_quoted_names_are_no_comments(sql: str) -> None:
+    assert normalize(sql) == sql
+
+
+def test_a_request_id_in_a_comment_does_not_hide_a_loop() -> None:
+    c = QueryCollector()
+    c.statements.extend(
+        StatementEvent(
+            f"SELECT n FROM t WHERE a = ? /* req {tag} */", None, None, parameters=(i,)
+        )
+        for i, tag in enumerate("abcdef")
+    )
+    (finding,) = detect(c, relationship_threshold=2, repeat_threshold=5)
+    assert finding.count == 6
+
+
+def test_the_small_repeat_rule_does_not_take_a_comment_for_a_parameter() -> None:
+    c = QueryCollector()
+    site = CallSite(filename="app.py", lineno=1, function="f")
+    c.statements.extend(
+        StatementEvent(
+            f"SELECT n FROM t WHERE a = ? /* req {tag} */", site, None, parameters=(1,)
+        )
+        for tag in "abc"
+    )
+    assert (
+        detect(
+            c, relationship_threshold=2, repeat_threshold=5, small_repeat_threshold=2
+        )
+        == []
+    )

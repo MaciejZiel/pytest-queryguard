@@ -31,6 +31,7 @@ from .sqltext import (
     MINUS_SIGN,
     is_schema_change,
     is_transaction_control,
+    strip_comments,
     strip_quoted,
     write_verb,
 )
@@ -125,8 +126,9 @@ SCOPES = (SCOPE_TEST, SCOPE_SESSION)
 
 
 def collapse_lists(sql: str) -> str:
-    """Collapse whitespace and parameter lists, so IN lists of any length match."""
-    return _IN_LIST.sub("IN (...)", _WS.sub(" ", sql).strip())
+    """Drop comments, and collapse whitespace and parameter lists, so IN lists
+    of any length match."""
+    return _IN_LIST.sub("IN (...)", _WS.sub(" ", strip_comments(sql)).strip())
 
 
 @functools.lru_cache(maxsize=2048)
@@ -1010,6 +1012,7 @@ def _layout(
     tuples, 0 when it holds plain values. Literal ``LIMIT`` and ``OFFSET``
     values become parameters with an ``int`` value as key.
     """
+    sql = strip_comments(sql)  # a "?" in one is no parameter
     found = list(_IN_LIST.finditer(sql))
     lists = [m.span() for m in found]
     rows = tuple(len(_IN_ROWS.findall(m.group("rows") or "")) for m in found)
@@ -1367,7 +1370,10 @@ def _small_repeat_findings(
                 }
                 if len(sites) != 1 or None in sites:
                     continue
-                runs = {(_WS.sub(" ", s.sql), repr(s.parameters)) for s in stmts}
+                runs = {
+                    (_WS.sub(" ", strip_comments(s.sql)), repr(s.parameters))
+                    for s in stmts
+                }
                 if len(runs) != len(stmts):
                     continue
             if drive and _driven(stmts):

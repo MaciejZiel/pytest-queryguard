@@ -189,8 +189,8 @@ and is tested from SQLAlchemy 2.0.13 to 2.1.
 ### repeated-statement
 
 One `SELECT` runs at least `queryguard_repeat_threshold` (default 5) times in
-one test. Statements are compared after normalization: whitespace is
-collapsed, literals and parameter placeholders become `?`, and `IN (...)`
+one test. Statements are compared after normalization: comments are dropped
+(optimizer hints, `/*+ ... */`, stay), whitespace is collapsed, literals and parameter placeholders become `?`, and `IN (...)`
 lists of any length are one shape, also lists of tuples (`(a, b) IN ((?, ?),
 (?, ?))`, a composite key). Statements already reported as a
 relationship or column load are not counted again, and `INSERT`, `UPDATE`

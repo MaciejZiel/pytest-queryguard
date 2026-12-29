@@ -19,6 +19,26 @@ QUOTED = r"""
 """
 
 
+_QUOTED = re.compile(QUOTED, re.VERBOSE | re.DOTALL)
+# Comments the database reads: optimizer hints, and MySQL's and MariaDB's
+# conditional code.
+HINTS = ("/*+", "/*!", "/*M!")
+
+
+def strip_comments(sql: str) -> str:
+    """The statement with a space for each comment, except hints."""
+    if "--" not in sql and "/*" not in sql:
+        return sql
+    return _QUOTED.sub(_strip_comment, sql)
+
+
+def _strip_comment(match: re.Match[str]) -> str:
+    text = match[0]
+    if text.startswith(("--", "/*")) and not text.startswith(HINTS):
+        return " "
+    return text
+
+
 # The minus sign of a negative number, not of a subtraction: what is before it
 # cannot end an operand. For text whose whitespace is collapsed.
 MINUS_SIGN = (
@@ -76,7 +96,6 @@ def is_write(sql: str) -> bool:
 _PREFIX_STARTS = frozenset("-/(")
 
 
-_QUOTED = re.compile(QUOTED, re.VERBOSE | re.DOTALL)
 # A word, a name in backticks or brackets, a parenthesis or another character.
 _SQL_WORD = re.compile(r"[A-Za-z_]\w*|`[^`]*`|\[[^\]]*\]|\S")
 _ALL_WRITE_VERBS = _WRITE_VERBS | {"REPLACE", "MERGE"}

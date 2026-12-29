@@ -33,6 +33,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   f-string or `literal_execute=True`) has the shape of the same statement with a
   positive one. They counted apart, so a loop over both could stay below the
   threshold.
+- A comment in a statement is not part of its shape. A comment that differs per
+  run (`/* request_id:ab12 */`, from `prefix_with()` or `text()`) made each run a
+  statement of its own, so a loop was not found. Labels no longer show
+  comments; optimizer hints
+  (`/*+ ... */`) stay. Baseline entries with a `/* ... */` comment still match;
+  one with a `-- ...` comment is listed as stale.
 
 ## [1.5.0] - 2026-12-25
 
