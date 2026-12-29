@@ -16,6 +16,11 @@ With ``--app`` it times the in-application mode instead (``pytest_queryguard.app
 progress: what every statement outside a request pays) and "request" (inside a
 ``track()`` block, as during a request).
 
+With ``--detect`` it times what runs after the statements, per statement: the
+count rules (the write-loop rule included) on many runs of one statement, one
+of them with an IN list of 500 parameters, and the comparison of findings with
+a baseline.
+
 ``measure_interleaved()`` is the method of the overhead gate
 (scripts/bench_gate.py): off and on alternate inside each process.
 """
@@ -168,7 +173,15 @@ def main() -> None:
         action="store_true",
         help="time the in-application mode (pytest_queryguard.app) instead",
     )
+    parser.add_argument(
+        "--detect",
+        action="store_true",
+        help="time the count rules and the baseline instead of the listeners",
+    )
     args = parser.parse_args()
+    if args.detect:
+        _report_detect(args.statements, args.runs)
+        return
     if args.child == "interleaved":
         _child_interleaved(args.statements, args.rounds)
         return
@@ -226,6 +239,50 @@ def _report_index_check(statements: int, runs: int) -> None:
         )
         print(f"{name:<10}{off:>9.1f}{on:>9.1f}{check:>13.1f}{check - on:>13.1f}")
     print("distinct: every statement is a new shape, so each is explained")
+
+
+def _report_detect(statements: int, runs: int) -> None:
+    from pytest_queryguard import baseline
+    from pytest_queryguard.collector import QueryCollector
+    from pytest_queryguard.detectors import detect
+    from pytest_queryguard.events import CallSite, StatementEvent
+    from pytest_queryguard.findings import KIND_REPEAT
+
+    keys = ", ".join("?" * 500)
+    texts = {
+        "one key": ("SELECT id FROM t WHERE id = ?", 1),
+        "500 keys": (f"SELECT id FROM t WHERE id IN ({keys})", 500),
+        "update": ("UPDATE t SET n = ? WHERE id = ?", 2),
+        "update 500": (f"UPDATE t SET n = 1 WHERE id IN ({keys})", 500),
+        "insert 500": (f"INSERT INTO t (id) VALUES {', '.join(['(?)'] * 500)}", 500),
+    }
+    site = CallSite(filename="app.py", lineno=1, function="f")
+    print(f"{statements} runs of one statement, best of {runs} (us per statement)")
+    for name, (sql, size) in texts.items():
+        collector = QueryCollector()
+        collector.statements.extend(
+            StatementEvent(sql, site, None, parameters=(i,) * size)
+            for i in range(statements)
+        )
+        times = []
+        for _ in range(runs):
+            start = time.perf_counter()
+            detect(
+                collector,
+                relationship_threshold=2,
+                repeat_threshold=5,
+                write_loop_threshold=5,
+            )
+            times.append(time.perf_counter() - start)
+        print(f"{name:<12}{min(times) / statements * 1e6:>9.2f}")
+    label = f"SELECT id FROM t WHERE (a, b) IN ({', '.join(['(?, ?)'] * 250)})"
+    times = []
+    for _ in range(runs):
+        start = time.perf_counter()
+        for _ in range(statements):
+            baseline.portable((KIND_REPEAT, label, "app.py", "f"))
+        times.append(time.perf_counter() - start)
+    print(f"{'baseline':<12}{min(times) / statements * 1e6:>9.2f}")
 
 
 def _report_app(statements: int, runs: int) -> None:

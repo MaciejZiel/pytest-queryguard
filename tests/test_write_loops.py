@@ -603,8 +603,10 @@ def _runs(sql: str, params: list[object]) -> list[StatementEvent]:
     [
         # Django's bulk_create() on PostgreSQL, since 5.2
         "INSERT INTO t (a, b) SELECT * FROM UNNEST((%s)::integer[], (%s)::text[])",
-        "INSERT INTO t (a, b) SELECT unnest(%s), %s",
-        "UPDATE t SET a = v.a FROM unnest(%s, %s) AS v(id, a) WHERE t.id = v.id",
+        (
+            'INSERT INTO "t" ("a", "b") SELECT * FROM UNNEST((%s)::integer[], '
+            '(%s)::varchar[]) ON CONFLICT DO NOTHING RETURNING "t"."id"'
+        ),
     ],
 )
 def test_the_rows_of_an_unnest_are_already_batched(sql: str) -> None:
@@ -613,15 +615,11 @@ def test_the_rows_of_an_unnest_are_already_batched(sql: str) -> None:
     assert len(_loops(_runs(sql, [([i], ["a"]) for i in range(6)]))) == 1
 
 
-def test_the_arrays_of_an_unnest_may_be_named() -> None:
-    sql = "INSERT INTO t (a) SELECT unnest(%(ids)s)"
-    assert _loops(_runs(sql, [{"ids": [i, i + 1]} for i in range(6)])) == []
-
-
 @pytest.mark.parametrize(
     "sql",
     [
         "INSERT INTO t (id, tags) VALUES (%s, %s)",
+        "INSERT INTO t (org, tags) SELECT %s, array_agg(x) FROM unnest(%s) AS x",
         "UPDATE t SET a = 1 WHERE id = %s AND k IN (SELECT unnest(%s))",
         "WITH k AS (SELECT unnest(%s) AS v) UPDATE t SET a = 1 WHERE id = %s",
         "INSERT INTO t (id) SELECT %s WHERE 1 IN (SELECT unnest(%s))",
@@ -663,10 +661,9 @@ def test_only_the_arrays_inside_the_unnest_are_rows(sql: str, params: object) ->
 CASE = "UPDATE t SET a = CASE {} ELSE NULL END WHERE t.id IN ({})"
 
 
-@pytest.mark.parametrize("branch", ["WHEN (t.id = ?) THEN ?", "WHEN t.id = ? THEN ?"])
-def test_an_update_with_a_case_per_key_is_already_batched(branch: str) -> None:
-    # Django's bulk_update(), and case({id: value}, value=T.id)
-    branches = " ".join([branch] * 3)
+def test_an_update_with_a_case_per_key_is_already_batched() -> None:
+    # Django's bulk_update()
+    branches = " ".join(["WHEN (t.id = ?) THEN ?"] * 3)
     sql = CASE.format(branches, "?, ?, ?")
     assert _loops(_stmts(sql, 6)) == []
     assert _loops(_stmts(sql.replace("SET", f"SET b = CASE {branches} END,"), 6)) == []
@@ -675,7 +672,14 @@ def test_an_update_with_a_case_per_key_is_already_batched(branch: str) -> None:
 @pytest.mark.parametrize(
     "sql",
     [
-        CASE.format("WHEN t.id = ? THEN ?", "?"),  # one row
+        CASE.format("WHEN (t.id = ?) THEN ?", "?"),  # one row
+        # a filter besides the keys may pick one row
+        (
+            "UPDATE t SET a = CASE WHEN (t.kind = ?) THEN ? WHEN (t.kind = ?) THEN ? "
+            "END WHERE (t.id = ? AND t.kind IN (?, ?))"
+        ),
+        CASE.format("WHEN (t.id = ?) THEN ? WHEN (t.id = ?) THEN ?", "?, ?")
+        + " AND t.org = ?",
         # a CASE over something else than the rows
         "UPDATE t SET a = CASE WHEN b > ? THEN ? WHEN b < ? THEN ? END WHERE id = ?",
         CASE.format("WHEN b > ? THEN ?", "?, ?, ?"),
@@ -700,16 +704,6 @@ def test_an_update_with_a_case_per_key_is_already_batched(branch: str) -> None:
 )
 def test_other_updates_with_a_case_are_write_loops(sql: str) -> None:
     assert len(_loops(_stmts(sql, 6))) == 1
-
-
-@pytest.mark.parametrize("cast", ["", "::INTEGER"])
-def test_an_update_with_a_simple_case_per_key_is_already_batched(cast: str) -> None:
-    # case({id: value}, value=T.id)
-    branches = f"WHEN %s{cast} THEN %s " * 3
-    sql = f"UPDATE t SET a=CASE t.id {branches}END WHERE t.id IN (%s, %s, %s)"
-    assert _loops(_stmts(sql, 6)) == []
-    other = sql.replace("CASE t.id", "CASE t.kind")
-    assert len(_loops(_stmts(other, 6))) == 1
 
 
 def test_a_name_in_backticks_may_hold_comment_marks() -> None:

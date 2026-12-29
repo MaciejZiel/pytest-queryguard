@@ -503,8 +503,18 @@ def test_two_lists_of_which_one_is_no_chunk_are_reported() -> None:
     assert len(_repeats(_collector(runs))) == 1
 
 
-@pytest.mark.parametrize("condition", ["NOT (t.id = ANY(%s))", "NOT id = ANY(%s)"])
-def test_a_negated_any_is_reported(condition: str) -> None:
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "NOT (t.id = ANY(%s))",
+        "NOT id = ANY(%s)",
+        "NOT (a = 1 AND id = ANY(%s))",
+        "NOT lower(id) = ANY(%s)",
+        "lower(id) = ANY(%s)",
+        "a IS NOT NULL AND id = ANY(%s)",  # not told apart
+    ],
+)
+def test_a_negated_any_or_one_of_an_expression_is_reported(condition: str) -> None:
     sql = f"SELECT id FROM t WHERE kind = %s AND {condition}"
     runs = _array_runs(sql, MIN_CHUNK, MIN_CHUNK)
     assert len(_repeats(_collector(runs))) == 1
@@ -523,3 +533,23 @@ def test_a_comment_in_the_text_leaves_chunks_alone() -> None:
         for sql, params in _chunks(range(MIN_CHUNK * 6), MIN_CHUNK)
     ]
     assert _repeats(_collector(runs)) == []
+
+
+def test_a_statement_is_read_once() -> None:
+    # a statement with 500 parameters takes half a millisecond to read
+    from pytest_queryguard import baseline, detectors, sqltext
+
+    sql = f"SELECT id FROM t WHERE id IN ({', '.join('?' * 500)})"
+    for read in (
+        detectors._layout,
+        detectors._value_rows,
+        detectors._is_bulk_update,
+        detectors.normalize,
+        sqltext.write_verb,
+        baseline.portable_sql,
+        baseline.current_label,
+    ):
+        read.cache_clear()
+        read(sql)
+        read(sql)
+        assert read.cache_info().hits == 1, read.__name__

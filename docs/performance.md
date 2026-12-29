@@ -236,6 +236,7 @@ build of pytest-queryguard and earlier versions of the other two.
 uv run python scripts/compare/run.py           # the comparison above
 uv run python scripts/compare/run.py --queryguard .   # this checkout instead of 0.5.0
 uv run python scripts/bench_overhead.py --statements 5000 --runs 15
+uv run python scripts/bench_overhead.py --detect      # the rules after the test
 uv run python scripts/bench_suite.py --runs 7
 uv run python scripts/bench_suite.py --runs 7 --backend postgres \
     --url postgresql+pg8000://user:password@localhost:5432/bench

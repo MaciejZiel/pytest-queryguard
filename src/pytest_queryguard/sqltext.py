@@ -106,6 +106,7 @@ def strip_quoted(sql: str, name: str = " ") -> str:
     return _QUOTED.sub(blank, sql)
 
 
+@functools.lru_cache(maxsize=2048)
 def write_verb(sql: str) -> str | None:
     """INSERT, UPDATE, DELETE, REPLACE or MERGE for a statement that writes.
 

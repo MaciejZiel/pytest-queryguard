@@ -293,7 +293,6 @@ def _drop_column_alias(match: re.Match[str], renamed: dict[str, str]) -> str:
     return match.group()  # an alias the code wrote, or a CAST(t.c AS type)
 
 
-@functools.lru_cache(maxsize=2048)
 @functools.lru_cache(maxsize=512)
 def current_label(label: str) -> str:
     """A label, or a pattern for one, as this version writes it.
@@ -304,6 +303,7 @@ def current_label(label: str) -> str:
     return _IN_LISTED.sub("IN (...)", _NEGATIVE.sub("?", label))
 
 
+@functools.lru_cache(maxsize=2048)
 def portable_sql(sql: str) -> str:
     """A normalized statement as a label that depends on no database or column.
 
