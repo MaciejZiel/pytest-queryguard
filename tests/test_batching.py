@@ -8,11 +8,13 @@ expects it to be reported.
 
 from __future__ import annotations
 
+import random
 import time
 from collections.abc import Sequence
 
 import pytest
 
+from pytest_queryguard import detectors
 from pytest_queryguard.collector import QueryCollector
 from pytest_queryguard.detectors import (
     MIN_CHUNK,
@@ -553,3 +555,52 @@ def test_a_statement_is_read_once() -> None:
         read(sql)
         read(sql)
         assert read.cache_info().hits == 1, read.__name__
+
+
+def test_lists_that_plainly_differ_are_read_no_further_than_two_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    read: list[object] = []
+    whole = detectors._run
+
+    def run(stmt: StatementEvent) -> object:
+        read.append(stmt)
+        return whole(stmt)
+
+    monkeypatch.setattr(detectors, "_run", run)
+    sql = f"UPDATE t SET n = 1 WHERE id IN ({', '.join('?' * 60)})"
+
+    def stmts(starts: range) -> list[StatementEvent]:
+        return [
+            StatementEvent(sql, None, None, parameters=tuple(range(s, s + 60)))
+            for s in starts
+        ]
+
+    assert not detectors._batching(stmts(range(100)))  # a sliding window
+    assert len(read) == 2
+    read.clear()
+    assert detectors._batching(stmts(range(0, 6000, 60)))
+    assert len(read) == 100
+
+
+def test_the_first_two_runs_never_decide_otherwise_than_all_of_them() -> None:
+    rng = random.Random(10)
+    decided = 0
+    for _ in range(3000):
+        size = rng.choice([49, 50, 51, 60])
+        count = rng.randint(2, 5)
+        runs = []
+        for i in range(count):
+            lists = []
+            for _ in range(rng.choice([1, 1, 2])):
+                start = rng.choice([i * size, i * size, 0, rng.randint(0, 300)])
+                length = rng.choice([size, size, size, rng.randint(1, size)])
+                lists.append(tuple(range(start, start + length)))
+            fixed = (rng.choice(["a", "a", "a", "a", "b"]),)
+            runs.append(detectors._Run(fixed, (), (), (), (), tuple(lists)))
+        if len({len(r.lists) for r in runs}) != 1:
+            continue
+        if detectors._partitions(runs):
+            decided += 1
+            assert detectors._partitions(runs[:2])
+    assert decided > 100
