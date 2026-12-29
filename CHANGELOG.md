@@ -81,6 +81,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Django: the fix for a deferred field names the field without code that does not
   run (`only(..., "body")`), and `bulk_create()` is said not to work for a model with
   multi-table inheritance.
+- `--queryguard-write-patch` adds no `joinedload()` to a query with `text()` or
+  `literal_column()`: a column named there (`text("id > 3")`) became ambiguous, and
+  the patched query failed.
 
 ## [1.5.0] - 2026-12-25
 

@@ -329,7 +329,9 @@ certain, and otherwise only the `fix:` hint:
 - a `joinedload` (a many-to-one) does not go on a statement with
   `with_for_update()`, `group_by()`, `having()`, `distinct()` or a prefix or
   suffix: its outer join would put `FOR UPDATE` on the nullable side of the
-  join, or the joined columns outside the `GROUP BY`. A `selectinload` does;
+  join, or the joined columns outside the `GROUP BY`. Nor on one with `text()` or
+  `literal_column()`, whose column names (`text("id > 3")`) it would make
+  ambiguous. A `selectinload` does;
 - the file is inside the rootdir, UTF-8 with `\n` or `\r\n` line ends
   (which the patch keeps), and was not modified after the session started,
   so it is the code that ran.

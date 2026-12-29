@@ -219,6 +219,8 @@ is computed for every item in one grouped query instead: `GROUP BY` the column
 it filters on, a `column_property`, or Django's `annotate(n=Count(...))`.
 The same aggregate over the whole table (no `WHERE`, no parameter) is run once before the
 loop.
+A query for the first rows of one key (`WHERE user_id = ? ORDER BY day DESC
+LIMIT 1`) is replaced by one that numbers the rows of every key (`row_number()`).
 
 Schema reflection is not counted either, by this rule or by the small-repeat
 rule: SQLAlchemy's `MetaData.reflect()`, `Inspector.has_table()` and

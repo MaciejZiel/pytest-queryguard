@@ -38,7 +38,8 @@ A wrong patch costs more trust than no patch, so every doubt means none:
   and none mentions a relationship of the option;
 - a ``joinedload`` does not go on a statement with ``with_for_update``,
   ``group_by``, ``having``, ``distinct`` or a prefix or suffix, whose SQL
-  the outer join would change.
+  the outer join would change, nor on one with ``text()`` or
+  ``literal_column()``, whose column names it may make ambiguous.
 
 Everything runs when a test's findings are made, never per statement.
 """
@@ -421,6 +422,10 @@ def _header(stmt: ast.stmt) -> tuple[int, int]:
         if isinstance(body, list) and body:
             end = max(stmt.lineno, body[0].lineno - 1)
     return stmt.lineno, end
+
+
+def _is_raw_sql(node: ast.AST) -> bool:
+    return isinstance(node, ast.Call) and _terminal(node) in ("text", "literal_column")
 
 
 def _terminal(node: ast.expr) -> str:
@@ -1050,8 +1055,10 @@ def make(finding: RelationshipFinding, root: Path, since: float) -> SourceFix | 
             return None
     # a joined load of the parent query (not one under a selectinload, which
     # runs its own query) would change the SQL of FOR UPDATE, GROUP BY, DISTINCT
+    # and make a column that raw SQL names (text("id > 3")) ambiguous
     if steps[0][0] == "joinedload" and any(
-        method in _NOT_JOINED for method, _ in _chain(module, call)
+        method in _NOT_JOINED or any(map(_is_raw_sql, ast.walk(outer)))
+        for method, outer in _chain(module, call)
     ):
         return None
     option = ".".join(parts)

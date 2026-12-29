@@ -876,6 +876,36 @@ def test_no_patch_for_a_receiver_not_known_as_a_session(
     assert _make(tmp_path, _finding(file)) is None
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '.where(text("id > 3"))',
+        '.where(sa.text("id > 3"))',
+        '.order_by(text("name DESC"))',
+        '.where(Order.id > 1).filter(literal_column("id") > 3)',
+    ],
+)
+def test_no_joined_load_where_raw_sql_names_columns(tmp_path: Path, raw: str) -> None:
+    # "id" is ambiguous once the customers are joined: the patched query fails
+    file = _write(
+        tmp_path,
+        f"""\
+        def load(session):
+            return session.scalars(select(Order){raw}).all()  # parents
+        """,
+        header=HEADER
+        + "import sqlalchemy as sa\nfrom sqlalchemy import literal_column, text\n",
+    )
+    assert _make(tmp_path, _finding(file)) is None
+    # selectinload() runs a query of its own
+    items = _finding(file, relationship="Order.items", scalar=False)
+    fix = _make(tmp_path, items)
+    assert fix is not None
+    assert f"select(Order).options(selectinload(Order.items)){raw}" in _patched(
+        tmp_path, fix
+    )
+
+
 def test_a_joined_load_of_the_selectin_query_takes_for_update(
     tmp_path: Path,
 ) -> None:
