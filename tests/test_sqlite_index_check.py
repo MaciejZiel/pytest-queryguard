@@ -616,16 +616,24 @@ def test_check_does_not_change_in_transaction_or_data(
         ("name = ? || 'x'", ("n",), "name"),  # joins two texts, unlike in MySQL
         ("a IS ?", (7,), "a"),
         ("b = ? AND (a = ? OR name = ?)", (7, 7, "x"), "b"),
+        ("a = ? OR abs(a) = ?", (7, 8), None),
+        ("a = ? OR abs(id) = ?", (7, 8), None),
+        ("b = ? AND name = CASE WHEN a > 3 THEN 'x' ELSE 'y' END", (7,), "b"),
+        ("lock = ? AND a = ?", (7, 7), "lock, a"),
+        ("t.lock = ? AND t.a = ?", (7, 7), "lock, a"),
+        ("lock IN (?, ?) AND a = ?", (7, 8, 7), "lock, a"),
     ],
 )
 def test_only_an_index_sqlite_can_use_is_suggested(
     condition: str, parameters: tuple[object, ...], columns: str | None
 ) -> None:
     connection = sqlite3.connect(":memory:")
-    connection.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, a INT, b INT, name)")
+    connection.execute(
+        "CREATE TABLE t (id INTEGER PRIMARY KEY, a INT, b INT, name, lock)"
+    )
     connection.executemany(
-        "INSERT INTO t (a, b, name) VALUES (?, ?, ?)",
-        [(n, n % 500, f"n{n}") for n in range(2000)],
+        "INSERT INTO t (a, b, name, lock) VALUES (?, ?, ?, ?)",
+        [(n, n % 500, f"n{n}", n % 400) for n in range(2000)],
     )
     connection.execute("ANALYZE")
     sql = f"SELECT * FROM t WHERE {condition}"

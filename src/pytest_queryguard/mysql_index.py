@@ -23,7 +23,6 @@ import re
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal
-from itertools import pairwise
 from typing import Any
 
 from . import advisor, blocks
@@ -378,6 +377,24 @@ def _values(
     return dict(zip(places, parameters, strict=True))
 
 
+def _forced(tokens: Sequence[reader.Token]) -> set[str]:
+    """The tables, by lowercase name or alias, with a USE or FORCE INDEX.
+
+    It keeps the server from every index that it does not name.
+    """
+    found: set[str] = set()
+    table = ""
+    for before, token, after in zip(tokens, tokens[1:], tokens[2:], strict=False):
+        if after.upper not in ("INDEX", "KEY"):
+            continue
+        if token.upper in ("USE", "FORCE", "IGNORE"):
+            if not reader._punct(before, ")"):  # else one more hint of that table
+                table = before.text.lower()
+            if token.upper != "IGNORE":
+                found.add(table)
+    return found
+
+
 def _converted(
     atom: reader.Atom,
     kind: ColumnType | None,
@@ -393,16 +410,24 @@ def _converted(
     if kind is None or kind.name not in _TEXT:
         return False
     if atom.other is None:
-        span = range(*atom.span)
-        if any(tokens[i].upper == "SELECT" for i in span):
+        i, end = atom.span
+        if any(token.upper == "SELECT" for token in tokens[i:end]):
             return False
-        return any(
-            tokens[i].kind == "num" or isinstance(values.get(i), (int, float, Decimal))
-            for i in span
-        )
+        while i < end:
+            token = tokens[i]
+            if isinstance(values.get(i), (int, float, Decimal)) or (
+                # 0x07 and 0b111 are bytes
+                token.kind == "num" and token.text[:2].lower() not in ("0x", "0b")
+            ):
+                return True
+            call = reader._is_name(token) or token.upper in ("LEFT", "RIGHT")
+            i += 1
+            if call and i < end and reader._punct(tokens[i], "("):
+                i = reader._skip_group(tokens, i)  # what it returns is not known
+        return False
     if other is None:
         return False
-    if other.name not in _TEXT:
+    if other.name not in (*_TEXT, "enum", "set"):
         return not _NOT_INDEXED.fullmatch(other.name)
     if kind.charset is None:
         return False
@@ -429,11 +454,7 @@ def analyse(
     text = display_sql(sql)
     written = tokenize(text)
     tokens = _strip_hints(written)
-    # USE and FORCE INDEX keep the server from an index they do not name
-    forced = any(
-        token.upper in ("USE", "FORCE") and after.upper in ("INDEX", "KEY")
-        for token, after in pairwise(written)
-    )
+    forced = _forced(written)
     if not any(t.upper in ("WHERE", "ON") for t in tokens):
         return []  # nothing is filtered, so a scan is the right plan
     scope = reader._read_scope(tokens)
@@ -507,7 +528,7 @@ def analyse(
         )
         issue = _issue(
             access, kind, table, by_key.get(key, []), columns[key],
-            schema.leading(table), outermost, has_or, len(same) > 1 or forced,
+            schema.leading(table), outermost, has_or, len(same) > 1 or key in forced,
             alembic, tokens, types[key], converted,
         )  # fmt: skip
         if issue is not None:
@@ -570,13 +591,17 @@ def _issue(
     index_columns: list[str] | None = None
     instead = None
     if plain and not unclear:
-        required = [a for a in reader._required(tokens, own, leading) if a in plain]
-        served = [a for a in required if a not in converted]
+        usable = [a for a in own if not a.expression]
+        same_type = [a for a in usable if a not in converted]
+        served = [a for a in reader._required(tokens, same_type, leading) if a in plain]
         eq = reader._distinct(a.column for a in served if a.op == "eq")
         rng = _fitting([a.column for a in served if a.op == "range"], types) or []
         index_columns = _fitting(reader._distinct([*eq, *rng[:1]]), types)
-        if required and not served:
-            instead = _CONVERTED.format(required[0].column)
+        if not served:
+            for atom in reader._required(tokens, usable, leading):
+                if atom in converted and atom in plain:
+                    instead = _CONVERTED.format(atom.column)
+                    break
     shown = (
         [declared.get(c.lower(), c) for c in index_columns] if index_columns else None
     )

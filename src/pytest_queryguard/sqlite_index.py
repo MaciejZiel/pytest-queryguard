@@ -549,7 +549,7 @@ def _make_atoms(
 _CLAUSE_ENDS = frozenset(
     ["WHERE", "ON", "SELECT", "FROM", "GROUP", "ORDER", "LIMIT", "HAVING", "SET"]
     + ["JOIN", "INNER", "CROSS", "NATURAL", "UNION", "INTERSECT", "EXCEPT"]
-    + ["WINDOW", "RETURNING", "VALUES", "USING", "FOR", "LOCK"]
+    + ["WINDOW", "RETURNING", "VALUES", "USING", "FOR"]
 )
 
 
@@ -560,7 +560,8 @@ def _required(
 
     An index serves only these: not one side of an OR (unless every other side
     has the column too, or one that leads an index: a lookup for each side),
-    nor what stands inside NOT, XOR, CASE or another expression.
+    nor what stands inside NOT, XOR, CASE or another expression. Leave out of
+    ``atoms`` what no index serves: a side of an OR with only that is open.
     """
     starts: dict[int, list[Atom]] = {}
     for atom in atoms:
@@ -577,6 +578,10 @@ def _required(
 
 def _ends_clause(tokens: Sequence[Token], i: int) -> bool:
     token = tokens[i]
+    if i and _punct(tokens[i - 1], "."):
+        return False  # a column
+    if token.upper == "LOCK":  # LOCK IN SHARE MODE; a column of SQLite
+        return [t.upper for t in tokens[i + 1 : i + 3]] == ["IN", "SHARE"]
     if token.upper in ("LEFT", "RIGHT"):  # the join, not the function
         return not (i + 1 < len(tokens) and _punct(tokens[i + 1], "("))
     return token.upper in _CLAUSE_ENDS or (
@@ -585,8 +590,14 @@ def _ends_clause(tokens: Sequence[Token], i: int) -> bool:
 
 
 def _next(tokens: Sequence[Token], i: int) -> int:
-    """The token after this one, or after the group it opens."""
-    return _skip_group(tokens, i) if _punct(tokens[i], "(") else i + 1
+    """The token after this one, or after the group or the CASE it opens."""
+    if _punct(tokens[i], "("):
+        return _skip_group(tokens, i)
+    if tokens[i].upper == "CASE":
+        i += 1
+        while i < len(tokens) and tokens[i].upper != "END":
+            i = _next(tokens, i)
+    return i + 1
 
 
 def _conjuncts(
@@ -606,7 +617,7 @@ def _conjuncts(
     i = lo
     while i < hi:
         word = tokens[i].upper
-        if word in ("XOR", "CASE"):
+        if word == "XOR":
             return []
         if word == "OR":
             ors.append(i)
@@ -632,6 +643,8 @@ def _conjuncts(
             for start, end in zip(ands, [*ands[1:], hi], strict=True)
             for atom in _conjuncts(tokens, start + 1, end, starts, leading)
         ]
+    if any(token.upper == "CASE" for token in tokens[lo:hi]):
+        return []  # it may read other columns of the row
     if tokens[hi - 1].upper in ("TRUE", "FALSE") and any(
         token.upper == "IS" for token in tokens[lo:hi]
     ):
@@ -958,7 +971,8 @@ def _issue(
     condition = " AND ".join(_distinct(a.text for a in chosen))
     index_columns: list[str] | None = None
     if plain and not repeated:
-        served = [a for a in _required(tokens, own, leading) if a in plain]
+        usable = [a for a in own if not a.expression]
+        served = [a for a in _required(tokens, usable, leading) if a in plain]
         eq = _distinct(a.column for a in served if a.op == "eq")
         rng = [a.column for a in served if a.op == "range"]
         index_columns = _distinct([*eq, *rng[:1]])

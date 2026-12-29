@@ -257,7 +257,8 @@ ADVICE_DDL = [
         body TEXT, doc JSON, bin BLOB, uid BINARY(16), day DATE, amount DECIMAL(10, 2)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
     """CREATE TABLE `usage` (
-        id INT AUTO_INCREMENT PRIMARY KEY, num INT, code VARCHAR(20)
+        id INT AUTO_INCREMENT PRIMARY KEY, num INT, code VARCHAR(20),
+        kind ENUM('1', '2', '3')
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
 ]
 # what information_schema.columns says about them: type, bytes, character set
@@ -283,6 +284,7 @@ ADVICE_TYPES: dict[str, dict[str, tuple[str, int, str | None]]] = {
         "id": ("int", 0, None),
         "num": ("int", 0, None),
         "code": ("varchar", 80, "utf8mb4"),
+        "kind": ("enum", 4, "utf8mb4"),
     },
 }
 
@@ -305,8 +307,8 @@ def fill_advice(cursor: object) -> None:
         ],
     )
     cursor.executemany(  # type: ignore[attr-defined]
-        "INSERT INTO `usage` (num, code) VALUES (%s, %s)",
-        [(n, str(n)) for n in range(500)],
+        "INSERT INTO `usage` (num, code, kind) VALUES (%s, %s, %s)",
+        [(n, str(n), str(n % 3 + 1)) for n in range(500)],
     )
     for table in ("advice", "`usage`"):
         execute(f"ANALYZE TABLE {table}")
@@ -348,6 +350,14 @@ ADVICE: dict[str, tuple[str, tuple[object, ...], str | None]] = {
     "or_value": ("a = %s OR %s", (7, 1), None),
     "or_same": ("a = %s OR (a = %s)", (7, 8), "advice (a)"),
     "or_null": ("a IS NULL OR a > %s", (1990,), "advice (a)"),
+    "or_function": ("a = %s OR ABS(a) = %s", (7, 8), None),
+    "or_function_key": ("a = %s OR ABS(id) = %s", (7, 8), None),
+    "or_converted": ("phone = %s OR phone = %s", ("7", 8), CONVERTED),
+    "case": (
+        "b = %s AND name = CASE WHEN a > 3 AND a < 9 THEN 'n7' ELSE 'n8' END",
+        (7,),
+        "advice (b)",
+    ),
     # an index for each side
     "or_indexed": ("a = %s OR id = %s", (7, 8), "advice (a)"),
     "or_indexed_and": ("b = %s AND (a = %s OR id = %s)", (7, 7, 8), "advice (b, a)"),
@@ -368,6 +378,8 @@ ADVICE: dict[str, tuple[str, tuple[object, ...], str | None]] = {
     "text_decimal": ("phone = %s", (Decimal(7),), CONVERTED),
     "text_literal": ("phone = 7", (), CONVERTED),
     "text_number_and": ("phone = %s AND b = %s", (7, 7), "advice (b)"),
+    "text_function": ("phone IN (%s, LEFT('8x', 1))", ("7",), "advice (phone)"),
+    "bytes_literal": ("uid = 0x" + "0" * 31 + "7", (), "advice (uid)"),
     "text_text": ("phone = %s", ("7",), "advice (phone)"),
     "number_text": ("a = %s", ("7",), "advice (a)"),
     "bytes": ("uid = %s", ((7).to_bytes(16, "big"),), "advice (uid)"),
@@ -377,6 +389,7 @@ ADVICE: dict[str, tuple[str, tuple[object, ...], str | None]] = {
     "join_charset": (_JOIN.format("x.latin = u.code"), (7,), CONVERTED),
     "join_number_text": (_JOIN.format("x.a = u.code"), (7,), "advice (a)"),
     "join_text_text": (_JOIN.format("x.phone = u.code"), (7,), "advice (phone)"),
+    "join_enum": (_JOIN.format("x.phone = u.kind"), (7,), "advice (phone)"),
     "comma_join": (
         "SELECT x.name FROM `usage` u, advice x WHERE x.phone = u.code AND u.id = %s",
         (7,),
@@ -387,6 +400,11 @@ ADVICE: dict[str, tuple[str, tuple[object, ...], str | None]] = {
         "SELECT name FROM advice FORCE INDEX (PRIMARY) WHERE a = %s",
         (7,),
         None,
+    ),
+    "force_other": (
+        _JOIN.format("x.a = u.num").replace("` u", "` u FORCE INDEX (PRIMARY)"),
+        (7,),
+        "advice (a)",
     ),
     "ignore": (
         "SELECT name FROM advice IGNORE INDEX (PRIMARY) WHERE a = %s",
