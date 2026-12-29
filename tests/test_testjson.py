@@ -63,6 +63,21 @@ def test_not_measured_has_no_queries():
         ),
         ("with x as (select 1) update t set a = (select * from x)", "update"),
         ("WITH x AS (SELECT ')' AS p) DELETE FROM t", "delete"),
+        # a table expression, or a column, with the name of a verb
+        ("WITH a AS (SELECT 1), delete AS (SELECT 2) SELECT * FROM a", "select"),
+        ("WITH update (insert) AS (SELECT 1) SELECT * FROM update", "select"),
+        (
+            "WITH a AS (SELECT 1), `delete` AS (SELECT 2) INSERT INTO t SELECT 1",
+            "insert",
+        ),
+        # as without the WITH
+        (
+            (
+                "WITH s AS (SELECT 1 AS id) MERGE INTO t USING s ON t.id = s.id "
+                "WHEN MATCHED THEN UPDATE SET a = 1"
+            ),
+            "other",
+        ),
         ("INSERT INTO t VALUES (1)", "insert"),
         ("update t set a = 1", "update"),
         ("-- note\nDELETE FROM t", "delete"),

@@ -40,6 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   f-string or `literal_execute=True`) has the shape of the same statement with a
   positive one. They counted apart, so a loop over both could stay below the
   threshold. Baseline entries and ignores written before still match.
+- `by_verb` in the `--queryguard-json` file counts a `WITH` whose table expression
+  is named like a verb (`WITH ..., delete AS (...) SELECT`) by its own verb, and
+  a `MERGE` behind a `WITH` as `other`, as a plain `MERGE` is.
 
 ## [1.5.0] - 2026-12-25
 
