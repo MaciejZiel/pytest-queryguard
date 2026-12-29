@@ -232,6 +232,8 @@ class _Rows(threading.local):
     seq = 0
     origin: _Origin | None = None
     inherited = False  # a lazy load's: its rows are reached through the parent
+    # the prefetch that is running: its first instance and the relation's name
+    prefetch: tuple[Any, str] | None = None
 
 
 _rows = _Rows()
@@ -397,6 +399,8 @@ def _install() -> None:
     _patch(descriptors.ReverseOneToOneDescriptor, "__get__", _reverse_one_get)
     _patch(query_utils.DeferredAttribute, "__get__", _deferred_get)
     _patch(query.ModelIterable, "__iter__", _model_iter)
+    if hasattr(query, "prefetch_one_level"):  # only the wording of a fix needs it
+        _patch(query, "prefetch_one_level", _prefetching)
     writes = (
         compiler.SQLInsertCompiler,
         compiler.SQLUpdateCompiler,
@@ -1038,13 +1042,60 @@ def _rows_origin(local: _Rows, before: int, queryset: Any) -> _Origin | None:
     if origin is None or local.inherited:
         return origin
     names, defer = queryset.query.deferred_loading
-    return _Origin(
-        origin.site,
-        queryset.model.__name__,
-        (),
-        origin.noted,
-        bool(names) or not defer,
-    )
+    way = None
+    if local.prefetch is not None:
+        way = _prefetch_path(local.prefetch, queryset)
+    root, path = way or (queryset.model.__name__, ())
+    return _Origin(origin.site, root, path, origin.noted, bool(names) or not defer)
+
+
+def _prefetching(original: Callable[..., Any]) -> Callable[..., Any]:
+    """``prefetch_one_level``: one call for each query of a prefetch_related()."""
+
+    def prefetch_one_level(
+        instances: Any, prefetcher: Any, lookup: Any, level: int
+    ) -> Any:
+        if _failed() or not _measuring():
+            return original(instances, prefetcher, lookup, level)
+        before = _rows.prefetch
+        try:
+            _rows.prefetch = _prefetched(instances, prefetcher, lookup, level)
+        except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
+            _fail(exc, "Django integration (prefetch origins)")
+        try:
+            return original(instances, prefetcher, lookup, level)
+        finally:
+            _rows.prefetch = before
+
+    return prefetch_one_level
+
+
+def _prefetched(
+    instances: Any, prefetcher: Any, lookup: Any, level: int
+) -> tuple[Any, str] | None:
+    """What a prefetch by name loads; None for one with a queryset of its own,
+    which the code can add a loader to, and for a generic foreign key, whose
+    rows are of several models."""
+    if lookup.get_current_querysets(level) or hasattr(
+        getattr(prefetcher, "field", prefetcher), "ct_field"
+    ):
+        return None
+    return instances[0], lookup.prefetch_through.split("__")[level]
+
+
+def _prefetch_path(
+    prefetch: tuple[Any, str], queryset: Any
+) -> tuple[str, tuple[tuple[str, bool], ...]] | None:
+    """The class of the query that asked for the prefetch, and the way from it to
+    the rows of ``queryset``; None for a query of other code meanwhile."""
+    instance, name = prefetch
+    if queryset._hints.get("instance") is not instance:
+        return None
+    origin = _origin_of(instance)
+    if origin is None or origin.root is None or _parent(origin) is None:
+        return None
+    # not selectable: the lookup stays one of prefetch_related()
+    return origin.root, (*origin.path, (f"{type(instance).__name__}.{name}", False))
 
 
 def _deferred_by_query(instance: Any) -> bool:

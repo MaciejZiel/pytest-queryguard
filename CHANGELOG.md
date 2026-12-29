@@ -90,6 +90,9 @@ The fix that a finding suggests:
 - Django: `aggregate(Sum(...))` per parent gets `annotate()` with that function,
   and `annotate(n=Count(...))` names a reverse relation as a lookup does
   (`Count("book")`; Django rejects `Count("book_set")`).
+- Django: a relation read on the rows of a `prefetch_related("lines")` is added to
+  that lookup (`Order.objects.prefetch_related("lines__product")`). The report
+  suggested `Line.objects.select_related("product")`, a query the code does not have.
 - Django: a reverse one-to-one with its own `related_query_name` gets
   `prefetch_related()`; `select_related()` raised a `FieldError`.
 - Django: the fix for a deferred field no longer shows code that does not run

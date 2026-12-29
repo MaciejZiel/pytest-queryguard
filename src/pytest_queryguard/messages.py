@@ -471,7 +471,7 @@ def _django_relationship_fix(finding: RelationshipFinding) -> list[str]:
         "  fix: load it with the parent query, e.g.",
         f'       {root}.objects.{method}("{lookup}")',
     ]
-    if finding.scalar:
+    if method == "select_related":
         lines.append(
             "       or, on Django 6.1+, .fetch_mode(models.FETCH_PEERS) on that query"
         )
