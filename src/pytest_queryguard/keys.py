@@ -55,6 +55,15 @@ def set_by_update(sql: str | None) -> list[str]:
     return names
 
 
+def base_class(name: str) -> str:
+    """The class at the top of the mapped hierarchy of ``name``: SQLAlchemy reads
+    ``eager_defaults`` only there."""
+    from ._compat import mapped
+
+    bases = {mapper.base_mapper.class_.__name__ for mapper in mapped(name)}
+    return bases.pop() if len(bases) == 1 else name
+
+
 def _by_database(column: Any) -> bool:
     onupdate = column.onupdate
     return column.server_onupdate is not None or bool(

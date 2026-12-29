@@ -489,7 +489,7 @@ def _django_relationship_fix(finding: RelationshipFinding) -> list[str]:
             )
         elif function is not None and function != "count":
             # aggregate(Sum("views")): a prefetch does not serve it
-            lines = [
+            return [
                 "  fix: compute it for every item in one query, e.g.",
                 (
                     f"       {owner}.objects.annotate("
@@ -500,7 +500,7 @@ def _django_relationship_fix(finding: RelationshipFinding) -> list[str]:
             finding.sample_sql, wrapped=True
         ):
             # aggregate(Coalesce(Sum("views"), 0)): the default is not in the hint
-            lines = list(_AGGREGATE_FIX_DJANGO)
+            return list(_AGGREGATE_FIX_DJANGO)
     if finding.nested:
         lines += [
             "       that loads one level, and these are the levels of a tree: name each",
@@ -716,10 +716,13 @@ def _column_block(
         ]
         updated = [] if _django(finding) else keys.set_by_update(finding.sample_sql)
         if updated:
-            fix = [
-                f"  fix: the database sets {', '.join(updated)} in an UPDATE, and it is read",
-                "       back for each instance: let the UPDATE return it, with",
-                f'       __mapper_args__ = {{"eager_defaults": True}} on {owner}, or on',
+            fix += [
+                f"       if each row was updated first: the database sets {', '.join(updated)} in",
+                "       the UPDATE. Let the UPDATE return it, with",
+                (
+                    '       __mapper_args__ = {"eager_defaults": True} on '
+                    f"{keys.base_class(owner)}, or on"
+                ),
                 "       MySQL and MariaDB set the value in Python (onupdate=a function)",
             ]
     else:
