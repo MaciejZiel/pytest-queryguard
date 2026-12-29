@@ -120,7 +120,7 @@
 - The repeat rules leave pagination and chunked `IN` loads alone only when the
   bound parameters show them (see "Pagination and chunks" in
   [How detection works](how-detection-works.md)). Composite keyset conditions,
-  keyset walks on a string or date column, MySQL's `LIMIT offset, count`,
+  keyset walks on a string or date column,
   literal `IN` lists, `IN` lists shorter than 50 values and the same keys
   loaded twice in one test are still reported. A loop that sends 50 or more
   keys per item, each item's own and the same number for every item, looks

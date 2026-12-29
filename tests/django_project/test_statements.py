@@ -155,6 +155,35 @@ def test_a_cascade_delete_is_one_unit() -> None:
     assert detections(collector, write_loop_threshold=2) == []
 
 
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "UPDATE library_book SET pages = %s WHERE id = 1",
+        (
+            "WITH c AS (SELECT %s AS n) "
+            "UPDATE library_book SET pages = 1 WHERE id IN (SELECT n FROM c)"
+        ),
+    ],
+)
+def test_the_writes_of_one_unit_share_it_however_they_start(sql: str) -> None:
+    from pytest_queryguard import django_backend
+
+    def write(self: object) -> None:
+        with connection.cursor() as cursor:
+            for i in range(3):
+                cursor.execute(sql, [i])
+
+    with measure() as collector:
+        django_backend._in_unit(write)(None)
+    assert len({s.flush for s in collector.statements}) == 1
+    assert detections(collector, write_loop_threshold=2) == []
+    with measure() as collector:
+        write(None)
+    (finding,) = detections(collector, write_loop_threshold=2)
+    assert isinstance(finding, WriteLoopFinding)
+    assert finding.verb == "UPDATE"
+
+
 def _touch_the_book(sender: object, instance: Review, **kwargs: object) -> None:
     Book.objects.filter(pk=instance.book_id).update(pages=1)  # a write per row
 

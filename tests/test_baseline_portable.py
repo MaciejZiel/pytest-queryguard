@@ -93,6 +93,18 @@ def test_one_statement_has_one_label_everywhere(sql: str) -> None:
             "DELETE FROM `shop`.`orders` WHERE `orders`.`id` = %s",
             "DELETE FROM orders WHERE orders.id = ?",
         ),
+        # a list of tuples, which labels spelled out up to 1.5.0
+        (
+            "SELECT count(*) FROM t WHERE (t.a, t.b) IN (VALUES (?, ?), (?, ?))",
+            "SELECT count(*) FROM t WHERE (t.a, t.b) IN (...)",
+        ),
+        (
+            (
+                "SELECT count(*) FROM t WHERE (t.a, t.b) IN "
+                "((%(p_1)s::INTEGER, %(p_2)s::VARCHAR(?)))"
+            ),
+            "SELECT count(*) FROM t WHERE (t.a, t.b) IN (...)",
+        ),
         # a schema named like a table: only the qualifier goes
         ("SELECT auth.auth.id FROM auth.auth", "SELECT auth.id FROM auth"),
         # a FROM list: the schema is known from the first table
@@ -567,3 +579,40 @@ def test_statements_that_differ_only_in_columns_share_an_entry_in_a_run(
     # the report keeps both, each with its own label, both baselined
     assert len({f["label"] for f in findings}) == 2
     assert all(f["baselined"] for f in findings)
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        "IN ((?, ?), (?, ?))",
+        "IN ((?,?),(?,?))",
+        "IN((?, ?))",
+        "in ( ( ?, ? ) , ( ?, ? ) )",
+        "IN (VALUES (?, ?), (?, ?))",
+        "IN (VALUES(?,?),(?,?))",
+        "IN ((-?, ?), (?, - ?))",
+        "IN (-?, ?)",
+        "IN ((CAST(? AS INTEGER), CAST(? AS VARCHAR(?))), (CAST(? AS INTEGER), ?))",
+        "IN ((CAST(%(p_1)s AS NUMERIC(?, ?)), %(p_2)s::NUMERIC(?, ?)))",
+        "IN ((CAST($1::INTEGER AS TIMESTAMP(?) WITH TIME ZONE), $2::shop.mood[]))",
+        "IN (...)",
+    ],
+)
+def test_a_list_spelled_out_by_an_old_label_is_collapsed(values: str) -> None:
+    sql = f"SELECT count(*) FROM t WHERE (t.a, t.b) {values} AND t.c = ?"
+    expected = "SELECT count(*) FROM t WHERE (t.a, t.b) IN (...) AND t.c = ?"
+    assert portable_sql(sql) == expected
+    assert portable_sql(expected) == expected
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT count(*) FROM t WHERE t.a IN (SELECT max(id) FROM u)",
+        "SELECT count(*) FROM t WHERE (t.a, t.b) IN ((?, lower(?)))",
+        "SELECT count(*) FROM t WHERE f(t.a, ?) = ?",
+        "INSERT INTO t (a, b) VALUES (?, ?), (?, ?)",
+    ],
+)
+def test_other_parentheses_are_kept(sql: str) -> None:
+    assert portable_sql(sql) == sql

@@ -30,6 +30,7 @@ from .findings import (
 from .sqltext import (
     is_schema_change,
     is_transaction_control,
+    strip_quoted,
     write_verb,
 )
 
@@ -50,10 +51,15 @@ _ITEM = (
     rf"(?:CAST\s*\(\s*(?:{_PLACEHOLDER})\s+AS\s+{_TYPE}\s*\)"
     rf"|(?:{_PLACEHOLDER})(?:\s*::\s*{_TYPE})?)"
 )
+# A row of values, for a list of tuples: (a, b) IN ((?, ?), (?, ?)), which
+# SQLite wants as IN (VALUES (?, ?), (?, ?)).
+_ROW = rf"\(\s*{_ITEM}(?:\s*,\s*{_ITEM})*\s*\)"
 _IN_LIST = re.compile(
-    rf"\bIN\s*\(\s*{_ITEM}(?:\s*,\s*{_ITEM})*\s*\)",
+    rf"\bIN\s*(?:{_ROW}"
+    rf"|\(\s*(?:VALUES\s*)?(?P<rows>{_ROW}(?:\s*,\s*{_ROW})*)\s*\))",
     re.IGNORECASE,
 )
+_IN_ROWS = re.compile(_ROW, re.IGNORECASE)
 _DOLLAR_PARAM = re.compile(r"\$\d+")
 _WS = re.compile(r"\s+")
 # Pagination: OFFSET, or LIMIT with a range comparison on a parameter (keyset).
@@ -713,34 +719,90 @@ def _instance_key(load: ColumnLoadEvent) -> object:
     return load.instance_key
 
 
+# A VALUES list, and what is before it: "IN (" for a filter, "(" for a table made
+# of values, "=" for MySQL's VALUES(column), nothing for the rows of an INSERT.
+_VALUES_LIST = re.compile(
+    r"(?P<before>\bIN\s*\(\s*|\(\s*|=\s*)?\bVALUES\s*(?=\()", re.IGNORECASE
+)
+_PYFORMAT = re.compile(r"%\(\w+\)s")
+_HAS_BIND = re.compile(r"\?|%s|(?<!:):\w+|\$\d+")
+# WHERE id = and a value; a string is a blank there (strip_quoted).
+_ONE_KEY = re.compile(
+    r"\bWHERE\b.*?=(?:\s*(?:\?|%s|:\w+|\$\d+|-?\d)|\s+(?:AND\b|OR\b|RETURNING\b|;|$))",
+    re.IGNORECASE | re.DOTALL,
+)
+_JOINS = {
+    "UPDATE": re.compile(r"\b(?:FROM|JOIN)\b", re.IGNORECASE),
+    "DELETE": re.compile(r"\b(?:USING|JOIN)\b", re.IGNORECASE),
+}
+
+
 def _value_rows(sql: str) -> int:
-    """The number of row tuples in the VALUES list of a statement (1 without one)."""
-    match = re.search(r"\bVALUES\b", sql, re.IGNORECASE)
-    if match is None:
-        return 1
-    rows, depth, i, n = 0, 0, match.end(), len(sql)
-    while i < n:
+    """The number of rows a statement writes from its VALUES (1 without one).
+
+    The list of an INSERT, or a table made of values that the statement writes
+    from (``INSERT INTO t SELECT ... FROM (VALUES ...)``, ``WITH v AS (VALUES
+    ...) UPDATE t ... FROM v``). An UPDATE or DELETE of one key that has such a
+    table for something else writes one row.
+    """
+    text = _PYFORMAT.sub("?", strip_quoted(sql))  # its parentheses are no group
+    own: list[int] = []
+    tables: list[int] = []  # where the list of each table of values starts
+    for match in _VALUES_LIST.finditer(text):
+        before = (match.group("before") or "").upper()
+        if not before:
+            own.append(_rows_from(text, match.end())[0])
+        elif before[0] == "(":
+            tables.append(match.end())
+    if not tables:
+        return max(own, default=1)
+    verb = write_verb(sql)
+    if own and verb != "MERGE":  # MERGE ... USING (VALUES ...) ... INSERT VALUES (...)
+        return max(own)
+    rows = 1
+    joins = _JOINS.get(verb or "")
+    top = "" if joins is None else _top_level(text)
+    written_from = joins is None or joins.search(top) or not _ONE_KEY.search(top)
+    for start in tables:
+        count, end = _rows_from(text, start)
+        if joins is None or (written_from and _HAS_BIND.search(text, start, end)):
+            rows = max(rows, count)
+    return rows
+
+
+def _rows_from(sql: str, start: int) -> tuple[int, int]:
+    """The number of groups in parentheses, separated by commas, from
+    ``start``, and where they end."""
+    rows = depth = 0
+    for i in range(start, len(sql)):
         ch = sql[i]
-        if ch == "'":  # a string literal; '' inside it is an escaped quote
-            end = i + 1
-            while end < n:
-                if sql[end] == "'" and sql[end + 1 : end + 2] == "'":
-                    end += 2
-                elif sql[end] == "'":
-                    break
-                else:
-                    end += 1
-            i = end
-        elif ch == "(":
+        if ch == "(":
             if depth == 0:
                 rows += 1
             depth += 1
         elif ch == ")":
             depth -= 1
-        elif depth == 0 and ch not in " ,\n\t":
-            break  # RETURNING, ON CONFLICT ...: the list is over
-        i += 1
-    return max(rows, 1)
+            if depth < 0:  # the end of a table made of values
+                return rows, i
+        elif depth == 0 and ch != "," and not ch.isspace():
+            return rows, i  # RETURNING, ON CONFLICT ...
+    return rows, len(sql)
+
+
+def _top_level(sql: str) -> str:
+    """The text outside parentheses."""
+    out, depth, start = [], 0, 0
+    for match in re.finditer(r"[()]", sql):
+        if match[0] == "(":
+            if depth == 0:
+                out.append(sql[start : match.start()])
+            depth += 1
+        else:
+            depth = max(depth - 1, 0)
+            start = match.end()
+    if depth == 0:
+        out.append(sql[start:])
+    return " ".join(out)
 
 
 def _write_loop_findings(
@@ -762,7 +824,7 @@ def _write_loop_findings(
     for stmt in _side(collector.statements, test_code):
         if stmt.executemany or write_verb(stmt.sql) is None:
             continue
-        if _value_rows(_WS.sub(" ", stmt.sql)) > 1:
+        if _value_rows(stmt.sql) > 1:
             continue
         site = stmt.callsite
         where = None if site is None else (site.filename, site.lineno)
@@ -927,17 +989,22 @@ _PLAIN, _LIMIT_ROLE, _OFFSET_ROLE, _RANGE_ROLE = "plain", "limit", "offset", "ra
 
 
 @functools.lru_cache(maxsize=512)
-def _layout(sql: str) -> tuple[str, tuple[tuple[str, object, int], ...]]:
+def _layout(
+    sql: str,
+) -> tuple[str, tuple[tuple[str, object, int], ...], tuple[int, ...]]:
     """The text that every run of a statement shares, and its parameters.
 
     Returns the text with ``IN`` lists collapsed and literal ``LIMIT`` and
-    ``OFFSET`` values masked, and one ``(role, key, in_list)`` per parameter:
-    the role (plain, limit, offset or range), the key that finds its value in
-    the driver's parameters, and the number of the ``IN`` list it belongs to
-    (-1 when none). Literal ``LIMIT`` and ``OFFSET`` values become parameters
-    with an ``int`` value as key.
+    ``OFFSET`` values masked; one ``(role, key, in_list)`` per parameter: the
+    role (plain, limit, offset or range), the key that finds its value in the
+    driver's parameters, and the number of the ``IN`` list it belongs to (-1
+    when none); and for each ``IN`` list its number of rows when it holds
+    tuples, 0 when it holds plain values. Literal ``LIMIT`` and ``OFFSET``
+    values become parameters with an ``int`` value as key.
     """
-    lists = [m.span() for m in _IN_LIST.finditer(sql)]
+    found = list(_IN_LIST.finditer(sql))
+    lists = [m.span() for m in found]
+    rows = tuple(len(_IN_ROWS.findall(m.group("rows") or "")) for m in found)
     slots: list[tuple[str, object, int]] = []
     position = 0
     for m in _BIND.finditer(sql):
@@ -980,7 +1047,7 @@ def _layout(sql: str) -> tuple[str, tuple[tuple[str, object, int], ...]]:
         role = _OFFSET_ROLE if offset else _LIMIT_ROLE
         slots.append((role, _Literal(int(m.group(2))), -1))
     text = _PAGE_LITERAL.sub(_mask_page_literal, collapse_lists(sql))
-    return text, tuple(slots)
+    return text, tuple(slots), rows
 
 
 def _mask_page_literal(m: re.Match[str]) -> str:
@@ -1005,7 +1072,8 @@ class _Run:
     cursor: tuple[Any, ...]  # OFFSET values, then range bounds, in text order
     offsets: tuple[Any, ...]
     bounds: tuple[Any, ...]  # the range bounds (keyset cursors) alone
-    lists: tuple[tuple[str, ...], ...]  # the values of each IN list (repr)
+    # the values of each IN list (repr), a tuple per row in a list of tuples
+    lists: tuple[tuple[object, ...], ...]
 
 
 _MISSING = object()
@@ -1028,7 +1096,7 @@ def _value(parameters: object, key: object) -> object:
 
 def _run(stmt: StatementEvent) -> _Run | None:
     """The parameters of one run by role, or None when they cannot be read."""
-    text, slots = _layout(stmt.sql)
+    text, slots, rows = _layout(stmt.sql)
     plain: list[str] = []
     limits: list[object] = []
     cursor: list[Any] = []
@@ -1057,8 +1125,16 @@ def _run(stmt: StatementEvent) -> _Run | None:
         tuple(cursor),
         tuple(offsets),
         tuple(bounds),
-        tuple(tuple(lists[i]) for i in sorted(lists)),
+        tuple(_rows(lists[i], rows[i]) for i in sorted(lists)),
     )
+
+
+def _rows(values: list[str], rows: int) -> tuple[object, ...]:
+    """The values of one IN list: one by one, or per row in a list of tuples."""
+    if rows == 0:
+        return tuple(values)
+    width = len(values) // rows
+    return tuple(tuple(values[i : i + width]) for i in range(0, len(values), width))
 
 
 def _step(before: Any, after: Any) -> int:
@@ -1177,7 +1253,7 @@ def _partitions(runs: Sequence[_Run]) -> bool:
     size = max(len(c) for c in chunks)
     if size < MIN_CHUNK or sum(len(c) != size for c in chunks) > 1:
         return False
-    seen: set[str] = set()
+    seen: set[object] = set()
     for chunk in chunks:
         seen.update(chunk)
     return len(seen) == sum(len(c) for c in chunks)

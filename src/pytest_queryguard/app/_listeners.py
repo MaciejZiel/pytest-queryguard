@@ -31,6 +31,7 @@ from ..listeners import (
     scope_of_connection,
     scope_of_session,
 )
+from ..sqltext import is_other_write
 from ..sync_in_async import _check
 from . import _core
 
@@ -131,7 +132,11 @@ def _on_before_cursor_execute(
             lazy_load=labels.lazy,
             parameters=None if executemany else parameters,
             executemany=bool(executemany),
-            flush=find_flush() if write else None,
+            flush=(
+                find_flush()
+                if write or (labels is _NO_LABELS and is_other_write(statement))
+                else None
+            ),
             scope=in_request(scope_of_connection(conn)),
             ignores=ignores,
             blocking=loop_site is not None,
