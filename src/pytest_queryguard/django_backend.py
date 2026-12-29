@@ -1011,7 +1011,7 @@ def _related_origins(
     walk: list[
         tuple[Any, dict[str, Any], tuple[str, ...], tuple[tuple[str, bool], ...]]
     ]
-    walk = [(queryset.model, tree, (), ())]
+    walk = [(queryset.model, tree, (), origin.path)]
     while walk:
         model, branch, caches, path = walk.pop()
         for name, below in branch.items():
@@ -1074,8 +1074,10 @@ def _prefetched(
     instances: Any, prefetcher: Any, lookup: Any, level: int
 ) -> tuple[Any, str] | None:
     """What a prefetch by name loads; None for one with a queryset of its own,
-    which the code can add a loader to, and for a generic foreign key, whose
-    rows are of several models."""
+    which the code can add a loader to, for one with a ``to_attr``, and for a
+    generic foreign key, whose rows are of several models."""
+    if lookup.get_current_to_attr(level)[1]:
+        return None  # a longer lookup would load other instances
     if lookup.get_current_querysets(level) or hasattr(
         getattr(prefetcher, "field", prefetcher), "ct_field"
     ):

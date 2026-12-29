@@ -421,6 +421,49 @@ def test_a_relation_of_the_rows_of_a_prefetch_queryset_is_added_to_it(
     assert _loaders(message) == ['Mark.objects.select_related("post")']
 
 
+def test_the_rows_of_a_prefetch_to_an_attribute_keep_their_own_query(
+    tables: dict[str, Any],
+) -> None:
+    # "mark_set__post" would load other instances than the ones in topic.marks
+    with measure() as collector:
+        for topic in tables["Topic"].objects.prefetch_related(
+            Prefetch("mark_set", to_attr="marks")
+        ):
+            for mark in topic.marks:
+                assert mark.post.views == 1
+    (finding,) = detections(collector)
+    message = make_finding(finding).message
+    assert _loaders(message) == ['Mark.objects.select_related("post")']
+
+
+def test_a_relation_behind_a_joined_one_of_prefetched_rows(
+    tables: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # the default manager of the prefetched model joins the post itself
+    manager = type(tables["Mark"]._base_manager)
+    plain = manager.get_queryset
+
+    def get_queryset(self: Any) -> Any:
+        found = plain(self)
+        return found.select_related("post") if found.model is tables["Mark"] else found
+
+    monkeypatch.setattr(manager, "get_queryset", get_queryset)
+
+    def walk(topics: Any) -> None:
+        for topic in topics:
+            for mark in topic.mark_set.all():
+                assert mark.post.topic.pk
+
+    with measure() as collector:
+        walk(tables["Topic"].objects.prefetch_related("mark_set"))
+    (finding,) = detections(collector)
+    (snippet,) = _loaders(make_finding(finding).message)
+    assert snippet == 'Topic.objects.prefetch_related("mark_set__post__topic")'
+    with measure() as collector:
+        walk(eval(snippet, dict(tables)))
+    assert not detections(collector)
+
+
 @pytest.mark.parametrize(
     ("lookup", "read", "fixed"),
     [
