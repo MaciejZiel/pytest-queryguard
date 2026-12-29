@@ -190,8 +190,10 @@ budgets work on them, and CI runs psycopg's async mode too.
 - `queryguard_mode = off`, or the finding is in the baseline or an ignore
   pattern;
 - the loop is too short. A lazy load is reported from 2 rows, but another
-  `SELECT` (`session.get()`, `objects.get()`, `text()`) only from 5 runs, and
-  nothing says that 3 ran. Give the test five rows, or run
+  `SELECT` (`session.get()`, `objects.get()`, `text()`) only from 5 runs.
+  `--queryguard-report` names a statement that ran 2 to 4 times from one line:
+  `3 runs at app/three.py:5 in load, below the limit of 5  (tests/test_x.py::test_y)`.
+  Give the test five rows, or run
   `pytest -o queryguard_small_repeat_threshold=2`; the other limits are in
   [Thresholds and why](how-detection-works.md#thresholds-and-why).
 

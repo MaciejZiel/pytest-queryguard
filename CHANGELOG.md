@@ -113,6 +113,9 @@ What the output says:
 - `--queryguard-report` counts the tests that ran no statement the plugin can see,
   and links to the reasons a finding can be missing. The list shows ten tests, so
   in a larger suite these were cut off.
+- `--queryguard-report` names up to ten places where one statement ran with
+  different parameters but too few times to be reported: `3 runs at app/three.py:5
+  in load, below the limit of 5`. Such a loop passed without a word.
 - After `--queryguard-baseline=PATH --queryguard-update-baseline`, the run says that
   the next one needs the file too. Without the option in the configuration, the
   same findings failed again.

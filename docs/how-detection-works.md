@@ -218,7 +218,8 @@ statement whose first column is `COUNT`, `SUM`, `AVG`, `MIN` or `MAX`, also
 inside `COALESCE`, `CAST` or `ROUND`
 (`obj.children.count()` or `session.scalar(select(func.count())...)` per item)
 is computed for every item in one grouped query instead: `GROUP BY` the column
-it filters on, a `column_property`, or Django's `annotate(n=Count(...))`.
+it filters on, a `column_property`, or Django's `annotate(n=Count(...))`
+(`from django.db.models import Count`).
 The same aggregate over the whole table (no `WHERE`, the same parameters each
 time) is run once before the loop.
 A query for the first rows of one key (`WHERE user_id = ? ORDER BY day DESC
