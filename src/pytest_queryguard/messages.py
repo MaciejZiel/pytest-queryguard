@@ -183,6 +183,7 @@ def _repeat_fix(
         return list(_AGGREGATE_FIX_DJANGO if django else _AGGREGATE_FIX)
     if django and through:
         return _through_fix(through, lookup)
+    sql = sql.replace("`", '"')  # MySQL's quotes
     column = _key_column(sql)
     first = _FIRST_ROWS.search(sql)
     # ordered by the key itself (filter(pk=...).first()): a lookup of one row

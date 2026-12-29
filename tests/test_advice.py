@@ -812,9 +812,17 @@ def test_a_column_the_update_sets_is_returned_by_the_update() -> None:
     message = _loop_message(_touched(eager=False))
     assert 'eager_defaults": True} on Item' in message
     assert "updated" in message.partition("fix:")[2]
-    # the suggested setting, and the value made in Python: no more reads
-    for log in (_touched(eager=True), _touched(eager=False, python=True)):
-        assert not [q for q in log.queries if q.sql.startswith("SELECT")]
+
+
+@pytest.mark.sqlite_only("MySQL has no UPDATE ... RETURNING")
+def test_eager_defaults_saves_the_reads() -> None:
+    log = _touched(eager=True)
+    assert not [q for q in log.queries if q.sql.startswith("SELECT")]
+
+
+def test_a_value_set_in_python_saves_the_reads() -> None:
+    log = _touched(eager=False, python=True)
+    assert not [q for q in log.queries if q.sql.startswith("SELECT")]
 
 
 def test_a_column_read_without_an_update_keeps_the_general_fix() -> None:
@@ -823,6 +831,7 @@ def test_a_column_read_without_an_update_keeps_the_general_fix() -> None:
     assert "if each row was updated first" in message
 
 
+@pytest.mark.sqlite_only("MySQL has no UPDATE ... RETURNING")
 @pytest.mark.parametrize("on_base", [True, False])
 def test_eager_defaults_is_suggested_on_the_base_class(on_base: bool) -> None:
     class Local(DeclarativeBase):
