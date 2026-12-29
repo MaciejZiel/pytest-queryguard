@@ -614,7 +614,10 @@ def test_the_default_of_queryguard_time_budgets_is_to_fail(
 def test_time_budgets_may_warn(pytester: pytest.Pytester) -> None:
     pytester.makeini("[pytest]\nqueryguard_time_budgets = warn\n")
     pytester.makepyfile(test_a=TIME_BUDGETS)
-    result = pytester.runpytest("-p", "no:randomly", "-W", "always")
+    # An unclosed SQLite connection may be collected at any moment.
+    result = pytester.runpytest(
+        "-p", "no:randomly", "-W", "always", "-W", "ignore::ResourceWarning"
+    )
     result.assert_outcomes(passed=6, warnings=5)
     result.stdout.fnmatch_lines(
         [
