@@ -28,6 +28,7 @@ from .findings import (
     KIND_WRITE_LOOP,
 )
 from .sqltext import (
+    MINUS_SIGN,
     is_schema_change,
     is_transaction_control,
     strip_quoted,
@@ -35,8 +36,10 @@ from .sqltext import (
 )
 
 _STRING = re.compile(r"'(?:[^']|'')*'")
-_NUMBER = re.compile(r"(?<![\w.])\d+(?:\.\d+)?(?![\w.])")
-_PLACEHOLDER = r"""\?|%s|%\(\w+\)s|:\w+|\$\d+|\d+(?:\.\d+)?|'(?:[^']|'')*'"""
+_NUMBER = re.compile(
+    rf"(?:{MINUS_SIGN})?(?<![\w.])\d+(?:\.\d+)?(?![\w.])", re.IGNORECASE
+)
+_PLACEHOLDER = r"""\?|%s|%\(\w+\)s|:\w+|\$\d+|-?\d+(?:\.\d+)?|'(?:[^']|'')*'"""
 # A type name as drivers render it: INTEGER, DOUBLE PRECISION, VARCHAR(20)[],
 # TIMESTAMP(3) WITH TIME ZONE, public.mood, "Sales"."Mood".
 _NAME = r'(?:"(?:[^"]|"")+"|[A-Za-z_]\w*)'

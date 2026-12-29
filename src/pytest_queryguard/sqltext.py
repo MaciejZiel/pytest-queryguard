@@ -19,6 +19,18 @@ QUOTED = r"""
 """
 
 
+# The minus sign of a negative number, not of a subtraction: what is before it
+# cannot end an operand. For text whose whitespace is collapsed.
+MINUS_SIGN = (
+    r"(?:(?<=[=<>(,])|(?<=[=<>(,] )"
+    + "".join(
+        rf"|(?<=\b{word} )"
+        for word in ("SELECT", "BETWEEN", "AND", "OR", "NOT", "WHEN", "THEN", "ELSE")
+    )
+    + r")-"
+)
+
+
 def skip_prefix(sql: str, start: int = 0) -> int | None:
     """Index after leading whitespace, parentheses and comments, in linear time.
 

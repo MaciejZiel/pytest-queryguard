@@ -1082,3 +1082,42 @@ def test_repeated_ddl_is_not_reported(sql: str) -> None:
     c = QueryCollector()
     c.statements.extend(_stmts(sql, 6))
     assert detect(c, relationship_threshold=2, repeat_threshold=5) == []
+
+
+@pytest.mark.parametrize(
+    ("negative", "positive"),
+    [
+        ("SELECT n FROM t WHERE a = -4", "SELECT n FROM t WHERE a = 4"),
+        ("SELECT n FROM t WHERE a=-4.5", "SELECT n FROM t WHERE a=4.5"),
+        ("SELECT n FROM t WHERE a IN (-1, 2, -3)", "SELECT n FROM t WHERE a IN (5)"),
+        (
+            "SELECT n FROM t WHERE a BETWEEN -2 AND -1",
+            "SELECT n FROM t WHERE a BETWEEN 1 AND 2",
+        ),
+        ("SELECT f(a, -1) FROM t", "SELECT f(a, 1) FROM t"),
+        ("SELECT -1, a FROM t", "SELECT 1, a FROM t"),
+        (
+            "SELECT CASE WHEN a THEN -1 ELSE -2 END FROM t",
+            "SELECT CASE WHEN a THEN 1 ELSE 2 END FROM t",
+        ),
+    ],
+)
+def test_the_sign_of_a_literal_is_part_of_its_value(
+    negative: str, positive: str
+) -> None:
+    assert normalize(negative) == normalize(positive)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT a - 1 FROM t",
+        "SELECT a -1 FROM t",
+        "SELECT a-1 FROM t",
+        "SELECT (a)-1 FROM t",
+        "SELECT a FROM t WHERE demand -1 > ?",
+        "SELECT data->1 FROM t",
+    ],
+)
+def test_a_subtraction_keeps_its_minus(sql: str) -> None:
+    assert normalize(sql) == sql.replace("1", "?")
