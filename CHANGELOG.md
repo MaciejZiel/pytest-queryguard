@@ -71,6 +71,11 @@ The fix that a finding suggests:
 - The first rows of one key per item (`WHERE user_id = ? ORDER BY day DESC LIMIT
   1`): `row_number()`, when the models show that the column is not unique. `WHERE
   user_id IN (...)`, suggested before, fetches every row of every key.
+- An aggregate with a default per item (`coalesce(sum(total), 0)`, also in `CAST` or
+  `round()`): one grouped query, as for a plain `sum()`. `WHERE user_id IN (...)`,
+  suggested before, gives one total for all the items.
+- A column with `onupdate=func.now()` read after each flush: `eager_defaults`, with
+  which the `UPDATE` returns it. The report blamed the query or an `expire()`.
 - A count per day or other range: count all the ranges in one query. A walk
   through a tree: a note that one loader option covers one level.
 - The key column is named (`here the key is ...`) for Django too, and with

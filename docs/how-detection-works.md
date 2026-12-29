@@ -213,7 +213,8 @@ below). The label is the normalized statement. This rule sees Core and
 
 The fix it prints depends on the statement. A plain `SELECT` per item is
 fetched with `WHERE id IN (...)` (Django: `in_bulk(ids)`). Since 1.2.0, a
-statement whose first column is `COUNT`, `SUM`, `AVG`, `MIN` or `MAX`
+statement whose first column is `COUNT`, `SUM`, `AVG`, `MIN` or `MAX`, also
+inside `COALESCE`, `CAST` or `ROUND`
 (`obj.children.count()` or `session.scalar(select(func.count())...)` per item)
 is computed for every item in one grouped query instead: `GROUP BY` the column
 it filters on, a `column_property`, or Django's `annotate(n=Count(...))`.
@@ -331,8 +332,10 @@ columns marked expired while the rest of the instance is loaded, where the
 label says `deferred or expired` because SQLAlchemy marks the two cases the
 same way: a `session.expire(obj, ["name"])`, or a query whose rows did not
 have the columns (`from_statement()` with fewer columns, an entity aliased to
-a subquery of some of them), and the hint names both fixes; and the columns of a subclass that a query of its base
-class left out (joined- or single-table inheritance: `select(Employee)` does
+a subquery of some of them), and the hint names both fixes (a column that the
+database sets in each `UPDATE`, `onupdate=func.now()`, is expired by the flush,
+and the hint is `eager_defaults`); and the columns of a subclass that a query of
+its base class left out (joined- or single-table inheritance: `select(Employee)` does
 not select `Engineer.language`), where the hint is `selectin_polymorphic` or
 `polymorphic_load="selectin"` for a table of their own, and `with_polymorphic`
 or `polymorphic_load="inline"` for single-table inheritance. SQLAlchemy marks

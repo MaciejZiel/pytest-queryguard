@@ -743,3 +743,83 @@ def test_a_subclass_query_keeps_the_usual_option() -> None:
     message = _relationship(log._collector)
     assert "select(Engineer).options(selectinload(Engineer.tools))" in message
     assert "polymorphic" not in message
+
+
+@pytest.mark.parametrize(
+    "column",
+    [
+        "coalesce(sum(orders.total), ?)",
+        "COALESCE(SUM(orders.total), 0)",
+        "CAST(coalesce(sum(orders.total), ?) AS INTEGER)",
+        "round(avg(orders.total), ?)",
+    ],
+)
+def test_an_aggregate_with_a_default_is_grouped_not_fetched_with_in(
+    column: str,
+) -> None:
+    # one total for all the keys is what WHERE user_id IN (...) would give
+    sql = f"SELECT {column} AS t FROM orders WHERE orders.user_id = ?"
+    params = [(i,) if "?" not in column else (0, i) for i in range(6)]
+    assert ".group_by(" in _message(sql, params)
+    assert "annotate(" in _message(sql, params, ORM_DJANGO)
+
+
+@pytest.mark.parametrize(
+    "column",
+    ["coalesce(orders.total, ?)", "lower(orders.name)", "f(sum(orders.total))"],
+)
+def test_a_function_of_a_column_is_no_aggregate(column: str) -> None:
+    sql = f"SELECT {column} AS t FROM orders WHERE orders.user_id = ?"
+    message = _message(sql, [(i,) * sql.count("?") for i in range(6)])
+    assert ".group_by(" not in message
+
+
+def _touched(eager: bool, python: bool = False) -> QueryLog:
+    """Items changed and flushed one by one, whose ``updated`` is read after it."""
+
+    class Local(DeclarativeBase):
+        pass
+
+    class Item(Local):
+        __tablename__ = "touched_item"
+        __mapper_args__: ClassVar[dict[str, Any]] = {"eager_defaults": eager}
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        price: Mapped[int]
+        updated: Mapped[str] = mapped_column(
+            default="", onupdate=(lambda: "now") if python else func.current_timestamp()
+        )
+
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Local.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add_all(Item(price=i) for i in range(6))
+        session.commit()
+        items = session.scalars(select(Item)).all()
+        with record_queries() as log:
+            for item in items:
+                item.price += 1
+                session.flush()
+                assert item.updated
+    return log
+
+
+def test_a_column_the_update_sets_is_returned_by_the_update() -> None:
+    message = _loop_message(_touched(eager=False))
+    assert 'eager_defaults": True} on Item' in message
+    assert "updated" in message.partition("fix:")[2]
+    assert "expire()" not in message.partition("fix:")[2]
+    # the suggested setting, and the value made in Python: no more reads
+    for log in (_touched(eager=True), _touched(eager=False, python=True)):
+        assert not [q for q in log.queries if q.sql.startswith("SELECT")]
+
+
+def test_an_expired_column_keeps_the_general_fix(orders: Session) -> None:
+    found = orders.scalars(select(Order)).all()
+    with record_queries() as log:
+        for order in found:
+            orders.expire(order, ["created"])
+            assert order.created is not None
+    message = _loop_message(log)
+    assert "do not expire() them" in message
+    assert "eager_defaults" not in message

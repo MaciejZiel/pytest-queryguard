@@ -112,16 +112,22 @@ _SAME_FIX = [
     "       purpose is a case for pytest_queryguard.ignore())",
 ]
 _AGGREGATES = ("count", "sum", "avg", "min", "max")
+# coalesce(sum(total), 0), CAST(sum(total) AS INTEGER), round(avg(stars), 1)
+_WRAPPED = re.compile(r"(?:(?:COALESCE|CAST|ROUND)\s*\(\s*)+", re.IGNORECASE)
 _IN_LIST = "IN (...)"
 
 
-def _aggregate(sql: str) -> str | None:
+def _aggregate(sql: str, wrapped: bool = False) -> str | None:
     """The aggregate that is the first column of a SELECT ("count" for
-    COUNT(*)), as obj.children.count() runs; None for any other statement."""
+    COUNT(*)), as obj.children.count() runs; None for any other statement.
+    ``wrapped``: also one inside coalesce(), CAST or round()."""
     start = skip_prefix(sql)
     if start is None or sql[start : start + 6].upper() != "SELECT":
         return None
-    name, paren, _ = sql[start + 6 :].lstrip().partition("(")
+    column = sql[start + 6 :].lstrip()
+    if wrapped and (match := _WRAPPED.match(column)):
+        column = column[match.end() :]
+    name, paren, _ = column.partition("(")
     name = name.strip().lower()
     return name if paren and name in _AGGREGATES else None
 
@@ -168,7 +174,7 @@ def _repeat_fix(
         return list(_SAME_FIX)
     if _IN_LIST in sql:
         return list(_BATCHED_FIX)
-    if _aggregate(sql):
+    if _aggregate(sql, wrapped=True):
         # other parameters (JOIN ... ON, HAVING) make each run another question
         if " WHERE " not in sql.upper() and (constant or not re.search(_BIND, sql)):
             return list(_AGGREGATE_ONCE_FIX)
@@ -490,6 +496,11 @@ def _django_relationship_fix(finding: RelationshipFinding) -> list[str]:
                     f'n={function.capitalize()}("{finding.query_name}__<field>"))'
                 ),
             ]
+        elif _aggregate(finding.sample_sql) is None and _aggregate(
+            finding.sample_sql, wrapped=True
+        ):
+            # aggregate(Coalesce(Sum("views"), 0)): the default is not in the hint
+            lines = list(_AGGREGATE_FIX_DJANGO)
     if finding.nested:
         lines += [
             "       that loads one level, and these are the levels of a tree: name each",
@@ -703,6 +714,14 @@ def _column_block(
             "  fix: select the columns in the statement or subquery the instances",
             "       were loaded from, or do not expire() them before they are read",
         ]
+        updated = [] if _django(finding) else keys.set_by_update(finding.sample_sql)
+        if updated:
+            fix = [
+                f"  fix: the database sets {', '.join(updated)} in an UPDATE, and it is read",
+                "       back for each instance: let the UPDATE return it, with",
+                f'       __mapper_args__ = {{"eager_defaults": True}} on {owner}, or on',
+                "       MySQL and MariaDB set the value in Python (onupdate=a function)",
+            ]
     else:
         head = (
             f"  {owner} had its columns reloaded {count}, "

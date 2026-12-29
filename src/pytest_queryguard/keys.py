@@ -1,4 +1,4 @@
-"""Whether a table holds several rows for one value of a column, for the fix hint.
+"""What the models say about the columns of a statement, for the fix hint.
 
 Read from the models when a message is written, never while the tests run.
 """
@@ -12,6 +12,10 @@ from typing import Any
 # the table of FROM app.orders AS orders_1 (AS is left out on Oracle)
 _ALIASED = r'\b(?:FROM|JOIN) (?:"?\w+"?\.)?"?(\w+)"? (?:AS )?"?{}"?(?!\w)'
 _ONE_TABLE = re.compile(r'\bFROM "?(\w+)"?(?: AS \w+)? WHERE\b', re.IGNORECASE)
+
+_COLUMNS = re.compile(
+    r'SELECT (?P<columns>[\w.", ]+?)\s+FROM (?:"?\w+"?\.)?"?(?P<table>\w+)"?\s+WHERE\b'
+)
 
 
 def repeats(sql: str, column: str, django: bool) -> bool:
@@ -31,6 +35,31 @@ def repeats(sql: str, column: str, django: bool) -> bool:
         table = match.group(1)
     found = list((_django if django else _sqlalchemy)(table, name))
     return bool(found) and all(found)
+
+
+def set_by_update(sql: str | None) -> list[str]:
+    """The columns ``SELECT t.a, t.b FROM t WHERE ...`` reads, when the models
+    show that the database sets each of them in an UPDATE
+    (``onupdate=func.now()``, ``server_onupdate``); [] otherwise."""
+    from ._compat import mapped_tables
+
+    match = _COLUMNS.match(sql or "")
+    if match is None:
+        return []
+    table = match["table"]
+    names = re.findall(rf'(?<!\w)"?{table}"?\."?(\w+)"?', match["columns"])
+    for name in names:
+        columns = [t.columns[name] for t in mapped_tables(table) if name in t.columns]
+        if not columns or not all(_by_database(column) for column in columns):
+            return []
+    return names
+
+
+def _by_database(column: Any) -> bool:
+    onupdate = column.onupdate
+    return column.server_onupdate is not None or bool(
+        onupdate is not None and getattr(onupdate, "is_clause_element", False)
+    )
 
 
 def _alone(key: Sequence[Any], column: str) -> bool:
