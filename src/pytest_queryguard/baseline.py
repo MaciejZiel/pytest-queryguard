@@ -67,6 +67,10 @@ _IN_LISTED = re.compile(
     rf"|\(\s*(?:VALUES\s*)?{_LISTED_ROW}(?:\s*,\s*{_LISTED_ROW})*\s*\))",
     re.IGNORECASE,
 )
+# One that the report cut short, with a "*" at the end to match the rest.
+_IN_CUT = re.compile(
+    rf"\bIN\s*\(\s*(?:VALUES\s*)?\(?\s*{_LISTED}(?:\s*\)?\s*,[^*]*)?\*$", re.IGNORECASE
+)
 # A label written by 1.5.0 or older keeps the minus sign of a negative literal.
 _NEGATIVE = re.compile(rf"{MINUS_SIGN}\?", re.IGNORECASE)
 # A quoted identifier: "name" (standard) or `name` (MySQL). String literals
@@ -300,7 +304,8 @@ def current_label(label: str) -> str:
     1.5.0 and older kept the minus sign of a negative number and spelled out a
     list of tuples; an ignore copied from their report must still match.
     """
-    return _IN_LISTED.sub("IN (...)", _NEGATIVE.sub("?", label))
+    text = _IN_LISTED.sub("IN (...)", _NEGATIVE.sub("?", label))
+    return _IN_CUT.sub("IN (*", text)
 
 
 @functools.lru_cache(maxsize=2048)

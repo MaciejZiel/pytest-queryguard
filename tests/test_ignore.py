@@ -786,3 +786,26 @@ def test_a_label_as_1_5_0_wrote_it_still_matches(old: str, label: str) -> None:
 
 def test_a_subtraction_in_a_pattern_is_kept() -> None:
     assert not label_matches("*WHERE a - ? = b", "SELECT a FROM t WHERE a ? = b")
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "IN (VALUES (?, ?), (?, ?), (?, *",
+        "IN ((%(p_1)s, %(p_2)s), (%(p_*",
+        "IN ((CAST(? AS INTEGER), CAST(? AS INTE*",
+        "IN (-?, -?, *",
+        "IN (VALUES (?, ?), (?, ?)) AND a.d = ? ORD*",
+    ],
+)
+def test_a_shortened_label_as_1_5_0_printed_it_still_matches(tail: str) -> None:
+    # the report cuts a long label and ends it with "*", so that it is a pattern
+    label = "SELECT a.b FROM a WHERE (a.b, a.c) IN (...) AND a.d = ? ORDER BY a.b"
+    assert label_matches(f"SELECT a.b FROM a WHERE (a.b, a.c) {tail}", label)
+    assert not label_matches(f"SELECT a.b FROM z WHERE (a.b, a.c) {tail}", label)
+
+
+@pytest.mark.parametrize("tail", ["(SELECT ? FROM c*", "(? + a.c) AND a.d = ?*"])
+def test_a_shortened_label_with_another_bracket_is_no_list(tail: str) -> None:
+    pattern = f"SELECT a.b FROM a WHERE a.b IN {tail}"
+    assert not label_matches(pattern, "SELECT a.b FROM a WHERE a.b IN (...)")
