@@ -7,7 +7,7 @@ import contextvars
 import warnings
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import Session
@@ -284,3 +284,33 @@ def test_statements_and_loads_of_a_request_share_its_scope(watched: Engine) -> N
     assert loads
     assert lazy == loads
     assert all(isinstance(scope, collector.InRequest) for scope in loads)
+
+
+@pytest.mark.sqlite_only("WITH ... INSERT")
+def test_the_writes_of_a_hook_in_a_flush_know_the_flush(watched: Engine) -> None:
+    from pytest_queryguard.app import _core
+
+    sql = text("WITH c AS (SELECT :n AS n) UPDATE customers SET name = name")
+
+    def hook(session: Session, context: object) -> None:
+        session.connection().execute(sql, {"n": 1})
+        session.connection().execute(sql, {"n": 2})
+
+    flushes: list[int | None] = []
+
+    @queryguard.track(report=lambda report: None)
+    def export() -> None:
+        with Session(watched) as session:
+            event.listen(session, "after_flush", hook)
+            session.add(Order(customer_id=1))
+            session.flush()
+        unit = _core.live()
+        assert unit is not None
+        flushes.extend(
+            s.flush for s in unit.collector.statements if s.sql.startswith("WITH")
+        )
+
+    export()
+    assert len(flushes) == 2
+    assert flushes[0] is not None
+    assert flushes[0] == flushes[1]

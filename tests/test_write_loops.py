@@ -3,7 +3,16 @@ from __future__ import annotations
 import weakref
 
 import pytest
-from sqlalchemy import Engine, create_engine, insert, select, text, update
+from sqlalchemy import (
+    Connection,
+    Engine,
+    create_engine,
+    event,
+    insert,
+    select,
+    text,
+    update,
+)
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -171,6 +180,61 @@ def test_an_unknown_call_site_still_counts() -> None:
         ("INSERT INTO t (a) SELECT a FROM u", 1),
         ("INSERT INTO t DEFAULT VALUES", 1),
         ("INSERT INTO t (a) VALUES (?),\n (?)", 2),
+        # a column or a table named "values" is not the VALUES list
+        ('INSERT INTO t (id, "values") VALUES (?, ?), (?, ?)', 2),
+        ("INSERT INTO t (id, `values`) VALUES (?, ?), (?, ?)", 2),
+        ("INSERT INTO t (values, id) VALUES (?, ?), (?, ?), (?, ?)", 3),
+        ('INSERT INTO "values" (id) VALUES (?), (?)', 2),
+        ("INSERT INTO values (id) VALUES (?), (?)", 2),
+        ("INSERT INTO t (id, values) VALUES (?, ?)", 1),
+        ("UPDATE t SET a = 'values (1), (2)' WHERE id = ?", 1),
+        (
+            (
+                "INSERT INTO t (a, b) VALUES (?, ?) "
+                "ON DUPLICATE KEY UPDATE a = VALUES(a), b = VALUES(b)"
+            ),
+            1,
+        ),
+        # rows to write that another part of the statement holds
+        ("INSERT INTO t SELECT * FROM (VALUES (?, ?), (?, ?)) AS v (a, b)", 2),
+        ("WITH v(a) AS (VALUES (?), (?)) INSERT INTO t SELECT a FROM v", 2),
+        ("WITH n AS (INSERT INTO t VALUES (?), (?) RETURNING a) SELECT 1", 2),
+        (
+            (
+                "WITH v(id, a) AS (VALUES (?, ?), (?, ?)) "
+                "UPDATE t SET a = v.a FROM v WHERE t.id = v.id AND t.org = ?"
+            ),
+            2,
+        ),
+        (
+            (
+                "WITH v(id, a) AS (VALUES (?, ?), (?, ?)) UPDATE t SET a = "
+                "(SELECT a FROM v WHERE v.id = t.id) WHERE id IN (SELECT id FROM v)"
+            ),
+            2,
+        ),
+        ("DELETE FROM t USING (VALUES (?), (?)) AS v(id) WHERE t.id = v.id", 2),
+        (
+            (
+                "MERGE INTO t USING (VALUES (?, ?), (?, ?)) AS v(id, a) "
+                "ON t.id = v.id WHEN NOT MATCHED THEN INSERT (id, a) VALUES (v.id, v.a)"
+            ),
+            2,
+        ),
+        # a list that is not what one statement writes: a filter, a fixed table
+        ("WITH k(v) AS (VALUES (1), (2)) UPDATE t SET a = ? WHERE id = ?", 1),
+        ("WITH k(v) AS (VALUES (?), (?)) UPDATE t SET a = ? WHERE id = ?", 1),
+        ("WITH k(v) AS (VALUES (?), (?)) DELETE FROM t WHERE t.id = %(id)s", 1),
+        ("WITH k(v) AS (VALUES (1), (2)) INSERT INTO t (a) VALUES (?)", 1),
+        ("UPDATE t SET a = ? WHERE id = ? AND k IN (VALUES (?), (?))", 1),
+        ("INSERT INTO t SELECT ? WHERE (?, ?) IN (VALUES (1, 2), (3, 4))", 1),
+        (
+            (
+                "WITH k(v) AS (VALUES (1), (2)), n AS "
+                "(INSERT INTO t VALUES (?) RETURNING id) SELECT id FROM n"
+            ),
+            1,
+        ),
     ],
 )
 def test_value_rows(sql: str, rows: int) -> None:
@@ -428,6 +492,47 @@ def test_add_all_and_one_flush_without_insertmanyvalues_is_not_a_loop() -> None:
     inserts = [s for s in log if s.sql.lstrip().startswith("INSERT")]
     assert len(inserts) == 20  # the premise: one INSERT per row from one flush
     log.assert_no_nplusone(write_loop_threshold=2)
+
+
+# Writes that do not start with INSERT, UPDATE or DELETE, sent once per row by
+# the application's own hook inside the flush.
+FLUSH_WRITES = [
+    "INSERT INTO audit (name) VALUES (:n)",
+    "REPLACE INTO audit (name) VALUES (:n)",
+    "WITH c AS (SELECT :n AS n) INSERT INTO audit (name) SELECT n FROM c",
+    "/* audit */ WITH c AS (SELECT :n AS n) INSERT INTO audit (name) SELECT n FROM c",
+]
+
+
+def _audited(sql: str) -> Session:
+    session = _unbatched_session()
+    session.execute(text("CREATE TABLE audit (name TEXT)"))
+
+    def audit(mapper: object, connection: Connection, target: Customer) -> None:
+        connection.execute(text(sql), {"n": target.name})
+
+    event.listen(Customer, "after_insert", audit)
+    session.info["remove"] = lambda: event.remove(Customer, "after_insert", audit)
+    return session
+
+
+@pytest.mark.sqlite_only("REPLACE and WITH ... INSERT")
+@pytest.mark.parametrize("sql", FLUSH_WRITES)
+def test_the_writes_of_a_hook_in_one_flush_are_not_a_loop(sql: str) -> None:
+    session = _audited(sql)
+    try:
+        with record_queries() as log:
+            session.add_all([Customer(name=f"c{i}") for i in range(6)])
+            session.flush()
+        log.assert_no_nplusone(repeat_threshold=2, write_loop_threshold=2)
+        with record_queries() as log:
+            for i in range(6):
+                session.add(Customer(name=f"d{i}"))
+                session.flush()
+        with pytest.raises(AssertionError, match="audit"):
+            log.assert_no_nplusone(write_loop_threshold=2)
+    finally:
+        session.info["remove"]()
 
 
 def test_a_flush_per_row_without_insertmanyvalues_is_still_a_loop() -> None:

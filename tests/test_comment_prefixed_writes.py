@@ -65,7 +65,53 @@ def test_is_write_rejects_other_statements(sql: str) -> None:
             "WITH c AS NOT MATERIALIZED (DELETE FROM t RETURNING a) SELECT * FROM c",
             "DELETE",
         ),
+        ("(WITH c AS (DELETE FROM t RETURNING a) SELECT * FROM c)", "DELETE"),
+        ("WITH c AS (SELECT 1), /* , */ d AS (SELECT 2) DELETE FROM t", "DELETE"),
+        ('WITH c AS (SELECT 1), "d" AS (SELECT 2) MERGE INTO t USING d', "MERGE"),
+        ("WITH merge AS (SELECT 1), c AS (DELETE FROM t) SELECT 1", "DELETE"),
+        (
+            (
+                "WITH c AS (WITH d AS (SELECT 1) INSERT INTO t SELECT 1 RETURNING a) "
+                "SELECT * FROM c"
+            ),
+            "INSERT",
+        ),
+        (
+            (
+                "WITH RECURSIVE c(a) AS (SELECT 1) SEARCH DEPTH FIRST BY a SET o "
+                "UPDATE t SET a = 1"
+            ),
+            "UPDATE",
+        ),
+        (
+            (
+                'WITH RECURSIVE c(a) AS (SELECT 1) SEARCH DEPTH FIRST BY a SET "o" '
+                "UPDATE t SET a = 1"
+            ),
+            "UPDATE",
+        ),
         # reads, some with a write verb somewhere
+        ("WITH a AS (SELECT 1), merge AS (SELECT ? AS x) SELECT * FROM merge", None),
+        ("WITH a AS (SELECT 1), delete AS (SELECT 2) SELECT * FROM delete", None),
+        ("WITH a AS (SELECT 1), `replace` AS (SELECT 2) SELECT 1", None),
+        ("WITH /* c */ update AS (SELECT 1) SELECT * FROM update", None),
+        ("WITH a AS (SELECT 1), replace(x) AS (SELECT 2) SELECT 1", None),
+        ("WITH RECURSIVE merge AS (SELECT 1) SELECT * FROM merge", None),
+        ("WITH c(replace, x) AS (SELECT 1, 2) SELECT * FROM c", None),
+        ("WITH c(x, merge) AS (SELECT 1, 2) SELECT * FROM c", None),
+        ("WITH c AS (SELECT (delete) FROM t) SELECT * FROM c", None),
+        ("WITH c AS (SELECT max(a) merge FROM t) SELECT (a) merge FROM c", None),
+        (
+            "WITH c AS (WITH d AS (SELECT 1), merge AS (SELECT 2) SELECT 1) SELECT 1",
+            None,
+        ),
+        (
+            (
+                "WITH RECURSIVE c(merge) AS (SELECT 1) SEARCH DEPTH FIRST BY merge "
+                "SET replace SELECT * FROM c"
+            ),
+            None,
+        ),
         ("SELECT 1", None),
         ("WITH c AS (SELECT 1) SELECT * FROM c FOR UPDATE", None),
         ("WITH c AS (SELECT * FROM t FOR UPDATE) SELECT * FROM c", None),

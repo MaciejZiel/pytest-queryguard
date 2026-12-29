@@ -893,7 +893,13 @@ def _record_statement(
         lazy_load=labels.lazy,
         parameters=None if executemany else parameters,
         executemany=bool(executemany),
-        flush=find_flush() if write else None,
+        flush=(
+            find_flush()
+            if write
+            # an ORM load is no write, so nothing is looked up for it
+            or (labels is _NO_LABELS and sqltext.is_other_write(statement))
+            else None
+        ),
         scope=in_request(scope_of_connection(conn)),
         ignores=ignores,
         path=origin.path,

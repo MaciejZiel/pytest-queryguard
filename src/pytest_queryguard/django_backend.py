@@ -737,7 +737,11 @@ def _record(
         lazy_load=relationship is not None,
         parameters=None if many else params,
         executemany=bool(many),
-        flush=_unit.get() if write else None,
+        flush=(
+            _unit.get()
+            if write or (pending is None and sqltext.is_other_write(sql))
+            else None
+        ),
         scope=_scope_of(context["connection"]),
         ignores=ignores,
         path=origin.path,

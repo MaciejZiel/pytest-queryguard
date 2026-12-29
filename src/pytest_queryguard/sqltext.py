@@ -65,8 +65,24 @@ _PREFIX_STARTS = frozenset("-/(")
 
 
 _QUOTED = re.compile(QUOTED, re.VERBOSE | re.DOTALL)
-_PAREN_OR_WORD = re.compile(r"[()]|[A-Za-z_]\w*")
+# A parenthesis, a word, a name in backticks, or one other character.
+_SQL_WORD = re.compile(r"[A-Za-z_]\w*|`[^`]*`|\S")
 _ALL_WRITE_VERBS = _WRITE_VERBS | {"REPLACE", "MERGE"}
+# After these, a word outside the parentheses of a WITH is a name: that of a
+# table expression, or a column of its SEARCH or CYCLE clause.
+_NAME_FOLLOWS = frozenset(
+    ("WITH", "RECURSIVE", ",", "BY", "SET", "CYCLE", "USING", "TO", "DEFAULT")
+)
+
+
+def strip_quoted(sql: str, name: str = " ") -> str:
+    """The statement without comments, and with ``name`` for each string and
+    each name in double quotes."""
+
+    def blank(match: re.Match[str]) -> str:
+        return " " if match[0].startswith(("--", "/*")) else name
+
+    return _QUOTED.sub(blank, sql)
 
 
 @functools.lru_cache(maxsize=2048)
@@ -80,23 +96,45 @@ def write_verb(sql: str) -> str | None:
     first = first_word(sql)
     if first != "WITH":
         return first if first in _ALL_WRITE_VERBS else None
+    text = strip_quoted(sql[skip_prefix(sql) or 0 :], " ? ")
     depth, previous = 0, ""
+    body = False  # inside the parentheses of AS (...), at depth 1
+    nested = False  # that body starts with a WITH of its own
     inside: str | None = None
-    for match in _PAREN_OR_WORD.finditer(_QUOTED.sub(" ", sql)):
+    for match in _SQL_WORD.finditer(text):
         word = match[0].upper()
         if word == "(":
+            if depth == 0:
+                body, nested = previous in ("AS", "MATERIALIZED"), False
             depth += 1
         elif word == ")":
             depth -= 1
-        elif depth == 0 and previous == ")":  # after a CTE: AS, or the statement
+        elif depth == 0 and previous not in _NAME_FOLLOWS:
             if word in _ALL_WRITE_VERBS:
                 return word
             if word == "SELECT":
                 break
-        elif depth == 1 and previous == "(" and word in _ALL_WRITE_VERBS:
-            inside = inside or word
+        elif depth == 1 and body:
+            if previous == "(" and word == "WITH":
+                nested = True
+            elif word in _ALL_WRITE_VERBS and (
+                previous == "(" or (nested and previous not in _NAME_FOLLOWS)
+            ):
+                inside = inside or word
+                body = False
+            elif word == "SELECT":
+                body = False
         previous = word
     return inside
+
+
+def is_other_write(sql: str) -> bool:
+    """Whether the statement is a write that ``is_write`` does not know.
+
+    For the listeners, of a statement that is no ORM load: one comparison for
+    a plain SELECT.
+    """
+    return not sql.startswith("SELECT") and write_verb(sql) is not None
 
 
 _CONTROL_VERBS = frozenset(("COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE"))
