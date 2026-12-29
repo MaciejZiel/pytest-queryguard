@@ -1292,8 +1292,9 @@ def _keyset_moved(before: Sequence[Any], after: Sequence[Any]) -> int | None:
 def _partitions(runs: Sequence[_Run]) -> bool:
     """Chunked ``IN``: the runs load slices of one list of keys.
 
-    One ``IN`` list differs from run to run and everything else is the same;
-    the lists do not share a value; and every list has the same size, at least
+    One ``IN`` list differs from run to run and everything else is the same (or
+    several do, each of them so: the same ids as sender and as receiver); the
+    lists do not share a value; and every list has the same size, at least
     ``MIN_CHUNK``, except one shorter list (the remainder). The array of an
     ``= ANY(...)`` is such a list.
     """
@@ -1314,9 +1315,11 @@ def _partitions(runs: Sequence[_Run]) -> bool:
         for i in range(len(first.lists))
         if any(r.lists[i] != first.lists[i] for r in runs)
     ]
-    if len(varying) != 1:
-        return False
-    chunks = [r.lists[varying[0]] for r in runs]
+    return bool(varying) and all(_chunked([r.lists[i] for r in runs]) for i in varying)
+
+
+def _chunked(chunks: Sequence[tuple[object, ...]]) -> bool:
+    """Whether the lists are the chunks of one longer list, see _partitions."""
     size = max(len(c) for c in chunks)
     if size < MIN_CHUNK or sum(len(c) != size for c in chunks) > 1:
         return False
