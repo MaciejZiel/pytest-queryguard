@@ -3,7 +3,7 @@ from __future__ import annotations
 import functools
 import itertools
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
@@ -63,6 +63,7 @@ _IN_LIST = re.compile(
     re.IGNORECASE,
 )
 _IN_ROWS = re.compile(_ROW, re.IGNORECASE)
+_IN_ITEMS = re.compile(_ITEM, re.IGNORECASE)
 _DOLLAR_PARAM = re.compile(r"\$\d+")
 _WS = re.compile(r"\s+")
 # Pagination: OFFSET, or LIMIT with a range comparison on a parameter (keyset).
@@ -766,15 +767,63 @@ def _value_rows(sql: str) -> int:
     verb = write_verb(sql)
     if own and verb != "MERGE":  # MERGE ... USING (VALUES ...) ... INSERT VALUES (...)
         return max(own)
+    if not _writes_from_table(text, verb):
+        return 1
     rows = 1
-    joins = _JOINS.get(verb or "")
-    top = "" if joins is None else _top_level(text)
-    written_from = joins is None or joins.search(top) or not _ONE_KEY.search(top)
     for start in tables:
         count, end = _rows_from(text, start)
-        if joins is None or (written_from and _HAS_BIND.search(text, start, end)):
+        if verb not in _JOINS or _HAS_BIND.search(text, start, end):
             rows = max(rows, count)
     return rows
+
+
+def _writes_from_table(text: str, verb: str | None) -> bool:
+    """Whether a table made of values in the statement can be the rows that it
+    writes: not in an UPDATE or DELETE of one key that does not join it."""
+    joins = _JOINS.get(verb or "")
+    if joins is None:
+        return True
+    top = _top_level(text)
+    return joins.search(top) is not None or _ONE_KEY.search(top) is None
+
+
+# UNNEST(array, ...), but not as the list of an IN (SELECT unnest(...)).
+_UNNEST = re.compile(r"(?<!\bIN \(SELECT )\bUNNEST\s*\(", re.IGNORECASE)
+_WHEN = re.compile(r"\bWHEN\b", re.IGNORECASE)
+
+
+def _writes_several_rows(stmt: StatementEvent) -> bool:
+    """Whether one statement carries the values of several rows.
+
+    In its VALUES (_value_rows); in arrays that UNNEST turns into rows (Django's
+    ``bulk_create()`` on PostgreSQL); or in the branches of a CASE, one for each
+    key of the IN list of an UPDATE (``bulk_update()``).
+    """
+    if _value_rows(stmt.sql) > 1:
+        return True
+    sql = _PYFORMAT.sub("?", _WS.sub(" ", strip_quoted(stmt.sql)))
+    if _UNNEST.search(sql):
+        values: object = stmt.parameters
+        if isinstance(values, Mapping):
+            values = values.values()
+        return (
+            isinstance(values, Iterable)
+            and any(isinstance(v, (list, tuple)) and len(v) > 1 for v in values)
+            and _writes_from_table(sql, write_verb(stmt.sql))
+        )
+    branches = len(_WHEN.findall(sql))
+    if branches < 2:
+        return False
+    keys = max((_list_length(m) for m in _IN_LIST.finditer(sql)), default=0)
+    return 2 <= keys <= branches
+
+
+def _list_length(match: re.Match[str]) -> int:
+    """The number of values, or of tuples, in an ``IN`` list (_IN_LIST)."""
+    rows = match.group("rows")
+    if rows:
+        return len(_IN_ROWS.findall(rows))
+    return len(_IN_ITEMS.findall(match[0], match[0].index("(") + 1))
 
 
 def _rows_from(sql: str, start: int) -> tuple[int, int]:
@@ -822,8 +871,8 @@ def _write_loop_findings(
 ) -> list[WriteLoopFinding]:
     """The same write, one row per statement, from one line.
 
-    ``executemany`` and multi-row ``VALUES`` statements are already batched,
-    so they are never counted, nor are the chunks of one list of keys
+    ``executemany`` and statements that carry several rows
+    (_writes_several_rows) are already batched, so they are never counted, nor are the chunks of one list of keys
     (``DELETE ... WHERE id IN (...)``, see _partitions). The statements of one
     ORM flush count as one: SQLAlchemy sent them as it had to.
     """
@@ -831,7 +880,7 @@ def _write_loop_findings(
     for stmt in _side(collector.statements, test_code):
         if stmt.executemany or write_verb(stmt.sql) is None:
             continue
-        if _value_rows(stmt.sql) > 1:
+        if _writes_several_rows(stmt):
             continue
         site = stmt.callsite
         where = None if site is None else (site.filename, site.lineno)

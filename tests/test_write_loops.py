@@ -589,3 +589,73 @@ def test_without_flush_detection_the_old_behavior_remains(
         session.flush()
     with pytest.raises(NPlusOneDetected, match="the same INSERT ran 6 times"):
         log.assert_no_nplusone(write_loop_threshold=5)
+
+
+# -------------------------- several rows per statement, other than with VALUES
+
+
+def _runs(sql: str, params: list[object]) -> list[StatementEvent]:
+    return [StatementEvent(sql, SITE, None, parameters=p) for p in params]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        # Django's bulk_create() on PostgreSQL, since 5.2
+        "INSERT INTO t (a, b) SELECT * FROM UNNEST((%s)::integer[], (%s)::text[])",
+        "INSERT INTO t (a, b) SELECT unnest(%s), %s",
+        "UPDATE t SET a = v.a FROM unnest(%s, %s) AS v(id, a) WHERE t.id = v.id",
+        (
+            "WITH v AS (SELECT * FROM unnest(%s, %s) AS u(id, a)) "
+            "UPDATE t SET a = v.a FROM v WHERE t.id = v.id"
+        ),
+    ],
+)
+def test_the_rows_of_an_unnest_are_already_batched(sql: str) -> None:
+    assert _loops(_runs(sql, [([i, i + 1], ["a", "b"]) for i in range(6)])) == []
+    # one row per statement is a loop
+    assert len(_loops(_runs(sql, [([i], ["a"]) for i in range(6)]))) == 1
+
+
+def test_the_arrays_of_an_unnest_may_be_named() -> None:
+    sql = "INSERT INTO t (a) SELECT unnest(%(ids)s)"
+    assert _loops(_runs(sql, [{"ids": [i, i + 1]} for i in range(6)])) == []
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "INSERT INTO t (id, tags) VALUES (%s, %s)",
+        "UPDATE t SET a = 1 WHERE id = %s AND k IN (SELECT unnest(%s))",
+        "WITH k AS (SELECT unnest(%s) AS v) UPDATE t SET a = 1 WHERE id = %s",
+        "INSERT INTO t (id) SELECT %s WHERE 1 IN (SELECT unnest(%s))",
+    ],
+)
+def test_an_array_for_something_else_does_not_make_several_rows(sql: str) -> None:
+    params: list[object] = [(i, ["a", "b"]) for i in range(6)]
+    assert len(_loops(_runs(sql, params))) == 1
+
+
+CASE = "UPDATE t SET a = CASE {} ELSE NULL END WHERE t.id IN ({})"
+
+
+@pytest.mark.parametrize("branch", ["WHEN (t.id = ?) THEN ?", "WHEN ? THEN ?"])
+def test_an_update_with_a_case_per_key_is_already_batched(branch: str) -> None:
+    # Django's bulk_update(), and case({id: value}, value=T.id)
+    branches = " ".join([branch] * 3)
+    sql = CASE.format(branches, "?, ?, ?")
+    assert _loops(_stmts(sql, 6)) == []
+    assert _loops(_stmts(sql.replace("SET", f"SET b = CASE {branches} END,"), 6)) == []
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        CASE.format("WHEN t.id = ? THEN ?", "?"),  # one row
+        # a CASE over something else than the rows
+        "UPDATE t SET a = CASE WHEN b > ? THEN ? WHEN b < ? THEN ? END WHERE id = ?",
+        CASE.format("WHEN b > ? THEN ?", "?, ?, ?"),
+    ],
+)
+def test_other_updates_with_a_case_are_write_loops(sql: str) -> None:
+    assert len(_loops(_stmts(sql, 6))) == 1
