@@ -74,8 +74,9 @@ The fix that a finding suggests:
 - An aggregate with a default per item (`coalesce(sum(total), 0)`, also in `CAST` or
   `round()`): one grouped query, as for a plain `sum()`. `WHERE user_id IN (...)`,
   suggested before, gives one total for all the items.
-- A column with `onupdate=func.now()` read after each flush: `eager_defaults`, with
-  which the `UPDATE` returns it. The report blamed the query or an `expire()`.
+- A column with `onupdate=func.now()` read after each flush: `eager_defaults` is
+  named too, with which the `UPDATE` returns it. The report blamed only the query
+  or an `expire()`.
 - A count per day or other range: count all the ranges in one query. A walk
   through a tree: a note that one loader option covers one level.
 - The key column is named (`here the key is ...`) for Django too, and with
@@ -89,7 +90,8 @@ The fix that a finding suggests:
   loader option, which alone changed nothing. Strict mode says the same.
 - Django: `aggregate(Sum(...))` per parent gets `annotate()` with that function,
   and `annotate(n=Count(...))` names a reverse relation as a lookup does
-  (`Count("book")`; Django rejects `Count("book_set")`).
+  (`Count("book")`; Django rejects `Count("book_set")`). For the
+  nodes of a tree it is no longer followed by the advice to prefetch each level.
 - Django: a relation read on the rows of a `prefetch_related("lines")` is added to
   that lookup (`Order.objects.prefetch_related("lines__product")`). The report
   suggested `Line.objects.select_related("product")`, a query the code does not have.

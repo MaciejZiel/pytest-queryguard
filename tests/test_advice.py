@@ -790,14 +790,15 @@ def test_a_function_of_a_column_is_no_aggregate(column: str) -> None:
     assert ".group_by(" not in message
 
 
-def _touched(eager: bool, python: bool = False) -> QueryLog:
+def _touched(eager: bool, python: bool = False, update: bool = True) -> QueryLog:
     """Items changed and flushed one by one, whose ``updated`` is read after it."""
 
     class Local(DeclarativeBase):
         pass
 
     class Item(Local):
-        __tablename__ = "touched_item"
+        # the models of the other calls may still be mapped
+        __tablename__ = f"touched_{eager}_{python}_{update}".lower()
         __mapper_args__: ClassVar[dict[str, Any]] = {"eager_defaults": eager}
 
         id: Mapped[int] = mapped_column(primary_key=True)
@@ -814,9 +815,12 @@ def _touched(eager: bool, python: bool = False) -> QueryLog:
         items = session.scalars(select(Item)).all()
         with record_queries() as log:
             for item in items:
-                item.price += 1
-                session.flush()
-                assert item.updated
+                if update:
+                    item.price += 1
+                    session.flush()
+                else:
+                    session.expire(item, ["updated"])
+                assert item.updated is not None
     return log
 
 
@@ -824,7 +828,6 @@ def test_a_column_the_update_sets_is_returned_by_the_update() -> None:
     message = _loop_message(_touched(eager=False))
     assert 'eager_defaults": True} on Item' in message
     assert "updated" in message.partition("fix:")[2]
-    assert "expire()" not in message.partition("fix:")[2]
     # the suggested setting, and the value made in Python: no more reads
     for log in (_touched(eager=True), _touched(eager=False, python=True)):
         assert not [q for q in log.queries if q.sql.startswith("SELECT")]
@@ -843,6 +846,54 @@ def test_the_column_an_update_sets_is_known_in_the_quotes_of_mysql() -> None:
     table = Stamped.__tablename__
     sql = f"SELECT `{table}`.`updated` \nFROM `{table}` \nWHERE `{table}`.`id` = %s"
     assert set_by_update(sql) == ["updated"]
+
+
+def test_a_column_read_without_an_update_keeps_the_general_fix() -> None:
+    message = _loop_message(_touched(eager=False, update=False))
+    assert "do not expire() them" in message
+    assert "if each row was updated first" in message
+
+
+@pytest.mark.parametrize("on_base", [True, False])
+def test_eager_defaults_is_suggested_on_the_base_class(on_base: bool) -> None:
+    class Local(DeclarativeBase):
+        pass
+
+    class Vehicle(Local):
+        __tablename__ = "touched_vehicle"
+        __mapper_args__: ClassVar[dict[str, Any]] = {
+            "polymorphic_on": "kind",
+            "eager_defaults": on_base,
+        }
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        kind: Mapped[str]
+        price: Mapped[int]
+        updated: Mapped[str] = mapped_column(
+            default="", onupdate=func.current_timestamp()
+        )
+
+    class Car(Vehicle):
+        __mapper_args__: ClassVar[dict[str, Any]] = {
+            "polymorphic_identity": "car",
+            "eager_defaults": True,
+        }
+
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Local.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add_all(Car(price=i) for i in range(6))
+        session.commit()
+        cars = session.scalars(select(Car)).all()
+        with record_queries() as log:
+            for car in cars:
+                car.price += 1
+                session.flush()
+                assert car.updated
+    if on_base:
+        assert not [q for q in log.queries if q.sql.startswith("SELECT")]
+    else:  # on the subclass alone it changes nothing
+        assert 'eager_defaults": True} on Vehicle' in _loop_message(log)
 
 
 def test_an_expired_column_keeps_the_general_fix(orders: Session) -> None:

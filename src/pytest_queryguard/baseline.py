@@ -67,9 +67,21 @@ _IN_LISTED = re.compile(
     rf"|\(\s*(?:VALUES\s*)?{_LISTED_ROW}(?:\s*,\s*{_LISTED_ROW})*\s*\))",
     re.IGNORECASE,
 )
-# One that the report cut short, with a "*" at the end to match the rest.
+# One that the report cut short, with a "*" at the end to match the rest: whole
+# items, then the start of one more. Nothing after the closing bracket.
+_CUT_TYPE = r"[^()*]*(?:\([^()*]*(?:\)[^()*]*)?)?"
+_CUT_BOUND = rf"(?:-|-?\s*(?:%(?:\(\w*\)?)?|:\w*|{_BOUND}(?:\s*:(?::{_CUT_TYPE})?)?))"
+_CUT_ITEM = (
+    rf"(?:{_CUT_BOUND}|{_LISTED}"
+    rf"|CAST\s*(?:\(\s*(?:{_CUT_BOUND}|{_BOUND}\s+A(?:S(?:\s{_CUT_TYPE})?)?)?)?)"
+)
+_CUT_ROW = rf"\(\s*(?:{_LISTED}\s*,\s*)*(?:{_CUT_ITEM}|C|CA|CAS)?"
+_ROWS = rf"{_LISTED_ROW}(?:\s*,\s*{_LISTED_ROW})*\s*,?"
 _IN_CUT = re.compile(
-    rf"\bIN\s*\(\s*(?:VALUES\s*)?\(?\s*{_LISTED}(?:\s*\)?\s*,[^*]*)?\*$", re.IGNORECASE
+    rf"\bIN\s*\(\s*(?:(?:VALUES\s*)?(?:(?:{_LISTED_ROW}\s*,\s*)*{_CUT_ROW}|{_ROWS})"
+    rf"|VALUES|(?:{_LISTED}\s*,\s*)*{_CUT_ITEM}|{_LISTED}(?:\s*,\s*{_LISTED})*\s*,?)"
+    r"\s*\*$",
+    re.IGNORECASE,
 )
 # A label written by 1.5.0 or older keeps the minus sign of a negative literal.
 _NEGATIVE = re.compile(rf"{MINUS_SIGN}\?", re.IGNORECASE)
@@ -305,7 +317,7 @@ def current_label(label: str) -> str:
     list of tuples; an ignore copied from their report must still match.
     """
     text = _IN_LISTED.sub("IN (...)", _NEGATIVE.sub("?", label))
-    return _IN_CUT.sub("IN (*", text)
+    return _IN_CUT.sub("IN (...)*", text)
 
 
 @functools.lru_cache(maxsize=2048)
