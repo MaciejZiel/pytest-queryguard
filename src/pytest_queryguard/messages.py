@@ -390,6 +390,19 @@ def _parent_query(finding: RelationshipFinding) -> str:
     return f"select({root}).options({loader_option(finding)})"
 
 
+def _parent_query_lines(finding: RelationshipFinding) -> list[str]:
+    base = finding.parent_base
+    if base is None:
+        return [f"       {_parent_query(finding)}"]
+    # an option for a relationship of a subclass does nothing on a query of the
+    # base class, unless that query loads the subclass
+    owner = finding.relationship.partition(".")[0]
+    return [
+        f"       select({base}).options(selectin_polymorphic({base}, [{owner}]),",
+        f"           {loader_option(finding)})",
+    ]
+
+
 def django_lookup(finding: RelationshipFinding) -> tuple[str, str, str]:
     """(query class, method, lookup) of the Django fix of a relationship-load.
 
@@ -514,7 +527,7 @@ def _relationship_block(
         *lines,
         *_scope_hint(finding),
         "  fix: load it with the parent query, e.g.",
-        f"       {_parent_query(finding)}",
+        *_parent_query_lines(finding),
         *(_nested_fix(finding.relationship) if finding.nested else []),
     ]
 

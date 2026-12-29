@@ -175,6 +175,7 @@ class RelationshipFinding:
     # to its own model: a walk through a tree, more than one level.
     nested: bool = False
     query_name: str | None = None  # RelationshipLoadEvent.query_name
+    parent_base: str | None = None  # ParentLoad.base, when every load has the same
 
 
 @dataclass(frozen=True, slots=True)
@@ -636,6 +637,7 @@ def _relationship_findings(
                 if rank == 5:
                     break
         site = next((load.callsite for load in best if load.callsite), None)
+        bases = {None if load.parent is None else load.parent.base for load in best}
         found.append(
             RelationshipFinding(
                 name,
@@ -655,6 +657,7 @@ def _relationship_findings(
                     for load in best
                 ),
                 best[-1].query_name,
+                bases.pop() if len(bases) == 1 else None,
             )
         )
     return sorted(found, key=lambda f: -f.count)

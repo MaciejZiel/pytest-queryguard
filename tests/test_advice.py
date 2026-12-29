@@ -13,8 +13,10 @@ from sqlalchemy.orm import (
     Mapped,
     Session,
     aliased,
+    joinedload,
     mapped_column,
     relationship,
+    selectin_polymorphic,
     selectinload,
 )
 from sqlalchemy.pool import StaticPool
@@ -522,3 +524,60 @@ def test_the_suggested_bulk_update_takes_any_primary_key() -> None:
         )
         texts = session.execute(select(Badge.code, Badge.text)).all()
         assert [tuple(row) for row in texts] == [(n, f"t{n}") for n in range(1, 7)]
+
+
+@pytest.mark.parametrize("name", ["tools", "desk"])
+@pytest.mark.parametrize("subclass", ["Engineer", "Clerk"])
+def test_a_relationship_of_a_subclass_is_loaded_from_the_query_of_its_base(
+    subclass: str, name: str
+) -> None:
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        for cls in (Engineer, Lead, Clerk):
+            session.add_all(cls(tools=[Tool(), Tool()], desk=Desk()) for _ in range(3))
+        session.commit()
+    owner = {"Engineer": Engineer, "Clerk": Clerk}[subclass]
+
+    def read(session: Session, query: Any) -> list[object]:
+        found: list[object] = []
+        for worker in session.scalars(query):
+            if isinstance(worker, owner):
+                value = getattr(worker, name)
+                found.append(
+                    [t.id for t in value] if isinstance(value, list) else value.id
+                )
+        return found
+
+    with Session(engine) as session, record_queries() as log:
+        wanted = read(session, select(Worker).order_by(Worker.id))
+    message = _relationship(log._collector)
+    snippet = "".join(
+        line.strip() for line in message[message.index("select(Worker)") :].splitlines()
+    )
+    scope = {
+        "select": select,
+        "selectin_polymorphic": selectin_polymorphic,
+        "selectinload": selectinload,
+        "joinedload": joinedload,
+        **{c.__name__: c for c in (Worker, Engineer, Clerk)},
+    }
+    with Session(engine) as session, record_queries() as log:
+        query = eval(snippet, scope).order_by(Worker.id)
+        assert read(session, query) == wanted
+    lazy = [x for x in log._collector.relationship_loads if x.parent_key is not None]
+    assert lazy == []
+
+
+def test_a_subclass_query_keeps_the_usual_option() -> None:
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add_all(Engineer(tools=[Tool()], desk=Desk()) for _ in range(3))
+        session.commit()
+    with Session(engine) as session, record_queries() as log:
+        for worker in session.scalars(select(Engineer)):
+            assert worker.tools
+    message = _relationship(log._collector)
+    assert "select(Engineer).options(selectinload(Engineer.tools))" in message
+    assert "polymorphic" not in message

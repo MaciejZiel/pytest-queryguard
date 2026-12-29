@@ -144,6 +144,9 @@ class ParentLoad:
     # The collector generation its origin was noted in: a measurement that
     # started later (a record_queries() block) does not use it.
     noted: int = field(default=0, compare=False)
+    # The class the query selected when root is None because the relationship
+    # belongs to a subclass of it (Engineer.tools after select(Worker)).
+    base: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

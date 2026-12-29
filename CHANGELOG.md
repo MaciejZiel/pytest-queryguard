@@ -75,6 +75,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `FieldError`.
 - The fix for `session.refresh()` in a loop names the model's own primary key, not
   `id`, and the one for an `UPDATE` in a loop no longer shows a key named `'id'`.
+- The fix for a relationship of a subclass read after a query of its base class
+  (`Engineer.tools` after `select(Worker)`) adds `selectin_polymorphic()`. The loader
+  option alone changed nothing there.
 
 ## [1.5.0] - 2026-12-25
 
