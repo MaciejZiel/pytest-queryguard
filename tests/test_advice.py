@@ -985,3 +985,33 @@ def test_the_key_is_known_for_every_column_type_of_a_driver(driver: str) -> None
         )
         message = _message(sql, [{"Key_1": i} for i in range(6)])
         assert "WHERE t.Key IN (...) with every value" in message, sql
+
+
+def test_a_key_with_a_reserved_name_is_known_on_the_database() -> None:
+    # quoted by every dialect, in its own quotes
+    class Local(DeclarativeBase):
+        pass
+
+    class Rank(Local):
+        __tablename__ = "order"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        group: Mapped[int]
+        code: Mapped[int] = mapped_column("Key", unique=True)
+
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Local.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add_all(Rank(group=i % 6, code=i) for i in range(12))
+        session.commit()
+        with record_queries() as firsts:
+            for key in range(6):
+                query = select(Rank).where(Rank.group == key).order_by(Rank.code.desc())
+                assert session.scalars(query.limit(1)).one().code == key + 6
+        with record_queries() as lookups:
+            for key in range(6):
+                assert session.scalars(select(Rank).where(Rank.code == key)).one()
+    message = _loop_message(firsts)
+    assert "row_number()" in message
+    assert "here the key is order.group" in message
+    assert "WHERE order.Key IN (...) with every value" in _loop_message(lookups)
