@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from django.db import connection, models
 from django.db.models import Avg, Count, Max, Min, Prefetch, Q, Sum, Window
-from django.db.models.functions import RowNumber
+from django.db.models.functions import Lower, RowNumber
 from django.test.utils import isolate_apps
 
 from pytest_queryguard.detectors import RelationshipFinding
@@ -322,3 +322,23 @@ def test_a_lookup_of_one_row_with_an_order_is_no_first_row_of_a_key(
     message = make_finding(finding).message
     assert "RowNumber" not in message
     assert "in_bulk(ids)" in message
+
+
+@pytest.mark.usefixtures("seeded")
+@pytest.mark.parametrize(
+    ("expressions", "rows"),
+    [
+        ((models.F("author"), Lower("title")), True),
+        ((models.F("author").desc(),), False),
+    ],
+)
+def test_a_key_of_expressions_is_unique_only_for_the_column_alone(
+    expressions: tuple[Any, ...], rows: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unique = models.UniqueConstraint(*expressions, name="u")
+    monkeypatch.setattr(Book._meta, "constraints", [unique])
+    with measure() as collector:
+        for value in range(1, 7):
+            Book.objects.filter(author=value).order_by("title").first()
+    (finding,) = detections(collector)
+    assert ("RowNumber" in make_finding(finding).message) is rows

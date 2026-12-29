@@ -14,6 +14,7 @@ from sqlalchemy import (
     and_,
     case,
     create_engine,
+    desc,
     func,
     select,
     text,
@@ -97,6 +98,8 @@ class Page(Base):
         UniqueConstraint("path"),
         Index("page_code", "code", unique=True, sqlite_where=text("code > 0")),
         UniqueConstraint("site", "number"),
+        Index("page_author", "author", text("number DESC"), unique=True),
+        Index("page_editor", desc("editor"), unique=True),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -105,6 +108,8 @@ class Page(Base):
     code: Mapped[int]
     site: Mapped[int]
     number: Mapped[int]
+    author: Mapped[int]
+    editor: Mapped[int]
 
 
 class Desk(Base):
@@ -499,6 +504,8 @@ def test_the_first_rows_are_known_by_every_spelling_of_a_limit(end: str) -> None
         ("page.path", False),
         ("page.code", False),
         ("page.site", True),  # unique only together with the number
+        ("page.author", True),  # unique only together with an expression
+        ("page.editor", False),
         ("seat.row", True),
         ("other.site", False),  # no model: unknown
         ("page.other", False),
@@ -512,6 +519,37 @@ def test_only_a_key_of_several_rows_has_its_rows_numbered(
     message = _message(sql, [(i, 1) for i in range(6)])
     assert ("row_number()" in message) is rows
     assert (f"WHERE {column} IN (...)" in message) is not rows
+
+
+@pytest.mark.parametrize(
+    ("tables", "column", "rows"),
+    [
+        ("page AS page_1", "page_1.site", True),
+        ("page AS page_1", "page_1.slug", False),
+        ('"page" AS "p"', '"p"."site"', True),
+        ("page p", "p.site", True),
+        ("main.page AS p", "p.site", True),
+        ("other AS o JOIN page AS p ON p.id = o.id", "p.site", True),
+        ("other AS o JOIN page AS p ON p.id = o.id", "o.site", False),
+        # the alias, not the table that has that name
+        ("other AS page", "page.site", False),
+        ("(SELECT * FROM page) AS p", "p.site", False),
+    ],
+)
+def test_the_table_of_an_alias_is_found(tables: str, column: str, rows: bool) -> None:
+    sql = f"SELECT x FROM {tables} WHERE {column} = ? ORDER BY day LIMIT ?"
+    assert ("row_number()" in _message(sql, [(i, 1) for i in range(6)])) is rows
+
+
+def test_the_first_row_of_a_key_is_numbered_for_an_aliased_class(
+    orders: Session,
+) -> None:
+    other = aliased(Order)
+    with record_queries() as log:
+        for key in range(1, 7):
+            query = select(other).where(other.user_id == key)
+            orders.scalars(query.order_by(other.created.desc()).limit(1)).all()
+    assert "row_number()" in _loop_message(log)
 
 
 def test_a_table_of_that_name_without_the_column_is_another_one() -> None:
