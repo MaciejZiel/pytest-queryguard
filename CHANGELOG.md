@@ -77,6 +77,17 @@ The fix that a finding suggests:
 - A column with `onupdate=func.now()` read after each flush: `eager_defaults` is
   named too, with which the `UPDATE` returns it. The report blamed only the query
   or an `expire()`.
+- The same for a key that no model has, as in raw SQL on an unmapped table: the
+  window query is written in SQL, with the names of the statement. For a `LIMIT`
+  above 1 or with an `OFFSET` the text says which numbers to keep.
+- Statements for which the suggested query gave other rows than the loop: `GROUP
+  BY` on another column than the key (one `IN (...)` added up all the keys), a sum
+  or another aggregate of a range, a count of at most `LIMIT` rows, and
+  `row_number()` over the rows of one key. For `COUNT` per item the text says that
+  an item without rows has no group.
+- `INSERT ... SELECT` and upserts (`ON CONFLICT`, `ON DUPLICATE KEY`, `INSERT
+  IGNORE`, `REPLACE`, `MERGE`) in a loop no longer get `session.add_all(rows)`,
+  which is a plain `INSERT`.
 - A count per day or other range: count all the ranges in one query. A walk
   through a tree: a note that one loader option covers one level.
 - The key column is named (`here the key is ...`) for Django too, and with

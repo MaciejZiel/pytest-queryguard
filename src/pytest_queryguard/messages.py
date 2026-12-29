@@ -78,6 +78,28 @@ _FIRST_ROWS_FIX_DJANGO = [
     '       Model.objects.annotate(n=Window(RowNumber(), partition_by="key",',
     '           order_by="-day")).filter(key__in=keys, n=1)',
 ]
+# the same for a key the models do not know, in the SQL of the statement
+_FIRST_ROWS_SQL = """\
+  fix: each run reads the first rows of one {key}: number the rows of every
+       value in one query and keep the first, e.g.
+       SELECT * FROM (SELECT ..., row_number() OVER (PARTITION BY {key}
+           ORDER BY {order}) AS rn FROM ... WHERE {key} IN (...)) ranked
+       WHERE {keep} ORDER BY rn
+       (rn <= 1 for LIMIT 1, rn <= 5 for LIMIT 5; needs window functions, as in
+       PostgreSQL, SQLite 3.25, MySQL 8 and newer).
+       If {key} is unique, WHERE {key} IN (...) is enough"""
+# GROUP BY another column than the key: one IN (...) would add up all the keys
+_GROUP_FIX = [
+    "  fix: run it once for all the values: WHERE column IN (...) for the column the",
+    "       statement filters on, and add that column to the SELECT list and to GROUP BY",
+]
+_GROUP_FIX_DJANGO = [
+    "  fix: run it once for all the values: filter(key__in=keys), and add the key to",
+    '       the values() before annotate(): values("key", ...).annotate(...)',
+]
+_GROUP_LIMIT = "       (without the LIMIT: keep the first groups of each value)"
+_COUNT_ZERO = "       (an item without rows has no group there: its count is 0)"
+_COUNT_LIMIT = "       (cap each count at the LIMIT, as this statement does)"
 # an aggregate run once per item (obj.reviews.count() in a loop): fetching
 # rows with IN (...) is not the fix, one grouped query is
 _AGGREGATE_FIX = [
@@ -95,7 +117,7 @@ _AGGREGATE_ONCE_FIX = [
     "  fix: the same aggregate over the whole table: run it once, before the",
     "       loop, and reuse the result",
 ]
-# the same count per day, per week, per price band
+# the same count per day, per week, per price band; another aggregate below
 _RANGE_FIX = [
     "  fix: count all the ranges in one query, one column for each, e.g.",
     "       select(*(func.count(case((condition, 1))) for condition in ranges)),",
@@ -104,6 +126,16 @@ _RANGE_FIX = [
 _RANGE_FIX_DJANGO = [
     "  fix: count all the ranges in one query, e.g. Model.objects.aggregate(",
     '       a=Count("pk", filter=Q(...)), b=Count("pk", filter=Q(...))),',
+    "       or group by the day when every range is a day",
+]
+_RANGE_VALUE_FIX = [
+    "  fix: compute all the ranges in one query, one column for each, e.g.",
+    "       select(*(func.{}(case((condition, Model.value)){}) for condition in ranges)),",
+    "       or group by the day when every range is a day",
+]
+_RANGE_VALUE_FIX_DJANGO = [
+    "  fix: compute all the ranges in one query, e.g. Model.objects.aggregate(",
+    '       a={}("value", filter=Q(...)), b={}("value", filter=Q(...))),',
     "       or group by the day when every range is a day",
 ]
 _SAME_FIX = [
@@ -151,12 +183,27 @@ _ONE_KEY = re.compile(
 )
 
 
-_FIRST_ROWS = re.compile(r"\bORDER BY ([\w.\"]*).*\b(?:LIMIT|FETCH)\b", re.IGNORECASE)
-# SELECT count(*) FROM ... WHERE a >= ? AND a < ?, and nothing else: no other
-# parameter and no other condition, so each run counts one range of a column.
-_RANGE_COUNT = re.compile(
-    r"SELECT COUNT\(\*\)(?: AS \S+)? FROM (?:(?! WHERE )[^()?%:$])+ WHERE "
-    rf"\(?([\w.\"]+) >=? {_BIND} AND \1 <=? {_BIND}\)?",
+# what follows the filter of _ONE_KEY
+_ORDER = re.compile(
+    r"\bORDER BY (.*?)\s*(?:$|\b(?:LIMIT|OFFSET|FETCH|FOR)\b)", re.IGNORECASE
+)
+_LIMIT = re.compile(r"\b(?:LIMIT|FETCH)\b", re.IGNORECASE)
+_OFFSET = re.compile(r"\bOFFSET\b|\bLIMIT \S+ ?, ?", re.IGNORECASE)
+_LOCKED = re.compile(r"\bFOR (?:UPDATE|SHARE|NO KEY|KEY)\b", re.IGNORECASE)
+_PLAIN_ORDER = re.compile(
+    r"[\w.\"`]+(?: (?:ASC|DESC))?(?: NULLS (?:FIRST|LAST))?", re.IGNORECASE
+)
+# SELECT count(*) FROM ... WHERE a >= ? AND a < ?, or a > ?, and nothing else: no
+# other parameter and no other condition, so each run reads one range of a column.
+_RANGE_AGGREGATE = re.compile(
+    r"SELECT (?:(?! FROM ).)+ FROM (?:(?! WHERE )[^()?%:$])+ WHERE "
+    rf"\(?([\w.\"]+) (?:>=? {_BIND} AND \1 <=? {_BIND}|(?:[<>]=?|<>|!=) {_BIND})\)?",
+    re.IGNORECASE,
+)
+_COUNT_ROWS = re.compile(r"SELECT COUNT\(\*\)", re.IGNORECASE)
+_EQUALS = re.compile(rf"([\w.\"]+)\s*=\s*(?:{_BIND}|CAST\s*\(\))", re.IGNORECASE)
+_GROUPED = re.compile(
+    r" WHERE (?P<where>.*?) GROUP BY (?P<groups>.*?)(?: HAVING .*| ORDER BY .*| LIMIT .*|$)",
     re.IGNORECASE,
 )
 
@@ -164,10 +211,128 @@ _RANGE_COUNT = re.compile(
 def _key_column(sql: str) -> str | None:
     """The column of ``WHERE column = ?`` when it is the statement's only
     filter, else None."""
+    match = _one_key(sql)
+    return None if match is None else match.group(1).replace('"', "")
+
+
+def _one_key(sql: str) -> re.Match[str] | None:
     match = _ONE_KEY.search(sql)
     if match is None or sql.upper().count(" WHERE ") != 1:
         return None
-    return match.group(1).replace('"', "")
+    head = sql[: match.start()]
+    # in a subquery with a LIMIT, or numbered over all the rows: IN (...) would
+    # give the LIMIT or the numbers of all the keys together
+    if head.count("(") != head.count(")") or re.search(
+        r"\bOVER\b", head, re.IGNORECASE
+    ):
+        return None
+    return match
+
+
+def _outer(sql: str) -> str:
+    """The statement without what stands in parentheses."""
+    sql = re.sub(r"%\([^)]*\)s", "?", sql)  # a parameter, not a group
+    while (shorter := re.sub(r"\([^()]+\)", "()", sql)) != sql:
+        sql = shorter
+    return sql
+
+
+def _grouped_by_another(sql: str) -> bool:
+    """``WHERE author_id = ? GROUP BY status``: a group of each key."""
+    outer = _outer(sql)
+    match = _GROUPED.search(outer)
+    if match is None or re.search(r"\bOR\b", match["where"], re.IGNORECASE):
+        return False
+    groups = {_last(name) for name in match["groups"].split(",")}
+    filters = [_last(name) for name in _EQUALS.findall(match["where"])]
+    return bool(filters) and groups.isdisjoint(filters)
+
+
+def _last(name: str) -> str:
+    """``orders.user_id`` and ``"user_id"`` as ``user_id``."""
+    return name.strip().replace('"', "").rpartition(".")[2].lower()
+
+
+def _range_fix(sql: str, django: bool) -> list[str]:
+    if _COUNT_ROWS.match(sql):
+        return _RANGE_FIX_DJANGO if django else _RANGE_FIX
+    name = _aggregate(sql, wrapped=True) or "count"
+    if django:
+        return [
+            line.format(*[name.capitalize()] * 2) for line in _RANGE_VALUE_FIX_DJANGO
+        ]
+    distinct = (
+        ".distinct()" if re.search(r"\(\s*DISTINCT\b", sql, re.IGNORECASE) else ""
+    )
+    return [line.format(name, distinct) for line in _RANGE_VALUE_FIX]
+
+
+def _limited_fix(
+    sql: str, written: str, match: re.Match[str], django: bool
+) -> list[str] | None:
+    """The fix for ``WHERE key = ? ... LIMIT ?``; None for a unique key, whose one
+    row the usual fix fetches. ``written``: the statement with its own quotes."""
+    tail = match.end(1)
+    column = match.group(1).replace('"', "")
+    order = _ORDER.search(sql, tail)
+    terms = [] if order is None else order.group(1).split(",")
+    any_row = all(_same_column(term, column) for term in terms)
+    if any_row and django:
+        return None
+    repeats = keys.repeats(sql, column, django)
+    if repeats is False:
+        return None
+    if _LOCKED.search(sql, tail) or re.match(r"SELECT DISTINCT\b", sql, re.IGNORECASE):
+        return _REPEAT_FIX_DJANGO if django else _REPEAT_FIX
+    if any_row:
+        return [
+            *_REPEAT_FIX,
+            f"       here: WHERE {column} IN (...) with every value, then match",
+            f"       the rows on {column} and keep as many of each as you need; leave out",
+            "       the LIMIT, which counts the rows of one value",
+        ]
+    offset = _OFFSET.search(sql, tail) is not None
+    if repeats:
+        if offset:
+            more = "n > offset and n <= offset + limit instead of n = 1"
+        else:
+            more = "n = 1 is for LIMIT 1: n <= 5 for LIMIT 5"
+        return [
+            *(_FIRST_ROWS_FIX_DJANGO if django else _FIRST_ROWS_FIX),
+            f"       (here the key is {column}; needs window functions, as in",
+            "       PostgreSQL, SQLite 3.25, MySQL 8 and newer;",
+            f"       {more})",
+        ]
+    assert order is not None
+    plain = _plain_order(sql, terms)
+    fix = _FIRST_ROWS_SQL.format(
+        key=written[slice(*match.span(1))],
+        order=written[slice(*order.span(1))] if plain else "...",
+        keep="rn > offset AND rn <= offset + limit" if offset else "rn <= 1",
+    )
+    return fix.splitlines()
+
+
+def _same_column(term: str, column: str) -> bool:
+    name = term.split()[0].replace('"', "") if term.split() else ""
+    if "." in name and "." in column:
+        return name == column
+    return _last(name) == _last(column)
+
+
+def _plain_order(sql: str, terms: Sequence[str]) -> bool:
+    """Whether a window can sort by the same words: columns, no name given in the
+    SELECT list (``score * 2 AS s``)."""
+    columns = re.split(
+        r" FROM ", sql[len("SELECT ") :], maxsplit=1, flags=re.IGNORECASE
+    )[0]
+    named = {
+        _last(part.split()[-1]) for part in columns.split(",") if " " in part.strip()
+    }
+    return all(
+        _PLAIN_ORDER.fullmatch(term.strip()) and _last(term.split()[0]) not in named
+        for term in terms
+    )
 
 
 def _repeat_fix(
@@ -175,32 +340,35 @@ def _repeat_fix(
 ) -> list[str]:
     """``sql``: the normalized statement of ``source``."""
     django = source.orm == ORM_DJANGO
+    written = sql
     sql = sql.replace("`", '"')  # MySQL's quotes; string literals are "?" by now
     if _IN_LIST in sql:
         return _BATCHED_FIX
+    if _grouped_by_another(sql):
+        fix = _GROUP_FIX_DJANGO if django else _GROUP_FIX
+        return [*fix, _GROUP_LIMIT] if _LIMIT.search(_outer(sql)) else fix
     if _aggregate(sql, wrapped=True):
         # other parameters (JOIN ... ON, HAVING) make each run another question
         if " WHERE " not in sql.upper() and (constant or not re.search(_BIND, sql)):
             return _AGGREGATE_ONCE_FIX
-        if _RANGE_COUNT.fullmatch(sql):
-            return _RANGE_FIX_DJANGO if django else _RANGE_FIX
-        return _AGGREGATE_FIX_DJANGO if django else _AGGREGATE_FIX
+        if _RANGE_AGGREGATE.fullmatch(sql):
+            return _range_fix(sql, django)
+        fix = _AGGREGATE_FIX_DJANGO if django else _AGGREGATE_FIX
+        if not django and _aggregate(sql, wrapped=True) == "count":
+            fix = [*fix, _COUNT_ZERO]
+        if _COUNT_ROWS.match(sql) and re.search(
+            r" FROM \(.*\bLIMIT\b", sql, re.IGNORECASE
+        ):
+            return [*fix, _COUNT_LIMIT]
+        return fix
     if django and source.through:
         return _through_fix(source.through, source.through_lookup)
+    match = _one_key(sql)
     column = _key_column(sql)
-    first = _FIRST_ROWS.search(sql)
-    # ordered by the key itself (filter(pk=...).first()): a lookup of one row
-    if (
-        column
-        and first
-        and first.group(1).replace('"', "") != column
-        and keys.repeats(sql, column, django)
-    ):
-        return [
-            *(_FIRST_ROWS_FIX_DJANGO if django else _FIRST_ROWS_FIX),
-            f"       (here the key is {column}; needs window functions, as in",
-            "       PostgreSQL, SQLite 3.25, MySQL 8 and newer)",
-        ]
+    if match and _LIMIT.search(sql, match.end(1)):
+        limited = _limited_fix(sql, written, match, django)
+        if limited is not None:
+            return limited
     if django:
         return [
             *_REPEAT_FIX_DJANGO,
@@ -573,6 +741,41 @@ _WRITE_FIX = {
 }
 
 
+# add_all() is a plain INSERT: no ON CONFLICT, no rows of a SELECT
+_WRITE_MANY_FIX = [
+    "  fix: send all the rows in one call of the same statement, with a list of",
+    "       parameters, as for a bulk insert:",
+    "       session.execute(statement, [{...}, {...}])",
+]
+_WRITE_MANY_FIX_DJANGO = [
+    "  fix: write the rows together: Model.objects.bulk_create(rows) with",
+    "       update_conflicts=True or ignore_conflicts=True, or for raw SQL",
+    "       cursor.executemany(statement, rows)",
+]
+_INSERT_SELECT_FIX = [
+    "  fix: one INSERT ... SELECT for all the values: WHERE column IN (...) in its",
+    "       SELECT, with that column in its GROUP BY if it has one",
+]
+_INSERT_SELECT = re.compile(r"\bSELECT\b.* FROM .* WHERE (.*)", re.IGNORECASE)
+_NOT_PLAIN_INSERT = re.compile(
+    r"\bON (?:CONFLICT|DUPLICATE KEY)\b|^INSERT (?:OR )?(?:IGNORE|REPLACE)\b|\bSELECT\b",
+    re.IGNORECASE,
+)
+
+
+def _write_fix(finding: WriteLoopFinding) -> list[str]:
+    django = _django(finding)
+    fixes = _WRITE_FIX_DJANGO if django else _WRITE_FIX
+    many = _WRITE_MANY_FIX_DJANGO if django else _WRITE_MANY_FIX
+    if finding.verb != "INSERT":
+        return fixes.get(finding.verb, many)
+    outer = _outer(finding.sql.replace("`", '"'))
+    match = None if _LIMIT.search(outer) else _INSERT_SELECT.search(outer)
+    if match and _EQUALS.search(match.group(1)):
+        return _INSERT_SELECT_FIX
+    return many if _NOT_PLAIN_INSERT.search(outer) else fixes["INSERT"]
+
+
 _WRITE_FIX_DJANGO = {
     "INSERT": [
         "  fix: write the rows together: Model.objects.bulk_create(rows)",
@@ -591,7 +794,6 @@ _WRITE_FIX_DJANGO = {
 def _write_block(
     finding: WriteLoopFinding, stack: Stack, cwd: Path | None
 ) -> list[str]:
-    fixes = _WRITE_FIX_DJANGO if _django(finding) else _WRITE_FIX
     return [
         (
             f"  the same {finding.verb} ran {finding.count} times, one row at a "
@@ -601,7 +803,7 @@ def _write_block(
         _statement_line(finding),
         docs_line(KIND_WRITE_LOOP),
         *_scope_hint(finding),
-        *fixes.get(finding.verb, fixes["INSERT"]),
+        *_write_fix(finding),
     ]
 
 

@@ -333,9 +333,9 @@ def test_bulk_create_is_not_promised_for_multi_table_inheritance() -> None:
 
 
 @pytest.mark.usefixtures("seeded")
-@pytest.mark.parametrize("name", ["pk", "one-to-one", "constraint", "unknown"])
+@pytest.mark.parametrize("name", ["pk", "one-to-one", "constraint"])
 def test_a_lookup_of_one_row_with_an_order_is_no_first_row_of_a_key(
-    tables: dict[str, Any], name: str, monkeypatch: pytest.MonkeyPatch
+    name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Meta.ordering and .filter(pk=pk).first()
     if name == "constraint":
@@ -345,9 +345,8 @@ def test_a_lookup_of_one_row_with_an_order_is_no_first_row_of_a_key(
         "pk": Book.objects.order_by("title"),
         "one-to-one": AuthorProfile.objects.order_by("bio"),
         "constraint": Book.objects.order_by("title"),
-        "unknown": tables["Post"].objects.order_by("views"),  # not in the registry
     }[name]
-    column = {"pk": "pk", "unknown": "topic"}.get(name, "author")
+    column = "pk" if name == "pk" else "author"
     with measure() as collector:
         for value in range(1, 7):
             rows.filter(**{column: value}).first()
@@ -355,6 +354,33 @@ def test_a_lookup_of_one_row_with_an_order_is_no_first_row_of_a_key(
     message = make_finding(finding).message
     assert "RowNumber" not in message
     assert "in_bulk(ids)" in message
+
+
+def test_the_first_row_of_a_key_that_no_model_has_is_numbered_in_sql(
+    tables: dict[str, Any],
+) -> None:
+    posts = tables["Post"].objects  # not in the registry, as a table of raw SQL
+    with measure() as collector:
+        wanted = [
+            posts.filter(topic=topic).order_by("-views", "pk").first()
+            for topic in range(1, 7)
+        ]
+    (finding,) = detections(collector)
+    message = make_finding(finding).message
+    assert "in_bulk" not in message
+    code = " ".join(message[message.index("SELECT * FROM") :].split())
+    code = code[: code.index(" (rn <= 1")]
+    table = connection.ops.quote_name(tables["Post"]._meta.db_table)
+    code = code.replace("SELECT ...,", f"SELECT {table}.*,")
+    code = code.replace("FROM ...", f"FROM {table}")
+    code = code.replace("IN (...)", "IN (1, 2, 3, 4, 5, 6)")
+    with connection.cursor() as cursor:
+        cursor.execute(code)
+        assert cursor.description is not None
+        place = [column[0] for column in cursor.description].index("id")
+        found = {row[place] for row in cursor.fetchall()}
+    assert found == {post.pk for post in wanted if post is not None}
+    assert found
 
 
 @pytest.mark.usefixtures("seeded")
