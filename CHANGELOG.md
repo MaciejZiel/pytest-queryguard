@@ -108,6 +108,19 @@ The fix that a finding suggests:
   result of a helper, a hybrid property). A column named there (`text("id > 3")`)
   became ambiguous, and the patched query failed.
 
+What the output says:
+
+- `--queryguard-report` counts the tests that ran no statement the plugin can see,
+  and links to the reasons a finding can be missing. The list shows ten tests, so
+  in a larger suite these were cut off.
+- After `--queryguard-baseline=PATH --queryguard-update-baseline`, the run says that
+  the next one needs the file too. Without the option in the configuration, the
+  same findings failed again.
+- The `queryguard: test code` section says in one short sentence why a finding was
+  left out.
+- The Django page has the steps for an empty project; its example could not be run
+  from the page alone.
+
 ## [1.5.0] - 2026-12-25
 
 The set-up of unittest test cases is no longer part of the measured test, and

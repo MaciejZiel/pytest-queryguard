@@ -17,7 +17,7 @@ test that passes after the fix, so you can see a finding and its cure.
 | [action-sample](action-sample) | A project the GitHub Action is tested on in CI |
 
 Run one from its own directory, with pytest-queryguard installed from this
-repository or from PyPI:
+repository or from PyPI (the example's README lists what else it needs):
 
 ```console
 $ pip install ../..            # or: pip install pytest-queryguard

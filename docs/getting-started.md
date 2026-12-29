@@ -217,7 +217,9 @@ helper under `tests/`) is test code: it never runs in production, so by
 default it fails no test. The run then ends with a `queryguard: test code`
 section that counts those findings, names the tests and says how to see them
 (`pytest -o queryguard_test_code=warn`). See
-[Test code](how-detection-works.md#test-code).
+[Test code](how-detection-works.md#test-code). A repeated `SELECT`
+(`session.get()` in a loop) needs five runs to be reported, a lazy load two:
+see [Why was nothing reported for my test?](faq.md#why-was-nothing-reported-for-my-test)
 
 The fixed code loads the related rows with the parent query and fetches many
 rows with one `IN` query.
@@ -295,7 +297,9 @@ Nothing changes for async code. `AsyncSession` and `create_async_engine` run
 on a sync engine underneath, which the plugin already watches. On SQLAlchemy
 2.1 and newer, async support needs `pip install "sqlalchemy[asyncio]"`, which
 provides greenlet. The failure points to the `await` in your code, not to
-SQLAlchemy internals. This endpoint (from
+SQLAlchemy internals. The two excerpts below show it; for a project with every
+file and the packages to install, follow the [FastAPI recipe](recipes-fastapi.md).
+This endpoint (from
 [examples/async-fastapi](https://github.com/MaciejZiel/pytest-queryguard/tree/main/examples/async-fastapi);
 the models use SQLAlchemy's `AsyncAttrs` mixin) reads a relationship for each
 order:

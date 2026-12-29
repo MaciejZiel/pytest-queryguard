@@ -227,7 +227,9 @@ def test_full_run_writes_the_same_outputs_and_summary(
         "Remove them if the finding is fixed, or fix a mistyped pattern.",
     ]
     report = serial_sections["queryguard report"]
-    assert len(report) == 10
+    report, unseen = report[:10], report[10:]
+    assert "ran no statement in the test body that the plugin can see" in unseen[0]
+    assert len(unseen) == 2
     # equal counts are listed by node id, whatever order the tests ran in
     counts = [(-int(line.split()[0]), line.split()[1]) for line in report]
     assert counts == sorted(counts)

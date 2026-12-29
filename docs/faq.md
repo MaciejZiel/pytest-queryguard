@@ -185,11 +185,15 @@ budgets work on them, and CI runs psycopg's async mode too.
   [the next question](#the-code-i-want-to-check-runs-in-a-fixture));
 - the statements did not come through SQLAlchemy (a raw `sqlite3` or other
   DB-API connection, Peewee, Tortoise ORM): the plugin does not
-  see them, and `--queryguard-report` shows 0 statements for the test;
+  see them. `--queryguard-report` lists such a test with 0 statements, or counts
+  it below the list;
 - `queryguard_mode = off`, or the finding is in the baseline or an ignore
   pattern;
-- the count is below the threshold. `--queryguard-report` shows how many
-  statements each test ran.
+- the loop is too short. A lazy load is reported from 2 rows, but another
+  `SELECT` (`session.get()`, `objects.get()`, `text()`) only from 5 runs, and
+  nothing says that 3 ran. Give the test five rows, or run
+  `pytest -o queryguard_small_repeat_threshold=2`; the other limits are in
+  [Thresholds and why](how-detection-works.md#thresholds-and-why).
 
 ## The code I want to check runs in a fixture
 

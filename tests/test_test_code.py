@@ -87,10 +87,8 @@ def test_loop():
 SUMMARY = [
     "*= queryguard: test code =*",
     (
-        "1 N+1 finding in test code left out (1 test): the statements ran only in "
-        "test modules, conftest.py, factories, helpers under tests/ and the "
-        "libraries they called, or once per line in each call that a loop of the "
-        "test made into the application."
+        "1 N+1 finding in test code left out (1 test): the loop is in a test module, "
+        "conftest.py, a factory or a helper under tests/, not in the application."
     ),
     (
         "To see it: pytest -o queryguard_test_code=warn, or set queryguard_test_code "

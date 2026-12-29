@@ -74,7 +74,8 @@ One relationship (for example `Order.customer`) is lazy-loaded for at least
 `queryguard_relationship_threshold` (default 2) different parent objects
 that one query line loaded (see "Where the parents were loaded" below).
 The label is the relationship. The hint is `joinedload` for a many-to-one or
-one-to-one relationship and `selectinload` for a collection. The rule counts
+one-to-one relationship and `selectinload` for a collection; [Fix it](when-a-test-fails.md#3-fix-it)
+shows where it goes and its import. The rule counts
 distinct parent objects, not statements, so it is independent of how
 SQLAlchemy batches the loads.
 
@@ -561,7 +562,7 @@ id order:
 
 ```
 ============================ queryguard: test code =============================
-422 N+1 findings in test code left out (299 tests): the statements ran only in test modules, conftest.py, factories, helpers under tests/ and the libraries they called, or once per line in each call that a loop of the test made into the application.
+422 N+1 findings in test code left out (299 tests): the loop is in a test module, conftest.py, a factory or a helper under tests/, not in the application.
 To see them: pytest -o queryguard_test_code=warn, or set queryguard_test_code = warn (or fail) in the pytest configuration.
 Why: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#test-code
   tests/test_accounts.py::test_create_account

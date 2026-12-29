@@ -87,6 +87,7 @@ from .errors import (
 from .events import CallSite, RelationshipLoadEvent, ScanEvent
 from .fileio import atomic_write_text
 from .findings import (
+    DOCS_URL,
     KIND_CARTESIAN_LOAD,
     KIND_COLUMN_LOAD,
     KIND_MISSING_INDEX,
@@ -1078,6 +1079,13 @@ def _baseline_path(config: pytest.Config) -> Path | None:
     if not isinstance(raw, str):
         raise pytest.UsageError(f"{name} must be a path, got {raw!r}")
     return Path(config.rootpath, raw.strip()) if raw.strip() else None
+
+
+def _baseline_configured(config: pytest.Config) -> bool:
+    """Whether a plain ``pytest`` reads a baseline (the option, or addopts)."""
+    return bool(config.getini("queryguard_baseline").strip()) or any(
+        str(arg).startswith("--queryguard-baseline") for arg in config.getini("addopts")
+    )
 
 
 def _budgets_path(config: pytest.Config) -> Path | None:
@@ -2475,6 +2483,17 @@ def _write_report(
     heaviest = sorted(counts, key=lambda entry: (-entry[1], entry[0]))
     for nodeid, count in heaviest[:_REPORT_SIZE]:
         terminalreporter.write_line(f"{count:>5}  {nodeid}")
+    unseen = sum(count == 0 for _, count in counts)
+    if unseen:
+        tests = "test" if len(counts) == 1 else "tests"
+        terminalreporter.write_line(
+            f"{unseen} of {len(counts)} {tests} ran no statement in the test body "
+            "that the plugin can see"
+        )
+        terminalreporter.write_line(
+            f"a finding you expected is missing? {DOCS_URL}faq.html"
+            "#why-was-nothing-reported-for-my-test"
+        )
 
 
 def _write_index_notes(
@@ -3291,6 +3310,14 @@ def _write_baseline_summary(
         elif settings.baseline_written is not None:
             terminalreporter.write_sep("=", "queryguard: baseline updated")
             terminalreporter.write_line(settings.baseline_written)
+            if settings.baseline_path is not None and not _baseline_configured(
+                terminalreporter.config
+            ):
+                shown = _shown(settings.baseline_path, settings.rootpath)
+                terminalreporter.write_line(
+                    "the next run needs the file too: set queryguard_baseline to "
+                    f"{shown} in the pytest configuration"
+                )
             if settings.baseline_previous_error is not None:
                 terminalreporter.write_line(
                     f"replaced an unusable file ({settings.baseline_previous_error})"

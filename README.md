@@ -126,11 +126,11 @@ def list_orders(session: Session) -> list[dict[str, object]]:
 ```
 
 With `joinedload(Order.customer)` in the query the same test passes. When you
-try it on code of your own, put the loop in a module of the application and
-call it from the test: a loop written in the test function is test code, and
-the run then ends with a `queryguard: test code` section that counts it and
-says how to see it (`pytest -o queryguard_test_code=warn`). For async code on
-SQLAlchemy 2.1 and newer, also install `sqlalchemy[asyncio]`.
+try it on code of your own, put the loop in a module of the application, not in
+the test function: a loop in test code is only counted at the end of the run.
+Give the test five rows, since a repeated `SELECT` (`session.get()` in a loop) is
+reported from 5 runs, a lazy load from 2. [No finding?](https://maciejziel.github.io/pytest-queryguard/faq.html#why-was-nothing-reported-for-my-test).
+For async code on SQLAlchemy 2.1 and newer, also install `sqlalchemy[asyncio]`.
 [Getting started](https://maciejziel.github.io/pytest-queryguard/getting-started.html)
 walks through the example, async code and FastAPI.
 
@@ -191,8 +191,8 @@ which can verify a suggested index with hypopg.
 ## Adopting it on an existing project
 
 - Record today's findings once, and only new ones fail:
-  `pytest --queryguard-baseline=queryguard-baseline.json --queryguard-update-baseline`.
-  See [Baseline](https://maciejziel.github.io/pytest-queryguard/baseline.html).
+  `pytest --queryguard-baseline=queryguard-baseline.json --queryguard-update-baseline`,
+  then set `queryguard_baseline` as below. See [Baseline](https://maciejziel.github.io/pytest-queryguard/baseline.html).
 - `pytest --queryguard-sarif=queryguard.sarif` writes the findings as SARIF
   for GitHub code scanning, and the [GitHub Action](https://github.com/MaciejZiel/pytest-queryguard-action)
   runs pytest and uploads it. See [CI and GitHub Action](https://maciejziel.github.io/pytest-queryguard/ci.html).

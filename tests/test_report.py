@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from pytest_queryguard import plugin
+from pytest_queryguard.findings import DOCS_URL
 
 # pytester runs sessions in-process, so the outer plugin sees their queries too.
 pytestmark = pytest.mark.allow_nplusone
@@ -39,6 +40,14 @@ def _report_lines(result: pytest.RunResult) -> list[str]:
             break
         out.append(line)
     return out
+
+
+def _unseen(tests: str) -> list[str]:
+    return [
+        f"{tests} ran no statement in the test body that the plugin can see",
+        f"a finding you expected is missing? {DOCS_URL}faq.html"
+        + "#why-was-nothing-reported-for-my-test",
+    ]
 
 
 def test_report_lists_tests_by_query_count(pytester: pytest.Pytester) -> None:
@@ -84,7 +93,20 @@ def test_report_shows_top_ten(pytester: pytest.Pytester) -> None:
 def test_report_counts_tests_without_queries(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(test_a=_test_module([0]))
     result = pytester.runpytest("--queryguard-report")
-    assert _report_lines(result) == ["    0  test_a.py::test_00"]
+    assert _report_lines(result) == [
+        "    0  test_a.py::test_00",
+        *_unseen("1 of 1 test"),
+    ]
+
+
+def test_report_counts_the_tests_without_queries_it_does_not_list(
+    pytester: pytest.Pytester,
+) -> None:
+    pytester.makepyfile(test_a=_test_module([0, 0, *range(1, 11)]))
+    result = pytester.runpytest("--queryguard-report")
+    lines = _report_lines(result)
+    assert lines[9] == "    1  test_a.py::test_02"
+    assert lines[10:] == _unseen("2 of 12 tests")
 
 
 def test_report_includes_failing_tests(pytester: pytest.Pytester) -> None:

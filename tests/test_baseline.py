@@ -277,6 +277,37 @@ def test_update_writes_the_findings_and_the_run_passes(
     }
 
 
+KEEP_USING = (
+    "the next run needs the file too: set queryguard_baseline to "
+    "qg.json in the pytest configuration"
+)
+
+
+def test_an_update_by_the_flag_says_how_to_keep_using_the_file(
+    project: pytest.Pytester,
+) -> None:
+    project.makepyfile(test_a=ONE_LOOP)
+    flags = ("--queryguard-baseline=qg.json", "--queryguard-update-baseline")
+    result = project.runpytest(*flags)
+    result.stdout.fnmatch_lines(["*1 entry (1 added, 0 removed)", KEEP_USING])
+    # what the line says is what makes the next plain run pass
+    project.runpytest().assert_outcomes(failed=1)
+    project.makeini("[pytest]\nqueryguard_baseline = qg.json\n")
+    project.runpytest().assert_outcomes(passed=1)
+    result = project.runpytest("--queryguard-update-baseline")
+    result.stdout.no_fnmatch_line("*needs the file too*")
+
+
+def test_an_update_by_the_flag_in_addopts_needs_no_such_line(
+    project: pytest.Pytester,
+) -> None:
+    project.makepyfile(test_a=ONE_LOOP)
+    project.makeini("[pytest]\naddopts = --queryguard-baseline=qg.json\n")
+    result = project.runpytest("--queryguard-update-baseline")
+    result.stdout.fnmatch_lines(["*1 entry (1 added, 0 removed)"])
+    result.stdout.no_fnmatch_line("*needs the file too*")
+
+
 def test_a_baselined_finding_does_not_fail(project: pytest.Pytester) -> None:
     project.makepyfile(test_a=ONE_LOOP)
     project.runpytest("--queryguard-baseline=qg.json", "--queryguard-update-baseline")
