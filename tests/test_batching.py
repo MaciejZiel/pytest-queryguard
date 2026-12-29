@@ -414,3 +414,47 @@ def test_a_long_unclosed_list_of_pairs_is_read_in_linear_time() -> None:
     start = time.perf_counter()
     normalize(sql)
     assert time.perf_counter() - start < 2
+
+
+# = ANY (array): PostgreSQL, one parameter that holds the whole list
+
+
+ANY_SQL = [
+    "SELECT id FROM t WHERE kind = %s AND id = ANY(%s)",
+    "SELECT id FROM t WHERE kind = $1 AND id = ANY ($2::INTEGER[])",
+    "SELECT id FROM t WHERE kind = %s AND id = ANY (CAST(%s::INTEGER[] AS INTEGER[]))",
+]
+
+
+def _array_runs(sql: str, size: int, step: int) -> list[tuple[str, object]]:
+    return [
+        (sql, ("x", list(range(start, start + size))))
+        for start in range(0, 6 * step, step)
+    ]
+
+
+@pytest.mark.parametrize("sql", ANY_SQL)
+def test_chunked_arrays_are_not_reported(sql: str) -> None:
+    runs = _array_runs(sql, MIN_CHUNK, MIN_CHUNK)
+    assert _repeats(_collector(runs)) == []
+    assert _repeats(_collector([*runs, (sql, ("x", [9999]))])) == []
+
+
+@pytest.mark.parametrize("sql", ANY_SQL)
+def test_arrays_that_are_no_chunks_are_reported(sql: str) -> None:
+    assert len(_repeats(_collector(_array_runs(sql, 3, 3)))) == 1  # short
+    overlapping = _array_runs(sql, MIN_CHUNK, MIN_CHUNK - 1)
+    assert len(_repeats(_collector(overlapping))) == 1
+    runs = _array_runs(sql, MIN_CHUNK, MIN_CHUNK)
+    other_filter = [(sql, (i, params[1])) for i, (_, params) in enumerate(runs)]  # type: ignore[index]
+    assert len(_repeats(_collector(other_filter))) == 1
+
+
+def test_an_array_compared_another_way_is_reported() -> None:
+    runs = _array_runs(
+        "SELECT id FROM t WHERE kind = %s AND tags @> %s", MIN_CHUNK, MIN_CHUNK
+    )
+    assert len(_repeats(_collector(runs))) == 1
+    # an array written as a string, as some drivers want it, cannot be read
+    text = [(ANY_SQL[0], ("x", f"{{{i},{i + 1}}}")) for i in range(6)]
+    assert len(_repeats(_collector(text))) == 1
