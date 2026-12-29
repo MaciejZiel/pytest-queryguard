@@ -1155,6 +1155,15 @@ _MISSING = object()
 def _value(parameters: object, key: object) -> object:
     if isinstance(key, _Literal):
         return key.value
+    # The exact types first: a check against an ABC costs more than the rest,
+    # and an IN list of 500 keys asks 500 times.
+    kind = type(parameters)
+    if kind is dict:
+        return parameters.get(key, _MISSING)  # type: ignore[attr-defined]
+    if (kind is tuple or kind is list) and type(key) is int:
+        if 0 <= key < len(parameters):  # type: ignore[arg-type]
+            return parameters[key]  # type: ignore[index]
+        return _MISSING
     if isinstance(parameters, Mapping):
         return parameters.get(key, _MISSING)
     if (
