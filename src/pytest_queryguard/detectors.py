@@ -1596,12 +1596,13 @@ def _repeat_findings(
 
 
 # What may answer anew every time, with the same parameters: a function (only the
-# words that take a bracket without being one, and the aggregates, are known not
-# to), a sequence, a clock, a server variable; and FOR UPDATE, which takes rows
-# from a queue.
+# words that take a bracket without being one, the aggregates and a few plain
+# functions of their arguments are known not to), a sequence, a clock, a server
+# variable; and FOR UPDATE, which takes rows from a queue.
 _ANEW = re.compile(
     r"""(?<![\w"])(?!(?:SELECT|FROM|JOIN|ON|USING|WHERE|AND|OR|NOT|IN|EXISTS|AS|BY
-        |HAVING|UNION|ALL|DISTINCT|COUNT|SUM|AVG|MIN|MAX)\b)["\w]+\s*\(
+        |HAVING|UNION|ALL|DISTINCT|COUNT|SUM|AVG|MIN|MAX
+        |COALESCE|NULLIF|CAST|ROUND|ABS|LOWER|UPPER|LENGTH|TRIM)\b)["\w]+\s*\(
     | \b(?:FOR|NEXTVAL|CURRVAL|CURRENT_\w+|LOCALTIME\w*|SYSDATE|SYSTIMESTAMP)\b
     | @@""",
     re.IGNORECASE | re.VERBOSE,

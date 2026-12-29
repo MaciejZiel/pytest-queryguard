@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   PostgreSQL's `WITH new AS (INSERT ... RETURNING id) SELECT ...`, `REPLACE` and
   `MERGE`. In a loop they are a `write-loop`, which is off by default. A baseline
   entry for such a finding now matches nothing and is listed as stale.
+- The same query with a plain function of its rows, such as `coalesce(sum(total),
+  0)`, `CAST` or `lower`, run again and again with the same parameters gets the
+  advice to run it once, not to fetch the rows with `WHERE id IN (...)`.
 - The `write-loop` rule leaves the chunks of one long list of keys alone:
   `DELETE ... WHERE id IN (...)` for 500 keys at a time was reported as run "one
   row at a time", with the advice to do what it did.

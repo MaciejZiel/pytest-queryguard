@@ -543,6 +543,26 @@ def test_a_constant_does_not_make_another_question(function: str) -> None:
         assert "parent_id" not in message
 
 
+@pytest.mark.parametrize(
+    ("column", "once"),
+    [
+        ("coalesce(sum(o.total), ?)", True),
+        ("CAST(round(avg(o.total), ?) AS INTEGER)", True),
+        ("lower(o.name)", True),
+        # these may answer anew
+        ("coalesce(nextval('s'), ?)", False),
+        ("random()", False),
+        ("my_coalesce(o.total, ?)", False),
+    ],
+)
+def test_a_function_of_the_rows_alone_asks_the_same_question(
+    column: str, once: bool
+) -> None:
+    params: tuple[object, ...] = (0,) if "?" in column else ()
+    message = _message(f"SELECT {column} FROM o", [params] * 6)
+    assert ("run it once" in message) is once
+
+
 def test_an_aggregate_with_other_literals_is_another_question() -> None:
     collector = QueryCollector()
     collector.statements.extend(
