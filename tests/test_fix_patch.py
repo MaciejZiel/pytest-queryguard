@@ -883,6 +883,29 @@ def test_no_patch_for_a_receiver_not_known_as_a_session(
         '.where(sa.text("id > 3"))',
         '.order_by(text("name DESC"))',
         '.where(Order.id > 1).filter(literal_column("id") > 3)',
+        '.where(sql_text("id > 3"))',
+        '.where(sa.column("id") > 3)',
+        '.where(and_(Order.id > 1, sql_text("id > 3")))',
+        '.where((Order.id > 1) & sql_text("id > 3"))',
+        '.where(Order.id.in_([sql_text("id")]))',
+        ".where(recent)",
+        ".where(~recent)",
+        ".where(or_(Order.id > 1, recent))",
+        ".where(recent == 3)",
+        ".where(Order.id == recent)",
+        ".where(Order.id > recent + 1)",
+        ".where(Order.id == ID)",
+        ".where(Order.id == rules.ID)",
+        ".where(Order.id == inner)",
+        ".where(Order.id == inner.id)",
+        ".where(recent())",
+        ".where(Order.id == newest())",
+        ".where(*recent)",
+        ".order_by(recent.desc())",
+        ".where(self.recent)",
+        ".filter_by(id=newest())",
+        ".filter_by(**recent)",
+        ".where(Order.id > 1).order_by(rules.ID)",
     ],
 )
 def test_no_joined_load_where_raw_sql_names_columns(tmp_path: Path, raw: str) -> None:
@@ -890,11 +913,17 @@ def test_no_joined_load_where_raw_sql_names_columns(tmp_path: Path, raw: str) ->
     file = _write(
         tmp_path,
         f"""\
-        def load(session):
+        def load(self, session):
+            from app.rules import inner
+
+            recent = sql_text("id > 3")
             return session.scalars(select(Order){raw}).all()  # parents
         """,
         header=HEADER
-        + "import sqlalchemy as sa\nfrom sqlalchemy import literal_column, text\n",
+        + "import sqlalchemy as sa\n"
+        + "from sqlalchemy import and_, literal_column, or_, text\n"
+        + "from sqlalchemy import text as sql_text\n"
+        + "from app import rules\nfrom app.rules import ID, newest\n",
     )
     assert _make(tmp_path, _finding(file)) is None
     # selectinload() runs a query of its own
@@ -902,6 +931,43 @@ def test_no_joined_load_where_raw_sql_names_columns(tmp_path: Path, raw: str) ->
     fix = _make(tmp_path, items)
     assert fix is not None
     assert f"select(Order).options(selectinload(Order.items)){raw}" in _patched(
+        tmp_path, fix
+    )
+
+
+@pytest.mark.parametrize(
+    "known",
+    [
+        ".where(Order.id == order_id)",
+        ".where(Order.id == self.order_id, Order.total > 3)",
+        ".where(Order.id == found.id)",
+        ".where(Order.id.in_(ids)).order_by(Order.id.desc()).limit(size * 2)",
+        ".where(or_(Order.id == 1, sa.not_(Order.total > least)))",
+        ".join(Order.customer).where(func.lower(Customer.name) == order_id)",
+        ".join(Customer, Customer.id == Order.customer_id)",
+        ".where((Order.total > 1) | ~(Order.id == 2)).offset(self.size)",
+        ".filter_by(id=order_id)",
+        '.order_by("id").execution_options(yield_per=10)',
+        ".where(Order.state == State.OPEN)",
+    ],
+)
+def test_a_joined_load_where_every_argument_is_known(
+    tmp_path: Path, known: str
+) -> None:
+    file = _write(
+        tmp_path,
+        f"""\
+        def load(self, session, order_id, ids, found, size):
+            least = 3
+            return session.scalars(select(Order){known}).all()  # parents
+        """,
+        header=HEADER
+        + "import sqlalchemy as sa\nfrom sqlalchemy import func, or_\n"
+        + "from app.models import State\n",
+    )
+    fix = _make(tmp_path, _finding(file))
+    assert fix is not None
+    assert f"select(Order).options(joinedload(Order.customer)){known}" in _patched(
         tmp_path, fix
     )
 

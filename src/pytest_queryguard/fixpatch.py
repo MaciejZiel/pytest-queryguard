@@ -38,8 +38,8 @@ A wrong patch costs more trust than no patch, so every doubt means none:
   and none mentions a relationship of the option;
 - a ``joinedload`` does not go on a statement with ``with_for_update``,
   ``group_by``, ``having``, ``distinct`` or a prefix or suffix, whose SQL
-  the outer join would change, nor on one with ``text()`` or
-  ``literal_column()``, whose column names it may make ambiguous.
+  the outer join would change, nor on one with an argument that may hold raw
+  SQL (see ``_Arguments``), whose column names it may make ambiguous.
 
 Everything runs when a test's findings are made, never per statement.
 """
@@ -424,10 +424,6 @@ def _header(stmt: ast.stmt) -> tuple[int, int]:
     return stmt.lineno, end
 
 
-def _is_raw_sql(node: ast.AST) -> bool:
-    return isinstance(node, ast.Call) and _terminal(node) in ("text", "literal_column")
-
-
 def _terminal(node: ast.expr) -> str:
     """The last name of an expression: ``session`` of ``self.session``."""
     if isinstance(node, ast.Call):
@@ -755,6 +751,165 @@ def _chain(module: _Module, call: ast.Call) -> list[tuple[str, ast.Call]]:
         current = outer
 
 
+# Methods whose arguments are values, not SQL expressions.
+_TAKE_VALUES = frozenset({"limit", "offset", "slice", "execution_options", "params"})
+# sqlalchemy's functions of expressions, and the relationship methods like them
+_OF_CLAUSES = frozenset(
+    {"and_", "or_", "not_", "desc", "asc", "nulls_first", "nulls_last"}
+    | {"nullsfirst", "nullslast", "any", "has"}
+)
+
+
+class _Arguments:
+    """Whether the arguments of a query's methods hold no raw SQL.
+
+    An expression is known when it is made of mapped attributes
+    (``Order.id``), SQLAlchemy's ``and_()``, ``func.lower()`` and the like, and
+    values. A variable is a value only next to a mapped attribute
+    (``Order.id == order_id``), and one the code assigns only when what it is
+    assigned is known: ``recent = text("id > 3")`` is not, nor is a name
+    imported from elsewhere, nor the result of any other call.
+    """
+
+    def __init__(self, module: _Module, call: ast.Call) -> None:
+        self.module = module
+        self.local = _local_names(module, call)
+        self.scope: ast.AST = _function(module, call) or module.tree
+        # what the function imports or defines itself, not a value it was given
+        self.foreign = {
+            name
+            for node in ast.walk(self.scope)
+            if isinstance(node, (ast.Import, ast.ImportFrom, *_SCOPES))
+            for name in _bound(node)
+        }
+        self.open: set[str] = set()  # the variables being looked up
+
+    def known(self, chain: list[tuple[str, ast.Call]]) -> bool:
+        return all(
+            self._call(outer, clauses=method not in _TAKE_VALUES)
+            for method, outer in chain
+            if method != "options"  # see _plain_loader
+        )
+
+    def _call(self, call: ast.Call, clauses: bool) -> bool:
+        return all(map(self._clause if clauses else self._value, call.args)) and all(
+            keyword.arg is not None
+            and (self._clause if keyword.arg == "onclause" else self._value)(
+                keyword.value
+            )
+            for keyword in call.keywords
+        )
+
+    def _clause(self, node: ast.expr) -> bool:
+        """A known expression that is SQL by itself, or a constant."""
+        if isinstance(node, ast.Constant):
+            return True
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            return self._mapped(node)
+        if isinstance(node, ast.UnaryOp):
+            return self._clause(node.operand)
+        if isinstance(node, ast.BinOp):
+            sides = [node.left, node.right]
+            if isinstance(node.op, (ast.BitAnd, ast.BitOr)):
+                return all(map(self._clause, sides))
+            return self._beside(sides)
+        if isinstance(node, ast.Compare):
+            return self._beside([node.left, *node.comparators])
+        if not isinstance(node, ast.Call):
+            return False
+        name = self._sqlalchemy(node.func)
+        if name is not None:
+            return (name in _OF_CLAUSES or name.startswith("func.")) and self._call(
+                node, clauses=name in _OF_CLAUSES
+            )
+        method = node.func
+        return (
+            isinstance(method, ast.Attribute)
+            and not isinstance(method.value, ast.Constant)
+            and self._clause(method.value)
+            and self._call(node, clauses=method.attr in _OF_CLAUSES)
+        )
+
+    def _beside(self, parts: list[ast.expr]) -> bool:
+        """Values, next to at least one expression that is known to be SQL."""
+        return all(map(self._value, parts)) and any(
+            not isinstance(part, ast.Constant) and self._clause(part) for part in parts
+        )
+
+    def _value(self, node: ast.expr) -> bool:
+        if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            return all(map(self._value, node.elts))
+        if isinstance(node, (ast.ListComp, ast.SetComp)):
+            return self._value(node.elt)
+        if isinstance(node, ast.UnaryOp):
+            return self._value(node.operand)
+        if isinstance(node, ast.BinOp):
+            return self._value(node.left) and self._value(node.right)
+        if isinstance(node, ast.Name):
+            return self._variable(node.id) or self._clause(node)
+        if isinstance(node, ast.Attribute):
+            base: ast.expr = node
+            while isinstance(base, ast.Attribute):
+                base = base.value
+            # user.id, self.size; Status.OPEN; not rules.ID of a module
+            return isinstance(base, ast.Name) and (
+                (base.id in self.local and base.id not in self.foreign)
+                or _is_class_name(base.id)
+                or self._mapped(node)
+            )
+        return self._clause(node)
+
+    def _variable(self, name: str) -> bool:
+        """A parameter or a loop's variable, or one assigned known values only."""
+        scope = self.scope if name in self.local else self.module.tree
+        if name in self.open or name in self.foreign:
+            return False
+        if name not in self.local and (self.module.names or {}).get(name) != "":
+            return False
+        self.open.add(name)
+        try:
+            for node in ast.walk(scope):
+                if not (
+                    isinstance(node, ast.Name)
+                    and node.id == name
+                    and isinstance(node.ctx, ast.Store)
+                ):
+                    continue
+                outer = self.module.parents.get(node)
+                if isinstance(outer, (ast.For, ast.AsyncFor, ast.comprehension)):
+                    continue
+                if not isinstance(outer, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
+                    return False
+                if outer.value is None or not self._value(outer.value):
+                    return False
+            return True
+        finally:
+            self.open.discard(name)
+
+    def _mapped(self, node: ast.expr) -> bool:
+        """``Order``, ``Order.id``, ``models.Order.id``."""
+        return _class_attribute(node, self.local, load=False) or (
+            _is_class_name(_terminal(node))
+            and _class_attribute(node, self.local, load=True)
+        )
+
+    def _sqlalchemy(self, func: ast.expr) -> str | None:
+        """``and_`` or ``func.lower`` for a function imported from SQLAlchemy,
+        also as ``sa.and_``; None for any other."""
+        path = ast.unparse(func)
+        root, _, rest = path.partition(".")
+        origin = (self.module.names or {}).get(root, "")
+        if root in self.local:
+            return None
+        if origin == f"{_IMPORTED}sqlalchemy":
+            return rest
+        return path if origin.split(".", 1)[0] in _SELECT_MODULES else None
+
+
+def _is_class_name(name: str) -> bool:
+    return name[:1].isupper() and not name.isupper()
+
+
 # --- the patch ---
 
 
@@ -1056,11 +1211,12 @@ def make(finding: RelationshipFinding, root: Path, since: float) -> SourceFix | 
     # a joined load of the parent query (not one under a selectinload, which
     # runs its own query) would change the SQL of FOR UPDATE, GROUP BY, DISTINCT
     # and make a column that raw SQL names (text("id > 3")) ambiguous
-    if steps[0][0] == "joinedload" and any(
-        method in _NOT_JOINED or any(map(_is_raw_sql, ast.walk(outer)))
-        for method, outer in _chain(module, call)
-    ):
-        return None
+    if steps[0][0] == "joinedload":
+        chain = _chain(module, call)
+        if any(method in _NOT_JOINED for method, _ in chain):
+            return None
+        if not _Arguments(module, call).known(chain):
+            return None
     option = ".".join(parts)
     edit = _option_edit(module, call, option, attributes, names)
     imports = _import_edits(module, names, loaders)
