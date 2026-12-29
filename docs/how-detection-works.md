@@ -371,8 +371,10 @@ Off by default. With `queryguard_write_loop_threshold` set (for example `5`),
 the same `INSERT`, `UPDATE` or `DELETE` shape, one row per statement, run that
 many times from one source line is reported, with a hint to write the rows
 together (`session.add_all()` and one flush, or
-`session.execute(insert(Model), rows)`). `executemany` and multi-row `VALUES`
-statements are already batched and never counted, and neither are the chunks of
+`session.execute(insert(Model), rows)`). `executemany` and statements that
+carry several rows are already batched and never counted: a multi-row `VALUES`,
+arrays in an `UNNEST` (Django's `bulk_create()` on PostgreSQL), an `UPDATE` with
+a `CASE` branch for each key of its `IN` list (`bulk_update()`); and neither are the chunks of
 one list of keys (`DELETE ... WHERE id IN (...)` with 50 or more keys each, by
 the rules of [Pagination and chunks](#pagination-and-chunks)). `REPLACE`,
 `MERGE` and a write behind a `WITH` count as writes too. The statements of one ORM

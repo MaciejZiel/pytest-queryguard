@@ -21,6 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `write-loop` rule counts the rows of a multi-row `INSERT` into a table with
   a column named `values`. It took the column for the `VALUES` list, so
   statements of 100 rows each were reported as written "one row at a time".
+- The `write-loop` rule no longer reports code that calls Django's
+  `bulk_update()` once per chunk, or `bulk_create()` on PostgreSQL (Django 5.2
+  and newer send the rows as arrays), as writing "one row at a time". The same
+  holds for an `UPDATE` with a `CASE` branch per key, and an `UNNEST`, written
+  by hand.
 - `IN` lists of tuples (`tuple_(T.a, T.b).in_(pairs)`, a composite key) are read
   as `IN` lists of plain values are. Statements with lists of different lengths
   counted as different statements, so a loop over them was not found; and the
