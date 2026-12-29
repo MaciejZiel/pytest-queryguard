@@ -726,8 +726,10 @@ _VALUES_LIST = re.compile(
 )
 _PYFORMAT = re.compile(r"%\(\w+\)s")
 _HAS_BIND = re.compile(r"\?|%s|(?<!:):\w+|\$\d+")
+# WHERE id = and a value; a string is a blank there (strip_quoted).
 _ONE_KEY = re.compile(
-    r"\bWHERE\b.*?=\s*(?:\?|%s|:\w+|\$\d+)", re.IGNORECASE | re.DOTALL
+    r"\bWHERE\b.*?=(?:\s*(?:\?|%s|:\w+|\$\d+|-?\d)|\s+(?:AND\b|OR\b|RETURNING\b|;|$))",
+    re.IGNORECASE | re.DOTALL,
 )
 _JOINS = {
     "UPDATE": re.compile(r"\b(?:FROM|JOIN)\b", re.IGNORECASE),

@@ -94,6 +94,7 @@ def test_is_write_rejects_other_statements(sql: str) -> None:
         ("WITH a AS (SELECT 1), merge AS (SELECT ? AS x) SELECT * FROM merge", None),
         ("WITH a AS (SELECT 1), delete AS (SELECT 2) SELECT * FROM delete", None),
         ("WITH a AS (SELECT 1), `replace` AS (SELECT 2) SELECT 1", None),
+        ("WITH a AS (SELECT 1), [merge] AS (SELECT 2) SELECT 1", None),
         ("WITH /* c */ update AS (SELECT 1) SELECT * FROM update", None),
         ("WITH a AS (SELECT 1), replace(x) AS (SELECT 2) SELECT 1", None),
         ("WITH RECURSIVE merge AS (SELECT 1) SELECT * FROM merge", None),

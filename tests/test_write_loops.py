@@ -224,6 +224,9 @@ def test_an_unknown_call_site_still_counts() -> None:
         # a list that is not what one statement writes: a filter, a fixed table
         ("WITH k(v) AS (VALUES (1), (2)) UPDATE t SET a = ? WHERE id = ?", 1),
         ("WITH k(v) AS (VALUES (?), (?)) UPDATE t SET a = ? WHERE id = ?", 1),
+        ("WITH k(v) AS (VALUES (?), (?)) UPDATE t SET a = 1 WHERE id = 5", 1),
+        ("WITH k(v) AS (VALUES (?), (?)) UPDATE t SET a = 1 WHERE id = 'x'", 1),
+        ("WITH k(v) AS (VALUES (?), (?)) DELETE FROM t WHERE id = 'x' AND b", 1),
         ("WITH k(v) AS (VALUES (?), (?)) DELETE FROM t WHERE t.id = %(id)s", 1),
         ("WITH k(v) AS (VALUES (1), (2)) INSERT INTO t (a) VALUES (?)", 1),
         ("UPDATE t SET a = ? WHERE id = ? AND k IN (VALUES (?), (?))", 1),

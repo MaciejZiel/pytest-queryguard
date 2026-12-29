@@ -65,8 +65,8 @@ _PREFIX_STARTS = frozenset("-/(")
 
 
 _QUOTED = re.compile(QUOTED, re.VERBOSE | re.DOTALL)
-# A parenthesis, a word, a name in backticks, or one other character.
-_SQL_WORD = re.compile(r"[A-Za-z_]\w*|`[^`]*`|\S")
+# A word, a name in backticks or brackets, a parenthesis or another character.
+_SQL_WORD = re.compile(r"[A-Za-z_]\w*|`[^`]*`|\[[^\]]*\]|\S")
 _ALL_WRITE_VERBS = _WRITE_VERBS | {"REPLACE", "MERGE"}
 # After these, a word outside the parentheses of a WITH is a name: that of a
 # table expression, or a column of its SEARCH or CYCLE clause.
