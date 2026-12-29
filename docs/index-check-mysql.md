@@ -74,11 +74,18 @@ The fix is `CREATE INDEX ix_<table>_<columns> ON <table> (<columns>)` with the
 equality columns first and at most one range column, plus the Alembic call
 (`queryguard_index_advisor = false` keeps only the `CREATE INDEX`). It is only
 given when the columns are certain. Otherwise the text is "add an index that
-matches this condition" (an `OR` over several unindexed columns, two uses of
-one table, a function of the column). **The suggestion is not verified**:
+matches this condition": a comparison on one side of an `OR` or inside `NOT` or
+`XOR`, `IS TRUE`, a column that no index takes as it is (`TEXT`, `BLOB`, `JSON`, a
+spatial type, more than 3072 bytes in one index), two uses of one table, a function
+of the column, `USE INDEX` or `FORCE INDEX`. A text column without an index that is
+compared with a number, or joined to another type or a wider character set, gets
+"compare phone with a value of its own type and character set": the server converts
+the column, not the value. **The suggestion is not verified**:
 neither MySQL nor MariaDB has hypothetical indexes like PostgreSQL's hypopg, so
 the index is derived from the statement and the existing indexes and is never
-tried before it is suggested. A note to that effect is printed once at the end
+tried before it is suggested. The live tests create the suggested indexes and
+check that the plan uses them; with your data the server may still prefer a scan
+(a range that covers most of the table). A note to that effect is printed once at the end
 of a session that had a suggestion.
 
 ## What is left alone (false-positive traps)
@@ -99,7 +106,7 @@ from both servers.
   index do not count as leading; a prefix index does.
 - A comparison the optimizer cannot use an index for although one exists
   (a string column compared with a number): the column leads an index, so
-  nothing is reported; the type mismatch is the problem and is not detected.
+  nothing is reported; the type mismatch is the problem.
 - `LIKE` (a leading wildcard cannot use a btree index, and a prefix pattern is
   not judged), `<>`, `!=`, `IS NOT NULL` and arithmetic on the column.
 - The table a join starts from: its join column is no filter. Two columns of
@@ -113,8 +120,8 @@ from both servers.
   `UNION RESULT`, `Impossible WHERE` and any plan row that lacks a column the
   check reads, or has an access type it does not know: no finding and no
   failure.
-- Index hints (`USE`, `FORCE`, `IGNORE INDEX`) are read past; `STRAIGHT_JOIN`
-  is read as `JOIN`.
+- Index hints (`USE`, `FORCE`, `IGNORE INDEX`) are not read as table aliases;
+  `STRAIGHT_JOIN` is read as `JOIN`.
 
 ## Differences from the PostgreSQL and SQLite checks
 

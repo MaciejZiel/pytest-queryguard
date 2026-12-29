@@ -81,7 +81,20 @@ The fix that a finding suggests:
   through a tree: a note that one loader option covers one level.
 - The key column is named (`here the key is ...`) for Django too, and with
   asyncpg, psycopg and pg8000, for which SQLAlchemy writes a cast after the
-  parameter (`$1::INTEGER`, `$1::NUMERIC(10, 2)`), and in MySQL's quotes.
+  parameter (`$1::INTEGER`, `$1::NUMERIC(10, 2)`), in MySQL's quotes, with a
+  `CAST(%s AS uuid)` written by hand, and for a table after a comma
+  (`FROM customers c, orders o`).
+- Mapped classes of one name in different modules: the advice and the patch of
+  `--queryguard-write-patch` no longer name the wrong one. A loader chain through
+  both is not written (`selectinload(Order.invoices)...selectinload(Order.lines)`
+  for two classes `Order`), nor a patch for a class that the module imports from
+  elsewhere.
+- The MySQL and MariaDB index check suggests a `CREATE INDEX` only when the server
+  can run it and use it. It puts every reserved word in quotes (`groups`, `system`),
+  leaves out columns no index takes as they are (`TEXT`, `JSON`, more than 3072
+  bytes), and reads `OR`, `NOT` and `XOR`: no index on `a` for `a = 1 OR name LIKE
+  '%x'`, and still one on `b` for `b = 1 AND (a = 2 OR c = 3)`. A text column
+  compared with a number gets the advice to compare it with its own type.
 - `session.refresh(obj, ["tags"])` in a loop: the loader option for that
   relationship, not a reload of the instances. `session.refresh(obj)`: the model's
   own primary key, not always `id`.

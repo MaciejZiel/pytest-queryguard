@@ -353,6 +353,7 @@ class Atom:
     other: tuple[str | None, str] | None  # the other side, when it is a column
     text: str
     select: int = 0  # the SELECT the comparison belongs to
+    span: tuple[int, int] = (0, 0)  # its tokens: start inclusive, end exclusive
 
 
 @dataclass(slots=True)
@@ -539,6 +540,7 @@ def _make_atoms(
                 if other.kind in ("ref", "func")
                 else None,
                 sql[tokens[start].start : end],
+                span=(start, right.end),
             )
         )
     return made

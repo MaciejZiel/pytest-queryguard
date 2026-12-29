@@ -1015,3 +1015,78 @@ def test_a_key_with_a_reserved_name_is_known_on_the_database() -> None:
     assert "row_number()" in message
     assert "here the key is order.group" in message
     assert "WHERE order.Key IN (...) with every value" in _loop_message(lookups)
+
+
+@pytest.mark.parametrize(
+    "bind",
+    [
+        "CAST(%s AS uuid)",
+        "CAST(%s AS UNSIGNED)",
+        "CAST(:site AS DOUBLE PRECISION)",
+        "cast( ? as numeric(10, 2) )",
+        "CAST(%(site)s AS app.mood)",
+        "%s::uuid",
+        ":site::uuid",
+    ],
+)
+def test_the_key_is_known_behind_a_cast_written_by_hand(bind: str) -> None:
+    params: list[object] = [(i,) for i in range(6)]
+    sql = f"SELECT x FROM page WHERE page.site = {bind}"
+    assert "WHERE page.site IN (...) with every value" in _message(sql, params)
+    message = _message(f"{sql} ORDER BY page.day LIMIT 1", params)
+    assert "row_number()" in message
+    # another condition, or a value made of the parameter, is no key alone
+    for tail in (" AND page.id > 3", " + 1", " || 'x'"):
+        assert "with every value" not in _message(sql + tail, params)
+
+
+def test_the_cast_written_by_hand_runs_and_names_the_key(orders: Session) -> None:
+    query = text("SELECT id FROM orders WHERE user_id = CAST(:u AS INTEGER)")
+    single = []
+    with record_queries() as log:
+        for key in range(1, 4):
+            for _ in range(2):
+                single.append(orders.scalars(query, {"u": key}).all())
+    assert "here: WHERE user_id IN (...) with every value" in _loop_message(log)
+    together = select(Order.id).where(Order.user_id.in_([1, 2, 3]))
+    assert sorted(orders.scalars(together)) == sorted(
+        {i for ids in single for i in ids}
+    )
+
+
+@pytest.mark.parametrize(
+    ("tables", "column", "rows"),
+    [
+        ("other o, page p", "p.site", True),
+        ("other AS o, main.page AS p", "p.site", True),
+        ("page p, other o", "p.site", True),
+        ("other o,page p", "p.site", True),
+        ("other o, page p", "o.site", False),
+        ("other o, page p", "p.slug", False),
+        ('"other" "o", "page" "p"', '"p"."site"', True),
+        # one name for two things: not known which
+        ("page p, (SELECT 1 FROM other p) q", "p.site", False),
+    ],
+)
+def test_the_table_of_an_alias_is_found_after_a_comma(
+    tables: str, column: str, rows: bool
+) -> None:
+    sql = f"SELECT x, day FROM {tables} WHERE {column} = ? ORDER BY day LIMIT ?"
+    message = _message(sql, [(i, 1) for i in range(6)])
+    assert ("row_number()" in message) is rows
+
+
+def test_a_column_label_is_no_alias_of_a_table() -> None:
+    for table in ("other p", "(SELECT * FROM other) p"):
+        sql = f"SELECT o.day, page p FROM {table} WHERE p.site = ? ORDER BY day LIMIT ?"
+        assert "row_number()" not in _message(sql, [(i, 1) for i in range(6)])
+
+
+def test_a_comma_join_with_its_condition_in_where_keeps_the_general_fix() -> None:
+    sql = (
+        "SELECT p.id FROM other o, page p "
+        "WHERE p.site = o.id AND o.id = ? ORDER BY p.day LIMIT ?"
+    )
+    message = _message(sql, [(i, 1) for i in range(6)])
+    assert "WHERE id IN (...)" in message
+    assert "with every value" not in message

@@ -51,6 +51,7 @@ import difflib
 import functools
 import os
 import re
+import sys
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
@@ -1218,6 +1219,8 @@ def make(finding: RelationshipFinding, root: Path, since: float) -> SourceFix | 
                 return None
         if any(raw_relationship(*label.split(".", 1)) for _, label in steps):
             return None
+    if not _same_classes(site.filename, text, entity, [label for _, label in steps]):
+        return None
     option = ".".join(parts)
     edit = _option_edit(module, call, option, attributes, names)
     imports = _import_edits(module, names, loaders)
@@ -1230,6 +1233,41 @@ def make(finding: RelationshipFinding, root: Path, since: float) -> SourceFix | 
         description=f"Load {finding.relationship} with the parent query: {option}",
         diff=_diff(file, module, insertions),
     )
+
+
+def _same_classes(filename: str, root: str, entity: str, labels: list[str]) -> bool:
+    """Whether the names in the module mean the classes of the labels.
+
+    ``Item`` of ``Item.maker`` may be ``shop.Item`` while the module imports
+    ``billing.Item``. ``root`` is the class of the query as the module names it,
+    ``entity`` its own name. True when the module is not loaded.
+    """
+    from ._compat import related_class  # imports SQLAlchemy
+
+    module = next(
+        (
+            m
+            for m in [*sys.modules.values()]
+            if getattr(m, "__file__", None) == filename
+        ),
+        None,
+    )
+    if module is None:
+        return True
+    named: Any = module
+    for part in root.split("."):
+        named = getattr(named, part, None)
+    current: Any = named
+    for label in labels:
+        owner, _, attribute = label.partition(".")
+        meant = named if owner == entity else getattr(module, owner, None)
+        if not (isinstance(meant, type) and isinstance(current, type)):
+            return False
+        # the label names the class of the row, or the base that has the attribute
+        if not (issubclass(current, meant) or issubclass(meant, current)):
+            return False
+        current = related_class(meant, attribute)
+    return True
 
 
 def combine(

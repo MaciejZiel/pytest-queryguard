@@ -303,6 +303,8 @@ class ScanIssue:
     sort_keys: tuple[str, ...] = field(default=(), compare=False)
     limit: bool = field(default=False, compare=False)
     advice: Advice | None = field(default=None, compare=False)
+    # what to do instead when no index can serve the condition as it is written
+    instead: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True, slots=True)

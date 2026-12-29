@@ -461,7 +461,8 @@ def _loader_path(
     mapper) for a customer that ``select(Order)`` loaded through
     ``Order.customer``. The root is None when the path cannot be written as
     ``select(Root).options(loader(A.b).loader(B.c))``: an aliased class,
-    ``of_type()``, a relationship of a subclass, or no path at all.
+    ``of_type()``, a relationship of a subclass, two classes of one name, or no
+    path at all.
     """
     elements = getattr(path, "path", None)
     if not elements or len(elements) % 2 == 0:
@@ -472,8 +473,10 @@ def _loader_path(
         return found
     entities, props = elements[0::2], elements[1::2]
     found = None, ()
-    if all(isinstance(entity, Mapper) for entity in entities) and entities[-1].isa(
-        prop.parent
+    if (
+        all(isinstance(entity, Mapper) for entity in entities)
+        and entities[-1].isa(prop.parent)
+        and len({entity.class_.__name__ for entity in entities}) == len(set(entities))
     ):
         chain = []
         for entity, step, child in zip(entities[:-1], props, entities[1:], strict=True):
@@ -534,9 +537,10 @@ def _queried_base(path: Any, prop: Any) -> str | None:
     elements: Any = getattr(path, "path", None) or ()
     if len(elements) != 1 or not isinstance(elements[0], Mapper):
         return None  # through a relationship, or an alias
-    if not prop.parent.isa(elements[0]):
+    name = str(elements[0].class_.__name__)
+    if not prop.parent.isa(elements[0]) or name == prop.parent.class_.__name__:
         return None
-    return str(elements[0].class_.__name__)
+    return name
 
 
 def _reset_for_tests() -> None:

@@ -20,8 +20,10 @@ the tabular plan.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
+from decimal import Decimal
+from itertools import pairwise
 from typing import Any
 
 from . import advisor, blocks
@@ -105,19 +107,39 @@ def display_sql(sql: str) -> str:
 
 
 _BARE = re.compile(r"[a-z_][a-z0-9_]*")
-# Reserved in MySQL and not in PostgreSQL's list that quote_ident knows.
-_MYSQL_RESERVED = frozenset(
-    ["key", "keys", "index", "range", "rank", "row", "rows", "read", "write", "lock"]
-)
+# Reserved in MySQL 8.4 (information_schema.keywords) or MariaDB (its documentation)
+# and not in PostgreSQL's list that quote_ident knows.
+_MYSQL_RESERVED = """
+accessible action add alter asensitive before between bigint blob body by call
+cascade change char character condition continue conversion convert cube
+cume_dist cursor database databases day_hour day_microsecond day_minute
+day_second dec decimal declare delayed delete dense_rank deny describe
+deterministic distinctrow div double drop dual each elseif elsif empty enclosed
+escaped exists exit explain first_value float float4 float8 force fulltext
+function generated get goto grouping groups high_priority hour_microsecond
+hour_minute hour_second if ignore index infile inout insensitive insert int int1
+int2 int3 int4 int8 integer interval io_after_gtids io_before_gtids iterate
+json_table key keys kill lag last_value lead leave linear lines load lock long
+longblob longtext loop low_priority match maxvalue mediumblob mediumint
+mediumtext middleint minus minute_microsecond minute_second mod modifies no
+no_write_to_binlog nth_value ntile numeric of optimize optimizer_costs option
+optionally others out outfile over package partition percent_rank portion
+precision procedure purge qualify raise range rank read read_write reads real
+recursive regexp release rename repeat replace require resignal restrict return
+revoke rlike row row_number rownum rows rowtype schema schemas
+second_microsecond sensitive separator set show signal smallint spatial specific
+sql sql_big_result sql_calc_found_rows sql_small_result sqlexception sqlstate
+sqlwarning ssl starting stored straight_join sysdate system terminated tinyblob
+tinyint tinytext trigger undo unlock unsigned update usage use utc_date utc_time
+utc_timestamp values varbinary varchar varcharacter varying vector virtual while
+write xor year_month zerofill
+"""
+_RESERVED = frozenset(_MYSQL_RESERVED.split())
 
 
 def quote_name(name: str) -> str:
     """An identifier for MySQL: bare when plain, in backticks otherwise."""
-    if (
-        _BARE.fullmatch(name)
-        and quote_ident(name) == name
-        and name not in _MYSQL_RESERVED
-    ):
+    if _BARE.fullmatch(name) and quote_ident(name) == name and name not in _RESERVED:
         return name
     return "`" + name.replace("`", "``") + "`"
 
@@ -129,6 +151,13 @@ def _row(row: Any) -> tuple[Any, ...]:
     return reader._row(row)
 
 
+@dataclass(frozen=True, slots=True)
+class ColumnType:
+    name: str  # varchar, int, ...
+    bytes: int  # the longest text, 0 for other types
+    charset: str | None  # None for other types and for bytes
+
+
 class Schema:
     """What the plan analysis asks the database about its tables."""
 
@@ -137,6 +166,7 @@ class Schema:
         self._database: str | None = None
         self._tables: dict[str, str | None] = {}
         self._columns: dict[str, list[str]] = {}
+        self._types: dict[str, dict[str, ColumnType]] = {}
         self._leading: dict[str, frozenset[str]] = {}
 
     def _query(self, sql: str, *params: str) -> list[dict[str, Any]]:
@@ -178,14 +208,27 @@ class Schema:
     def columns(self, table: str) -> list[str]:
         if table not in self._columns:
             rows = self._query(
-                "SELECT column_name AS column_name "
+                "SELECT column_name AS column_name, data_type AS data_type, "
+                "character_octet_length AS bytes, character_set_name AS charset "
                 "FROM information_schema.columns "
                 "WHERE table_schema = DATABASE() AND table_name = %s "
                 "ORDER BY ordinal_position",
                 table,
             )
             self._columns[table] = [str(r["column_name"]) for r in rows]
+            self._types[table] = {
+                str(r["column_name"]).lower(): ColumnType(
+                    str(r["data_type"]).lower(), int(r["bytes"] or 0), r["charset"]
+                )
+                for r in rows
+                if r.get("data_type")
+            }
         return self._columns[table]
+
+    def types(self, table: str) -> Mapping[str, ColumnType]:
+        """The types of the columns, by lowercase name."""
+        self.columns(table)
+        return self._types.get(table, {})
 
     def leading(self, table: str) -> frozenset[str]:
         """Lowercase first columns of the table's usable indexes, primary key included.
@@ -289,11 +332,177 @@ def _advice(
     return replace(issue, advice=advice)
 
 
+# ---------------------------------------------------------------- the columns
+
+_CLAUSE_ENDS = frozenset(
+    ["WHERE", "ON", "SELECT", "FROM", "GROUP", "ORDER", "LIMIT", "HAVING", "SET"]
+    + ["JOIN", "INNER", "CROSS", "NATURAL", "UNION", "INTERSECT", "EXCEPT"]
+    + ["WINDOW", "RETURNING", "VALUES", "USING", "FOR", "LOCK"]
+)
+
+
+def _required(
+    tokens: Sequence[reader.Token], atoms: Sequence[reader.Atom]
+) -> list[reader.Atom]:
+    """The comparisons that every row the statement wants must pass.
+
+    An index serves only these: not one side of an OR (unless every side has
+    the column), nor what stands inside NOT, XOR, CASE or another expression.
+    """
+    starts: dict[int, list[reader.Atom]] = {}
+    for atom in atoms:
+        starts.setdefault(atom.span[0], []).append(atom)
+    found: list[reader.Atom] = []
+    for i, token in enumerate(tokens):
+        if token.upper in ("WHERE", "ON"):
+            end = i + 1
+            while end < len(tokens) and not _ends_clause(tokens, end):
+                end = _next(tokens, end)
+            found += _conjuncts(tokens, i + 1, end, starts)
+    return found
+
+
+def _ends_clause(tokens: Sequence[reader.Token], i: int) -> bool:
+    token = tokens[i]
+    if token.upper in ("LEFT", "RIGHT"):  # the join, not the function
+        return not (i + 1 < len(tokens) and reader._punct(tokens[i + 1], "("))
+    return token.upper in _CLAUSE_ENDS or (
+        token.kind == "punct" and token.text in (")", ";")
+    )
+
+
+def _next(tokens: Sequence[reader.Token], i: int) -> int:
+    """The token after this one, or after the group it opens."""
+    return reader._skip_group(tokens, i) if reader._punct(tokens[i], "(") else i + 1
+
+
+def _conjuncts(
+    tokens: Sequence[reader.Token],
+    lo: int,
+    hi: int,
+    starts: Mapping[int, list[reader.Atom]],
+) -> list[reader.Atom]:
+    """``_required`` for the condition in ``tokens[lo:hi]``."""
+    while lo < hi and _next(tokens, lo) == hi and reader._punct(tokens[lo], "("):
+        lo, hi = lo + 1, hi - 1
+    if lo >= hi:
+        return []
+    ors, ands = [lo - 1], [lo - 1]
+    between = False
+    i = lo
+    while i < hi:
+        word = tokens[i].upper
+        if word in ("XOR", "CASE"):
+            return []
+        if word == "OR" or tokens[i].text == "||":
+            ors.append(i)
+        elif word == "BETWEEN":
+            between = True
+        elif word == "AND" or tokens[i].text == "&&":
+            if not between:
+                ands.append(i)
+            between = False
+        i = _next(tokens, i)
+    if len(ors) > 1:
+        sides = [
+            _conjuncts(tokens, start + 1, end, starts)
+            for start, end in zip(ors, [*ors[1:], hi], strict=True)
+        ]
+        names = [{a.column.lower() for a in side} for side in sides]
+        shared = set.intersection(*names)
+        return [a for side in sides for a in side if a.column.lower() in shared]
+    if len(ands) > 1:
+        return [
+            atom
+            for start, end in zip(ands, [*ands[1:], hi], strict=True)
+            for atom in _conjuncts(tokens, start + 1, end, starts)
+        ]
+    if any(token.upper == "IS" for token in tokens[lo : hi - 1]) and (
+        tokens[hi - 1].upper != "NULL"
+    ):
+        return []  # x IS TRUE is computed for every row
+    return starts.get(lo, [])
+
+
+# no index without a prefix length or an expression
+_NOT_INDEXED = re.compile(
+    r"(?:tiny|medium|long)?(?:text|blob)|json|vector|geom\w*"
+    r"|(?:multi)?(?:point|linestring|polygon)"
+)
+_TEXT = ("char", "varchar", "binary", "varbinary")
+_MAX_KEY_BYTES = 3072  # InnoDB, all columns of one index together
+_CHARSET_RANK = {"utf8": 1, "utf8mb3": 1, "utf8mb4": 2}  # 0: any other
+_CONVERTED = (
+    "compare {} with a value of its own type and character set: otherwise\n"
+    "       the server may convert the column in every row, and no index helps then"
+)
+
+
+def _fitting(
+    columns: Sequence[str], types: Mapping[str, ColumnType]
+) -> list[str] | None:
+    """The columns one CREATE INDEX takes as they are; None without any."""
+    fit: list[str] = []
+    size = 0
+    for column in columns:
+        kind = types.get(column.lower())
+        if kind is not None:
+            width = kind.bytes or 8  # 8: enough for a number or a date
+            if _NOT_INDEXED.fullmatch(kind.name) or size + width > _MAX_KEY_BYTES:
+                continue
+            size += width
+        fit.append(column)
+    return fit or None
+
+
+def _values(
+    tokens: Sequence[reader.Token], parameters: Any
+) -> dict[int, Any]:  # token index -> value
+    """The bound value of each placeholder, when they are given by position."""
+    places = [i for i, t in enumerate(tokens) if t.kind == "param" and t.text == "?"]
+    if not isinstance(parameters, (list, tuple)) or len(parameters) != len(places):
+        return {}
+    return dict(zip(places, parameters, strict=True))
+
+
+def _converted(
+    atom: reader.Atom,
+    kind: ColumnType | None,
+    other: ColumnType | None,
+    tokens: Sequence[reader.Token],
+    values: Mapping[int, Any],
+) -> bool:
+    """Whether the server converts the column, not the value, to compare them.
+
+    It does for text compared with a number, and in a join for text and another
+    type or a wider character set. A number compared with text stays as it is.
+    """
+    if kind is None or kind.name not in _TEXT:
+        return False
+    if atom.other is None:
+        span = range(*atom.span)
+        if any(tokens[i].upper == "SELECT" for i in span):
+            return False
+        return any(
+            tokens[i].kind == "num" or isinstance(values.get(i), (int, float, Decimal))
+            for i in span
+        )
+    if other is None:
+        return False
+    if other.name not in _TEXT:
+        return not _NOT_INDEXED.fullmatch(other.name)
+    if kind.charset is None:
+        return False
+    rank = _CHARSET_RANK.get
+    return other.charset is None or rank(other.charset, 0) > rank(kind.charset, 0)
+
+
 def analyse(
     rows: Sequence[Mapping[str, Any]],
     sql: str,
     schema: Schema,
     alembic: bool = True,
+    parameters: Any = None,
 ) -> list[ScanIssue]:
     """The tables the plan reads in full although the statement narrows them.
 
@@ -305,7 +514,13 @@ def analyse(
     if not candidates:
         return []
     text = display_sql(sql)
-    tokens = _strip_hints(tokenize(text))
+    written = tokenize(text)
+    tokens = _strip_hints(written)
+    # USE and FORCE INDEX keep the server from an index they do not name
+    forced = any(
+        token.upper in ("USE", "FORCE") and after.upper in ("INDEX", "KEY")
+        for token, after in pairwise(written)
+    )
     if not any(t.upper in ("WHERE", "ON") for t in tokens):
         return []  # nothing is filtered, so a scan is the right plan
     scope = reader._read_scope(tokens)
@@ -325,7 +540,11 @@ def analyse(
         key: {c.lower(): c for c in schema.columns(t)} for key, t in tables.items()
     }
 
+    types = {key: schema.types(t) for key, t in tables.items()}
+    values = _values(tokens, parameters)
+
     atoms, has_or = reader._atoms(text, tokens, scope.select_ids)
+    converted: set[reader.Atom] = set()
     by_key: dict[str, list[reader.Atom]] = {key: [] for key in tables}
     for atom in atoms:
         owner = reader._resolve(atom.qualifier, atom.column, tables, columns)
@@ -333,15 +552,22 @@ def analyse(
         if owner is None or here is None or owner not in here:
             continue  # not a column of a table this part of the statement reads
         other = atom.other
+        other_key = other_type = None
         if other is not None:
             other_key = reader._resolve(other[0], other[1], tables, columns)
             if other_key == owner:
                 continue  # two columns of one table: no index helps
-            if other_key is not None and other_key not in here:
-                # The other column comes from an enclosing SELECT, so it is
-                # a value here, fixed for each run of the subquery.
-                atom = replace(atom, other=None)
+            if other_key is not None:
+                other_type = types[other_key].get(other[1].lower())
+        mine = types[owner].get(atom.column.lower())
+        turned = _converted(atom, mine, other_type, tokens, values)
+        if other_key is not None and other_key not in here:
+            # The other column comes from an enclosing SELECT, so it is
+            # a value here, fixed for each run of the subquery.
+            atom = replace(atom, other=None)
         by_key[owner].append(atom)
+        if turned:
+            converted.add(atom)
 
     first: dict[tuple[int | None, str], int] = {}
     for position, access in enumerate(accesses):
@@ -368,7 +594,8 @@ def analyse(
         )
         issue = _issue(
             access, kind, table, by_key.get(key, []), columns[key],
-            schema.leading(table), outermost, has_or, len(same) > 1, alembic,
+            schema.leading(table), outermost, has_or, len(same) > 1 or forced,
+            alembic, tokens, types[key], converted,
         )  # fmt: skip
         if issue is not None:
             seen.add(table)
@@ -407,8 +634,11 @@ def _issue(
     leading: frozenset[str],
     outermost: bool,
     has_or: bool,
-    repeated: bool,
+    unclear: bool,
     alembic: bool,
+    tokens: Sequence[reader.Token],
+    types: Mapping[str, ColumnType],
+    converted: Collection[reader.Atom],
 ) -> ScanIssue | None:
     # A join condition is no filter for the table the join starts from.
     own = [a for a in atoms if a.other is None or not outermost]
@@ -425,12 +655,15 @@ def _issue(
         reader._distinct(a.text for a in chosen)
     )
     index_columns: list[str] | None = None
-    if plain and not repeated:
-        eq = reader._distinct(a.column for a in plain if a.op == "eq")
-        rng = [a.column for a in plain if a.op == "range"]
-        names = reader._distinct([*eq, *rng[:1]])
-        if not has_or or len(names) == 1:
-            index_columns = names
+    instead = None
+    if plain and not unclear:
+        required = [a for a in _required(tokens, own) if a in plain]
+        served = [a for a in required if a not in converted]
+        eq = reader._distinct(a.column for a in served if a.op == "eq")
+        rng = _fitting([a.column for a in served if a.op == "range"], types) or []
+        index_columns = _fitting(reader._distinct([*eq, *rng[:1]]), types)
+        if required and not served:
+            instead = _CONVERTED.format(required[0].column)
     shown = (
         [declared.get(c.lower(), c) for c in index_columns] if index_columns else None
     )
@@ -447,6 +680,7 @@ def _issue(
         ", ".join(shown) if shown else None,
         show_schema=False,
         expression=not plain,
+        instead=instead,
     )
     return _advice(issue, shown, alembic)
 
@@ -504,7 +738,7 @@ def explain(
             cursor.execute(_EXPLAIN + statement, None if raw else parameters)
             names = [str(d[0]) for d in cursor.description or ()]
             rows = [dict(zip(names, _row(r), strict=False)) for r in cursor.fetchall()]
-            return analyse(rows, statement, Schema(cursor), alembic)
+            return analyse(rows, statement, Schema(cursor), alembic, parameters)
         except Exception as exc:  # any database error from EXPLAIN
             raise _ExplainFailed(_message(exc)) from exc
     finally:

@@ -32,7 +32,7 @@ import pytest
 from pytest_queryguard import mysql_index
 
 from . import mysql_cases
-from .test_mysql_index import DIFFERENT, EXPECTED, NOTHING, summary
+from .test_mysql_index import DIFFERENT, EXPECTED, NOTHING, check_advice, summary
 
 VARIABLES = {"mysql": "QUERYGUARD_MYSQL_URL", "mariadb": "QUERYGUARD_MARIADB_URL"}
 REQUIRED = {
@@ -153,6 +153,49 @@ def test_live_no_finding_where_nothing_is_missing(
     server: Server, connection: Any, name: str
 ) -> None:
     assert _live(connection, name) == []
+
+
+@pytest.fixture(scope="module")
+def advice_tables(server: Server) -> None:  # dropped with the scratch database
+    admin = _connect(server.url, server.database, autocommit=True)
+    mysql_cases.fill_advice(admin.cursor())
+    admin.close()
+
+
+def _uses(cursor: Any, create: str, sql: str, params: tuple[object, ...]) -> bool:
+    """Run the suggestion as written: does the plan look rows up in the index?"""
+    cursor.execute(create)
+    _, _, name, _, table, *_ = create.split()
+    try:
+        cursor.execute(f"ANALYZE TABLE {table}")
+        cursor.fetchall()
+        cursor.execute(f"EXPLAIN {sql}", params or None)
+        names = [d[0].lower() for d in cursor.description]
+        rows = [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
+    finally:
+        cursor.execute(f"DROP INDEX {name} ON {table}")
+    return any(r["key"] == name and r["type"] not in ("ALL", "index") for r in rows)
+
+
+@pytest.mark.parametrize("name", sorted(mysql_cases.ADVICE))
+def test_live_the_suggested_index_runs_and_is_used(
+    server: Server, connection: Any, advice_tables: None, name: str
+) -> None:
+    sql, params = mysql_cases.advice_sql(name), mysql_cases.ADVICE[name][1]
+    create = check_advice(name, mysql_index.explain(connection, sql, params))
+    if create is not None:
+        assert _uses(connection.cursor(), create, sql, params)
+
+
+@pytest.mark.parametrize("name", sorted(EXPECTED))
+def test_live_the_index_of_a_common_statement_is_used(
+    server: Server, connection: Any, name: str
+) -> None:
+    sql, params = mysql_cases.CASES[name]
+    for issue in mysql_index.explain(connection, sql, params):
+        if issue.advice is not None:
+            create = issue.advice.create_sql
+            assert _uses(connection.cursor(), create, sql, params)
 
 
 def test_live_plans_that_differ_between_servers(

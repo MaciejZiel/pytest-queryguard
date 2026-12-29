@@ -14,7 +14,10 @@ from typing import Any
 import pytest
 
 from pytest_queryguard import mysql_index
-from pytest_queryguard.events import ScanIssue
+from pytest_queryguard.events import ScanEvent, ScanIssue
+from pytest_queryguard.messages import make_index_finding
+
+from . import mysql_cases
 
 PLANS = Path(__file__).parent / "fixtures" / "plans"
 SERVERS = ["mysql8", "mariadb11"]
@@ -37,6 +40,9 @@ class FixtureSchema(mysql_index.Schema):
 
     def columns(self, table: str) -> list[str]:
         return list(self.catalog[table]["columns"])
+
+    def types(self, table: str) -> dict[str, mysql_index.ColumnType]:
+        return {}  # not recorded
 
     def leading(self, table: str) -> frozenset[str]:
         return frozenset(self.catalog[table]["leading"])
@@ -89,9 +95,8 @@ EXPECTED: dict[str, list[tuple[str, str, str, str | None]]] = {
     "subquery_in": [("orders", "filter", SCAN, ix("orders", "total"))],
     "derived_table": [("orders", "filter", SCAN, ix("orders", "total"))],
     "cte": [("orders", "filter", SCAN, ix("orders", "total"))],
-    # index hints are not table aliases
-    "index_hint": [("orders", "filter", SCAN, ix("orders", "customer_id"))],
     # no usable columns: the generic hint
+    "index_hint": [("orders", "filter", SCAN, None)],  # not read as a table alias
     "or_two_columns": [("orders", "filter", SCAN, None)],
     "union_same_table": [("orders", "filter", SCAN, None)],
     "function_of_column": [("customers", "filter", SCAN, None)],
@@ -312,6 +317,11 @@ def test_display_sql_shows_placeholders_as_question_marks() -> None:
         ("Orders", "`Orders`"),
         ("order", "`order`"),
         ("key", "`key`"),
+        ("groups", "`groups`"),
+        ("system", "`system`"),
+        ("condition", "`condition`"),
+        ("returning", "`returning`"),  # MariaDB only
+        ("status", "status"),
         ("a b", "`a b`"),
         ("a`b", "`a``b`"),
         ("naïve", "`naïve`"),
@@ -419,3 +429,65 @@ def test_an_unbuffered_user_cursor_is_left_alone() -> None:
     assert mysql_index._unbuffered(Cursor())
     assert mysql_index._unbuffered(Adapted())
     assert not mysql_index._unbuffered(object())
+
+
+# --- would the server run the suggestion and use the index? ---
+
+
+class AdviceSchema(FixtureSchema):
+    """The tables of mysql_cases.ADVICE, with the types of their columns."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            {
+                name: {"table": name, "columns": [*types], "leading": ["id"]}
+                for name, types in mysql_cases.ADVICE_TYPES.items()
+            }
+        )
+
+    def columns(self, table: str) -> list[str]:
+        names = {"order id": "Order Id"}
+        return [names.get(c, c) for c in super().columns(table)]
+
+    def types(self, table: str) -> dict[str, mysql_index.ColumnType]:
+        types = mysql_cases.ADVICE_TYPES[table]
+        return {name: mysql_index.ColumnType(*kind) for name, kind in types.items()}
+
+
+def check_advice(name: str, issues: list[ScanIssue]) -> str | None:
+    """Compare the finding with the case; the CREATE INDEX, if it has one."""
+    expected = mysql_cases.ADVICE[name][2]
+    (issue,) = issues
+    message = make_index_finding(ScanEvent(issue, "SELECT 1", None)).message
+    if issue.advice is None:
+        assert "CREATE INDEX" not in message
+        if expected is None:
+            assert "add an index that matches this condition" in message
+        else:
+            assert expected == mysql_cases.CONVERTED
+            assert expected in message
+        return None
+    create = issue.advice.create_sql
+    assert create.partition(" ON ")[2] == expected
+    return create
+
+
+@pytest.mark.parametrize("name", sorted(mysql_cases.ADVICE))
+def test_only_an_index_the_server_can_use_is_suggested(name: str) -> None:
+    sql = mysql_cases.advice_sql(name)
+    plan = {
+        "SELECT x": [_row(table="u", type="const"), _row(table="x")],
+        "SELECT i": [_row(table="usage")],
+    }
+    rows = plan.get(sql[:8], [_row(table="advice")])
+    parameters = mysql_cases.ADVICE[name][1]
+    issues = mysql_index.analyse(rows, sql, AdviceSchema(), parameters=parameters)
+    check_advice(name, issues)
+
+
+def test_named_parameters_keep_the_suggestion() -> None:
+    # which value belongs to which comparison is not known
+    sql = "SELECT id FROM advice WHERE phone = %(phone)s"
+    rows = [_row(table="advice")]
+    (issue,) = mysql_index.analyse(rows, sql, AdviceSchema(), parameters={"phone": 7})
+    assert issue.advice is not None
