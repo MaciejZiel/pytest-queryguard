@@ -19,6 +19,18 @@ QUOTED = r"""
 """
 
 
+# The minus sign of a negative number, not of a subtraction: what is before it
+# cannot end an operand. For text whose whitespace is collapsed.
+MINUS_SIGN = (
+    r"(?:(?<=[=<>(,])|(?<=[=<>(,] )"
+    + "".join(
+        rf"|(?<=\b{word} )"
+        for word in ("SELECT", "BETWEEN", "AND", "OR", "NOT", "WHEN", "THEN", "ELSE")
+    )
+    + r")-"
+)
+
+
 def skip_prefix(sql: str, start: int = 0) -> int | None:
     """Index after leading whitespace, parentheses and comments, in linear time.
 
@@ -64,7 +76,16 @@ def is_write(sql: str) -> bool:
 _PREFIX_STARTS = frozenset("-/(")
 
 
-_QUOTED = re.compile(QUOTED, re.VERBOSE | re.DOTALL)
+# Also MySQL's `name` and SQL Server's [name], which may hold -- or a quote; not
+# the values of an ARRAY[?, ?].
+_QUOTED = re.compile(
+    QUOTED
+    + r"""
+    | `[^`]*`
+    | \[[A-Za-z_][^\]?%:$()]*\]
+    """,
+    re.VERBOSE | re.DOTALL,
+)
 # A word, a name in backticks or brackets, a parenthesis or another character.
 _SQL_WORD = re.compile(r"[A-Za-z_]\w*|`[^`]*`|\[[^\]]*\]|\S")
 _ALL_WRITE_VERBS = _WRITE_VERBS | {"REPLACE", "MERGE"}
@@ -77,7 +98,7 @@ _NAME_FOLLOWS = frozenset(
 
 def strip_quoted(sql: str, name: str = " ") -> str:
     """The statement without comments, and with ``name`` for each string and
-    each name in double quotes."""
+    each quoted name."""
 
     def blank(match: re.Match[str]) -> str:
         return " " if match[0].startswith(("--", "/*")) else name
@@ -96,6 +117,14 @@ def write_verb(sql: str) -> str | None:
     first = first_word(sql)
     if first != "WITH":
         return first if first in _ALL_WRITE_VERBS else None
+    main, inside = with_verbs(sql)
+    return main if main in _ALL_WRITE_VERBS else inside
+
+
+@functools.lru_cache(maxsize=2048)
+def with_verbs(sql: str) -> tuple[str | None, str | None]:
+    """The verb of the statement after the common table expressions of a WITH,
+    and that of the first write inside them; None for one that is not there."""
     text = strip_quoted(sql[skip_prefix(sql) or 0 :], " ? ")
     depth, previous = 0, ""
     body = False  # inside the parentheses of AS (...), at depth 1
@@ -110,10 +139,8 @@ def write_verb(sql: str) -> str | None:
         elif word == ")":
             depth -= 1
         elif depth == 0 and previous not in _NAME_FOLLOWS:
-            if word in _ALL_WRITE_VERBS:
-                return word
-            if word == "SELECT":
-                break
+            if word == "SELECT" or word in _ALL_WRITE_VERBS:
+                return word, inside
         elif depth == 1 and body:
             if previous == "(" and word == "WITH":
                 nested = True
@@ -125,7 +152,7 @@ def write_verb(sql: str) -> str | None:
             elif word == "SELECT":
                 body = False
         previous = word
-    return inside
+    return None, inside
 
 
 def is_other_write(sql: str) -> bool:

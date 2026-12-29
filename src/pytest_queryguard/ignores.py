@@ -5,6 +5,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 
+from .baseline import current_label
 from .findings import (
     KIND_CARTESIAN_LOAD,
     KIND_COLUMN_LOAD,
@@ -97,9 +98,13 @@ def label_matches(
     The pattern matches as ``fnmatch`` (case-sensitive) or written out
     exactly, and for a ``missing-index`` finding (``table`` is its schema and
     table) as any spelling of the table name. The marker, the ini option and
-    ``ignore(label=...)`` all match labels with it.
+    ``ignore(label=...)`` all match labels with it. A statement as 1.5.0 wrote
+    it matches too (``baseline.current_label``).
     """
     if label == pattern or fnmatchcase(label, pattern):
+        return True
+    current = current_label(pattern)
+    if current != pattern and (label == current or fnmatchcase(label, current)):
         return True
     # A table is also matched by any spelling of its name (bare, schema
     # qualified, quoted or not), as in queryguard_index_ignore_tables.

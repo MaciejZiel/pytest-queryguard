@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import importlib.metadata
 import json
-import re
 from pathlib import Path
 from typing import Any
 
@@ -35,7 +34,7 @@ from .baseline import key
 from .collector import QueryCollector
 from .fileio import atomic_write_text
 from .findings import Finding, message_text
-from .sqltext import _WORD, QUOTED, is_transaction_control, skip_prefix
+from .sqltext import _WORD, is_transaction_control, skip_prefix, with_verbs
 
 FORMAT_VERSION = 1
 
@@ -46,8 +45,6 @@ _VERBS = {
     "UPDATE": "update",
     "DELETE": "delete",
 }
-_QUOTED = re.compile(QUOTED, re.VERBOSE | re.DOTALL)
-_MAIN_VERBS = frozenset(("SELECT", "INSERT", "UPDATE", "DELETE"))
 
 # node id -> entry
 Tests = dict[str, dict[str, Any]]
@@ -61,30 +58,14 @@ def verb(sql: str) -> str:
         return "other"
     first = word[0].upper()
     if first == "WITH":
-        return _with_verb(sql)
+        # the statement after the WITH, not the ones in its parentheses:
+        # WITH moved AS (DELETE ... RETURNING *) INSERT INTO b ... is an insert
+        main = with_verbs(sql)[0]
+        return "select" if main is None else _VERBS.get(main, "other")
     found = _VERBS.get(first)
     if found is not None:
         return found
     return "transaction" if is_transaction_control(sql) else "other"
-
-
-def _with_verb(sql: str) -> str:
-    """The verb of the statement after a WITH: the first verb outside parentheses.
-
-    ``WITH moved AS (DELETE ... RETURNING *) INSERT INTO b SELECT ...`` is an
-    insert; the statements of the CTEs are inside parentheses.
-    """
-    text = _QUOTED.sub(" ", sql)
-    depth = 0
-    for match in re.finditer(r"[()]|[A-Za-z]+", text):
-        token = match[0]
-        if token == "(":
-            depth += 1
-        elif token == ")":
-            depth = max(depth - 1, 0)
-        elif depth == 0 and token.upper() in _MAIN_VERBS:
-            return _VERBS[token.upper()]
-    return "select"
 
 
 def _entry(tests: Tests, nodeid: str) -> dict[str, Any]:

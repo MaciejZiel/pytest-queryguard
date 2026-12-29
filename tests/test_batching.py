@@ -414,3 +414,142 @@ def test_a_long_unclosed_list_of_pairs_is_read_in_linear_time() -> None:
     start = time.perf_counter()
     normalize(sql)
     assert time.perf_counter() - start < 2
+
+
+# = ANY (array): PostgreSQL, one parameter that holds the whole list
+
+
+ANY_SQL = [
+    "SELECT id FROM t WHERE kind = %s AND id = ANY(%s)",
+    "SELECT id FROM t WHERE kind = $1 AND id = ANY ($2::INTEGER[])",
+    "SELECT id FROM t WHERE kind = %s AND id = ANY (CAST(%s::INTEGER[] AS INTEGER[]))",
+]
+
+
+def _array_runs(sql: str, size: int, step: int) -> list[tuple[str, object]]:
+    return [
+        (sql, ("x", list(range(start, start + size))))
+        for start in range(0, 6 * step, step)
+    ]
+
+
+@pytest.mark.parametrize("sql", ANY_SQL)
+def test_chunked_arrays_are_not_reported(sql: str) -> None:
+    runs = _array_runs(sql, MIN_CHUNK, MIN_CHUNK)
+    assert _repeats(_collector(runs)) == []
+    assert _repeats(_collector([*runs, (sql, ("x", [9999]))])) == []
+
+
+@pytest.mark.parametrize("sql", ANY_SQL)
+def test_arrays_that_are_no_chunks_are_reported(sql: str) -> None:
+    assert len(_repeats(_collector(_array_runs(sql, 3, 3)))) == 1  # short
+    overlapping = _array_runs(sql, MIN_CHUNK, MIN_CHUNK - 1)
+    assert len(_repeats(_collector(overlapping))) == 1
+    runs = _array_runs(sql, MIN_CHUNK, MIN_CHUNK)
+    other_filter = [(sql, (i, params[1])) for i, (_, params) in enumerate(runs)]  # type: ignore[index]
+    assert len(_repeats(_collector(other_filter))) == 1
+
+
+@pytest.mark.parametrize("operator", ["!=", "<>", ">=", "<=", "<", ">", "~*"])
+def test_an_any_that_is_not_equality_is_reported(operator: str) -> None:
+    sql = f"SELECT id FROM t WHERE kind = %s AND id {operator} ANY(%s)"
+    runs = _array_runs(sql, MIN_CHUNK, MIN_CHUNK)
+    assert len(_repeats(_collector(runs))) == 1
+
+
+def test_an_array_compared_another_way_is_reported() -> None:
+    runs = _array_runs(
+        "SELECT id FROM t WHERE kind = %s AND tags @> %s", MIN_CHUNK, MIN_CHUNK
+    )
+    assert len(_repeats(_collector(runs))) == 1
+    # an array written as a string, as some drivers want it, cannot be read
+    text = [(ANY_SQL[0], ("x", f"{{{i},{i + 1}}}")) for i in range(6)]
+    assert len(_repeats(_collector(text))) == 1
+
+
+# The same chunk, or one chunk each, in two lists of a statement
+
+
+TWO_LISTS = "SELECT id FROM msg WHERE sender IN ({0}) OR receiver IN ({0})"
+
+
+def _two_list_runs(
+    size: int, first_step: int, second_step: int, second_start: int = 0
+) -> list[tuple[str, object]]:
+    sql = TWO_LISTS.format(", ".join("?" * size))
+    runs: list[tuple[str, object]] = []
+    for i in range(6):
+        a, b = i * first_step, second_start + i * second_step
+        runs.append((sql, (*range(a, a + size), *range(b, b + size))))
+    return runs
+
+
+def test_chunks_in_two_lists_are_not_reported() -> None:
+    size = MIN_CHUNK
+    assert _repeats(_collector(_two_list_runs(size, size, size))) == []
+    assert _repeats(_collector(_two_list_runs(size, size, size, 9000))) == []
+
+
+def test_two_lists_of_which_one_is_no_chunk_are_reported() -> None:
+    size = MIN_CHUNK
+    assert len(_repeats(_collector(_two_list_runs(3, 3, 3)))) == 1  # short
+    overlapping = _two_list_runs(size, size, size - 1)
+    assert len(_repeats(_collector(overlapping))) == 1
+    short = ", ".join("?" * 2)
+    sql = f"SELECT id FROM msg WHERE a IN ({', '.join('?' * size)}) AND b IN ({short})"
+    runs = [
+        (sql, (*range(i * size, (i + 1) * size), i * 2, i * 2 + 1)) for i in range(6)
+    ]
+    assert len(_repeats(_collector(runs))) == 1
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "NOT (t.id = ANY(%s))",
+        "NOT id = ANY(%s)",
+        "NOT (a = 1 AND id = ANY(%s))",
+        "NOT lower(id) = ANY(%s)",
+        "lower(id) = ANY(%s)",
+        "a IS NOT NULL AND id = ANY(%s)",  # not told apart
+    ],
+)
+def test_a_negated_any_or_one_of_an_expression_is_reported(condition: str) -> None:
+    sql = f"SELECT id FROM t WHERE kind = %s AND {condition}"
+    runs = _array_runs(sql, MIN_CHUNK, MIN_CHUNK)
+    assert len(_repeats(_collector(runs))) == 1
+
+
+@pytest.mark.parametrize("note", ["/* what? */", "/* 50%s */", "-- ids: ?\n"])
+def test_a_comment_with_a_placeholder_hides_no_loop(note: str) -> None:
+    sql = f"SELECT id {note} FROM t WHERE kind = ?"
+    runs: list[tuple[str, object]] = [(sql, (i,)) for i in range(6)]
+    assert len(_repeats(_collector(runs))) == 1
+
+
+def test_a_comment_in_the_text_leaves_chunks_alone() -> None:
+    runs = [
+        (sql.replace("SELECT", "SELECT /* report */"), params)
+        for sql, params in _chunks(range(MIN_CHUNK * 6), MIN_CHUNK)
+    ]
+    assert _repeats(_collector(runs)) == []
+
+
+def test_a_statement_is_read_once() -> None:
+    # a statement with 500 parameters takes half a millisecond to read
+    from pytest_queryguard import baseline, detectors, sqltext
+
+    sql = f"SELECT id FROM t WHERE id IN ({', '.join('?' * 500)})"
+    for read in (
+        detectors._layout,
+        detectors._value_rows,
+        detectors._is_bulk_update,
+        detectors.normalize,
+        sqltext.write_verb,
+        baseline.portable_sql,
+        baseline.current_label,
+    ):
+        read.cache_clear()
+        read(sql)
+        read(sql)
+        assert read.cache_info().hits == 1, read.__name__

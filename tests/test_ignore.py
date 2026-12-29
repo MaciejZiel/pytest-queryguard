@@ -10,7 +10,13 @@ from pytest_queryguard.findings import (
     KIND_REPEAT,
     Finding,
 )
-from pytest_queryguard.ignores import IgnoreRule, apply_rules, parse_rule, parse_rules
+from pytest_queryguard.ignores import (
+    IgnoreRule,
+    apply_rules,
+    label_matches,
+    parse_rule,
+    parse_rules,
+)
 
 # pytester runs sessions in-process, so the outer plugin sees their queries too.
 pytestmark = pytest.mark.allow_nplusone
@@ -752,3 +758,31 @@ def test_an_ignore_block_around_the_library_call_leaves_it_out(
 ) -> None:
     library.makepyfile(test_a=LIBRARY_TEST_IN_BLOCK)
     library.runpytest().assert_outcomes(passed=1)
+
+
+@pytest.mark.parametrize(
+    ("old", "label"),
+    [
+        ("SELECT a FROM t WHERE a = -?", "SELECT a FROM t WHERE a = ?"),
+        ("*WHERE a = -?*", "SELECT a FROM t WHERE a = ? LIMIT ?"),
+        ("*WHERE a BETWEEN -? AND -?", "SELECT a FROM t WHERE a BETWEEN ? AND ?"),
+        ("*WHERE a IN (-?, ?)", "SELECT a FROM t WHERE a IN (...)"),
+        ("*WHERE (a, b) IN ((?, ?), (?, ?))", "SELECT a FROM t WHERE (a, b) IN (...)"),
+        (
+            "*WHERE (a, b) IN ((%s, %s), (%s, %s))",
+            "SELECT a FROM t WHERE (a, b) IN (...)",
+        ),
+        (
+            "*WHERE (a, b) IN ((?::INTEGER, ?::VARCHAR(?)))",
+            "SELECT a FROM t WHERE (a, b) IN (...)",
+        ),
+    ],
+)
+def test_a_label_as_1_5_0_wrote_it_still_matches(old: str, label: str) -> None:
+    assert label_matches(old, label)
+    assert label_matches(label, label)
+    assert not label_matches(old, label.replace("WHERE", "WHERE x AND"))
+
+
+def test_a_subtraction_in_a_pattern_is_kept() -> None:
+    assert not label_matches("*WHERE a - ? = b", "SELECT a FROM t WHERE a ? = b")

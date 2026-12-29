@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from django.db import connection, connections, transaction
+from django.db.models import Case, When
 
 from pytest_queryguard import QueryBudgetExceeded, record_queries
 from pytest_queryguard.detectors import RepeatFinding, WriteLoopFinding
@@ -147,6 +148,26 @@ def test_bulk_update_in_batches_is_one_unit() -> None:
     with measure() as collector:
         Book.objects.bulk_update(books, ["pages"], batch_size=1)
     assert detections(collector, write_loop_threshold=2) == []
+
+
+def test_bulk_update_per_chunk_is_no_write_loop() -> None:
+    books = list(Book.objects.all()[:4])
+    with measure() as collector:
+        for start in (0, 2):
+            Book.objects.bulk_update(books[start : start + 2], ["pages", "title"])
+    assert detections(collector, write_loop_threshold=2) == []
+
+
+def test_an_update_of_one_row_with_a_case_is_a_write_loop() -> None:
+    books = list(Book.objects.all()[:4])
+    with measure() as collector:
+        for book in books:
+            Book.objects.filter(pk=book.pk, pages__in=[1, 2]).update(
+                pages=Case(When(pages=1, then=2), When(pages=2, then=3))
+            )
+    (finding,) = detections(collector, write_loop_threshold=2)
+    assert isinstance(finding, WriteLoopFinding)
+    assert finding.count == 4
 
 
 def test_a_cascade_delete_is_one_unit() -> None:

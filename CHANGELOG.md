@@ -21,12 +21,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `write-loop` rule counts the rows of a multi-row `INSERT` into a table with
   a column named `values`. It took the column for the `VALUES` list, so
   statements of 100 rows each were reported as written "one row at a time".
+- The `write-loop` rule no longer reports code that calls Django's
+  `bulk_update()` once per chunk, or `bulk_create()` on PostgreSQL (Django 5.2
+  and newer send the rows as arrays), as writing "one row at a time".
 - `IN` lists of tuples (`tuple_(T.a, T.b).in_(pairs)`, a composite key) are read
   as `IN` lists of plain values are. Statements with lists of different lengths
   counted as different statements, so a loop over them was not found; and the
   chunks of one long list were reported as a repeated statement. The label of a
-  finding ends in `IN (...)` instead of every pair; baseline entries written
-  before still match.
+  finding ends in `IN (...)` instead of every pair; baseline entries and
+  ignores written before still match.
+- Chunks of keys that a statement names twice (`sender IN (...) OR receiver IN
+  (...)`, or both sides of a `UNION`) are left alone, as chunks in one list are.
+- Chunks sent as PostgreSQL arrays (`WHERE id = ANY(%s)` with 500 keys at a time)
+  are left alone, as chunks in an `IN` list are.
+- A statement with a negative number in its text (`WHERE id = -4`, from an
+  f-string or `literal_execute=True`) has the shape of the same statement with a
+  positive one. They counted apart, so a loop over both could stay below the
+  threshold. Baseline entries and ignores written before still match.
+- `by_verb` in the `--queryguard-json` file counts a `WITH` whose table expression
+  is named like a verb (`WITH ..., delete AS (...) SELECT`) by its own verb, and
+  a `MERGE` behind a `WITH` as `other`, as a plain `MERGE` is.
+- The `write-loop` rule counts the rows of MySQL's `VALUES ROW(...), ROW(...)`.
 
 ## [1.5.0] - 2026-12-25
 

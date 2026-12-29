@@ -15,7 +15,9 @@ import pytest
 
 from pytest_queryguard import baseline
 from pytest_queryguard.baseline import portable, portable_sql, portable_table
+from pytest_queryguard.detectors import normalize
 from pytest_queryguard.findings import Finding
+from pytest_queryguard.ignores import label_matches
 
 pytestmark = pytest.mark.allow_nplusone
 
@@ -104,6 +106,11 @@ def test_one_statement_has_one_label_everywhere(sql: str) -> None:
                 "((%(p_1)s::INTEGER, %(p_2)s::VARCHAR(?)))"
             ),
             "SELECT count(*) FROM t WHERE (t.a, t.b) IN (...)",
+        ),
+        # a negative literal, whose minus labels kept up to 1.5.0
+        (
+            "SELECT count(*) FROM t WHERE t.a = -? AND t.b - ? > -?",
+            "SELECT count(*) FROM t WHERE t.a = ? AND t.b - ? > ?",
         ),
         # a schema named like a table: only the qualifier goes
         ("SELECT auth.auth.id FROM auth.auth", "SELECT auth.id FROM auth"),
@@ -616,3 +623,32 @@ def test_a_list_spelled_out_by_an_old_label_is_collapsed(values: str) -> None:
 )
 def test_other_parentheses_are_kept(sql: str) -> None:
     assert portable_sql(sql) == sql
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT a/* note */FROM t WHERE a = ?",
+        "SELECT /* app:web */ a FROM t WHERE a = ?",
+        "SELECT a FROM [x--y] WHERE b = ?",
+        "/* ping */",
+        "-- ping",
+    ],
+)
+def test_a_comment_stays_in_the_label(sql: str) -> None:
+    # as in 1.5.0, so that baselines and ignores with a comment still match
+    assert normalize(sql) == sql
+    assert portable_sql(sql) == sql
+    assert label_matches(sql, normalize(sql))
+
+
+def test_comment_marks_in_a_name_or_a_string_cut_nothing_off() -> None:
+    assert normalize("SELECT a FROM `x--y` WHERE b = 1") == (
+        "SELECT a FROM `x--y` WHERE b = ?"
+    )
+    assert portable_sql("SELECT a FROM `x--y` WHERE b = ?") == (
+        'SELECT a FROM "x--y" WHERE b = ?'
+    )
+    assert normalize(r"SELECT a FROM t WHERE b = 'it\'s -- x' AND c = 1").endswith(
+        "AND c = ?"
+    )

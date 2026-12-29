@@ -30,7 +30,7 @@ from typing import Any
 
 from .fileio import atomic_write_text
 from .findings import KIND_MISSING_INDEX, KIND_REPEAT, KIND_WRITE_LOOP, Finding
-from .sqltext import QUOTED
+from .sqltext import MINUS_SIGN, QUOTED
 
 SCHEMA_VERSION = 1
 
@@ -56,13 +56,19 @@ _PARAMETER = re.compile(
 )
 # An IN list. A label written by 1.5.0 or older spells out a list of tuples, or
 # one with a negative number, with the spacing of the statement.
-_LISTED = r"(?:-\s*)?(?:\?|CAST\s*\(\s*(?:-\s*)?\?\s+AS\s[^()]*(?:\([^()]*\)[^()]*)?\))"
+_BOUND = r"(?:-\s*)?(?:%\(\w+\)s|%s|(?<![:\w]):[A-Za-z_]\w*|\?)"
+_LISTED = (
+    rf"(?:{_BOUND}(?:{_CAST})?"
+    rf"|CAST\s*\(\s*{_BOUND}\s+AS\s[^()]*(?:\([^()]*\)[^()]*)?\))"
+)
 _LISTED_ROW = rf"\(\s*{_LISTED}(?:\s*,\s*{_LISTED})*\s*\)"
 _IN_LISTED = re.compile(
     rf"\bIN\s*(?:{_LISTED_ROW}"
     rf"|\(\s*(?:VALUES\s*)?{_LISTED_ROW}(?:\s*,\s*{_LISTED_ROW})*\s*\))",
     re.IGNORECASE,
 )
+# A label written by 1.5.0 or older keeps the minus sign of a negative literal.
+_NEGATIVE = re.compile(rf"{MINUS_SIGN}\?", re.IGNORECASE)
 # A quoted identifier: "name" (standard) or `name` (MySQL). String literals
 # are already "?" in a normalized statement.
 _QUOTED = re.compile(r'"((?:[^"]|"")*)"|`((?:[^`]|``)*)`')
@@ -287,6 +293,16 @@ def _drop_column_alias(match: re.Match[str], renamed: dict[str, str]) -> str:
     return match.group()  # an alias the code wrote, or a CAST(t.c AS type)
 
 
+@functools.lru_cache(maxsize=512)
+def current_label(label: str) -> str:
+    """A label, or a pattern for one, as this version writes it.
+
+    1.5.0 and older kept the minus sign of a negative number and spelled out a
+    list of tuples; an ignore copied from their report must still match.
+    """
+    return _IN_LISTED.sub("IN (...)", _NEGATIVE.sub("?", label))
+
+
 @functools.lru_cache(maxsize=2048)
 def portable_sql(sql: str) -> str:
     """A normalized statement as a label that depends on no database or column.
@@ -302,7 +318,8 @@ def portable_sql(sql: str) -> str:
 
 def _portable_names(sql: str) -> str:
     """The statement without schemas, quotes, placeholder style and 2.0 labels."""
-    text = _IN_LISTED.sub("IN (...)", _PARAMETER.sub("?", sql))
+    text = _NEGATIVE.sub("?", _PARAMETER.sub("?", sql))
+    text = _IN_LISTED.sub("IN (...)", text)
     text = _QUOTED.sub(_unquote, text)
     chains = list(_DOTTED.finditer(text))
     schemas: set[str] = set()

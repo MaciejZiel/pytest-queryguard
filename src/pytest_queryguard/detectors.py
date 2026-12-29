@@ -28,6 +28,7 @@ from .findings import (
     KIND_WRITE_LOOP,
 )
 from .sqltext import (
+    MINUS_SIGN,
     is_schema_change,
     is_transaction_control,
     strip_quoted,
@@ -35,8 +36,10 @@ from .sqltext import (
 )
 
 _STRING = re.compile(r"'(?:[^']|'')*'")
-_NUMBER = re.compile(r"(?<![\w.])\d+(?:\.\d+)?(?![\w.])")
-_PLACEHOLDER = r"""\?|%s|%\(\w+\)s|:\w+|\$\d+|\d+(?:\.\d+)?|'(?:[^']|'')*'"""
+_NUMBER = re.compile(
+    rf"(?:{MINUS_SIGN})?(?<![\w.])\d+(?:\.\d+)?(?![\w.])", re.IGNORECASE
+)
+_PLACEHOLDER = r"""\?|%s|%\(\w+\)s|:\w+|\$\d+|-?\d+(?:\.\d+)?|'(?:[^']|'')*'"""
 # A type name as drivers render it: INTEGER, DOUBLE PRECISION, VARCHAR(20)[],
 # TIMESTAMP(3) WITH TIME ZONE, public.mood, "Sales"."Mood".
 _NAME = r'(?:"(?:[^"]|"")+"|[A-Za-z_]\w*)'
@@ -95,6 +98,13 @@ _BEFORE_LIMIT_COUNT = re.compile(
 )
 _BEFORE_LIMIT_ONLY = re.compile(r"\bLIMIT\s*$", re.IGNORECASE)
 _COMMA_NEXT = re.compile(r"\s*,")
+# PostgreSQL's list in one array parameter: id = ANY(%s), ANY (CAST($1 AS ...)).
+# Only a plain column, and never in a statement with a NOT (_layout).
+_ANY_ARRAY = re.compile(
+    rf"""\b(?:WHERE|AND|OR|ON)\b[\s(]*[\w."]+\s*=\s*ANY\s*\(\s*{_CAST_OPEN}""",
+    re.IGNORECASE,
+)
+_NOT = re.compile(r"\bNOT\b", re.IGNORECASE)
 # LIMIT 4 OFFSET 8 rendered with literal values, and MySQL's LIMIT 8, 4.
 _PAGE_LITERAL = re.compile(
     r"\b(LIMIT|OFFSET)\s+(\d+)\b(?:\s*,\s*(\d+)\b)?", re.IGNORECASE
@@ -724,6 +734,7 @@ def _instance_key(load: ColumnLoadEvent) -> object:
 _VALUES_LIST = re.compile(
     r"(?P<before>\bIN\s*\(\s*|\(\s*|=\s*)?\bVALUES\s*(?=\()", re.IGNORECASE
 )
+_ROW_WORD = re.compile(r"\bROW\s*\(", re.IGNORECASE)  # MySQL's VALUES ROW(...), ...
 _PYFORMAT = re.compile(r"%\(\w+\)s")
 _HAS_BIND = re.compile(r"\?|%s|(?<!:):\w+|\$\d+")
 # WHERE id = and a value; a string is a blank there (strip_quoted).
@@ -737,6 +748,7 @@ _JOINS = {
 }
 
 
+@functools.lru_cache(maxsize=2048)
 def _value_rows(sql: str) -> int:
     """The number of rows a statement writes from its VALUES (1 without one).
 
@@ -746,6 +758,7 @@ def _value_rows(sql: str) -> int:
     table for something else writes one row.
     """
     text = _PYFORMAT.sub("?", strip_quoted(sql))  # its parentheses are no group
+    text = _ROW_WORD.sub("(", text)
     own: list[int] = []
     tables: list[int] = []  # where the list of each table of values starts
     for match in _VALUES_LIST.finditer(text):
@@ -768,6 +781,46 @@ def _value_rows(sql: str) -> int:
         if joins is None or (written_from and _HAS_BIND.search(text, start, end)):
             rows = max(rows, count)
     return rows
+
+
+# The two statements in which Django writes several rows without VALUES:
+# bulk_create() on PostgreSQL, whose parameters start with one array per column,
+_BULK_CREATE = re.compile(
+    r"\s*INSERT INTO \S+ \([^()]*\) SELECT \* FROM UNNEST\(", re.IGNORECASE
+)
+# and bulk_update(), a CASE branch per key of a WHERE that is only an IN list.
+_BULK_UPDATE_KEYS = re.compile(r"""\bWHERE\s+([\w."`]+)\s+$""", re.IGNORECASE)
+
+
+@functools.lru_cache(maxsize=2048)
+def _is_bulk_update(sql: str) -> bool:
+    if not sql.startswith("UPDATE "):
+        return False
+    lists = list(_IN_LIST.finditer(sql))
+    if not lists or sql[lists[-1].end() :].strip():
+        return False
+    column = _BULK_UPDATE_KEYS.search(sql[: lists[-1].start()])
+    keys = lists[-1][0].count(",") + 1
+    return (
+        column is not None and keys > 1 and sql.count(f"WHEN ({column[1]} = ") >= keys
+    )
+
+
+def _writes_several_rows(stmt: StatementEvent) -> bool:
+    """Whether one statement carries the values of several rows: in its VALUES
+    (_value_rows), or as Django's ``bulk_create()`` and ``bulk_update()`` write
+    them. Any other statement counts as one row, so a loop over it is reported.
+    """
+    if _value_rows(stmt.sql) > 1 or _is_bulk_update(stmt.sql):
+        return True
+    values = stmt.parameters
+    return (
+        _BULK_CREATE.match(stmt.sql) is not None
+        and isinstance(values, (list, tuple))
+        and bool(values)
+        and isinstance(values[0], (list, tuple))
+        and len(values[0]) > 1
+    )
 
 
 def _rows_from(sql: str, start: int) -> tuple[int, int]:
@@ -815,16 +868,17 @@ def _write_loop_findings(
 ) -> list[WriteLoopFinding]:
     """The same write, one row per statement, from one line.
 
-    ``executemany`` and multi-row ``VALUES`` statements are already batched,
-    so they are never counted, nor are the chunks of one list of keys
-    (``DELETE ... WHERE id IN (...)``, see _partitions). The statements of one
-    ORM flush count as one: SQLAlchemy sent them as it had to.
+    ``executemany`` and statements that carry several rows
+    (_writes_several_rows) are already batched, so they are never counted, nor
+    are the chunks of one list of keys (``DELETE ... WHERE id IN (...)``, see
+    _partitions). The statements of one ORM flush count as one: SQLAlchemy
+    sent them as it had to.
     """
     groups: dict[tuple[str, object], list[StatementEvent]] = {}
     for stmt in _side(collector.statements, test_code):
         if stmt.executemany or write_verb(stmt.sql) is None:
             continue
-        if _value_rows(stmt.sql) > 1:
+        if _writes_several_rows(stmt):
             continue
         site = stmt.callsite
         where = None if site is None else (site.filename, site.lineno)
@@ -986,6 +1040,7 @@ def _paginates(sql: str) -> bool:
 
 
 _PLAIN, _LIMIT_ROLE, _OFFSET_ROLE, _RANGE_ROLE = "plain", "limit", "offset", "range"
+_ARRAY_ROLE = "array"
 
 
 @functools.lru_cache(maxsize=512)
@@ -996,8 +1051,8 @@ def _layout(
 
     Returns the text with ``IN`` lists collapsed and literal ``LIMIT`` and
     ``OFFSET`` values masked; one ``(role, key, in_list)`` per parameter: the
-    role (plain, limit, offset or range), the key that finds its value in the
-    driver's parameters, and the number of the ``IN`` list it belongs to (-1
+    role (plain, limit, offset, range or array), the key that finds its value in
+    the driver's parameters, and the number of the ``IN`` list it belongs to (-1
     when none); and for each ``IN`` list its number of rows when it holds
     tuples, 0 when it holds plain values. Literal ``LIMIT`` and ``OFFSET``
     values become parameters with an ``int`` value as key.
@@ -1005,6 +1060,7 @@ def _layout(
     found = list(_IN_LIST.finditer(sql))
     lists = [m.span() for m in found]
     rows = tuple(len(_IN_ROWS.findall(m.group("rows") or "")) for m in found)
+    arrays = set() if _NOT.search(sql) else {m.end() for m in _ANY_ARRAY.finditer(sql)}
     slots: list[tuple[str, object, int]] = []
     position = 0
     for m in _BIND.finditer(sql):
@@ -1034,6 +1090,8 @@ def _layout(
             role = _OFFSET_ROLE if comma else _LIMIT_ROLE
         elif _BEFORE_RANGE.search(tail):
             role = _RANGE_ROLE
+        elif start in arrays:
+            role = _ARRAY_ROLE
         else:
             role = _PLAIN
         slots.append((role, key, in_list))
@@ -1072,7 +1130,8 @@ class _Run:
     cursor: tuple[Any, ...]  # OFFSET values, then range bounds, in text order
     offsets: tuple[Any, ...]
     bounds: tuple[Any, ...]  # the range bounds (keyset cursors) alone
-    # the values of each IN list (repr), a tuple per row in a list of tuples
+    # the values of each IN list (repr), a tuple per row in a list of tuples, and
+    # of each array of an = ANY(...)
     lists: tuple[tuple[object, ...], ...]
 
 
@@ -1103,6 +1162,7 @@ def _run(stmt: StatementEvent) -> _Run | None:
     offsets: list[Any] = []
     bounds: list[Any] = []
     lists: dict[int, list[str]] = {}
+    arrays: list[tuple[object, ...]] = []
     for role, key, in_list in slots:
         value = _value(stmt.parameters, key)
         if value is _MISSING:
@@ -1117,6 +1177,8 @@ def _run(stmt: StatementEvent) -> _Run | None:
         elif role == _RANGE_ROLE:
             cursor.append(value)
             bounds.append(value)
+        elif role == _ARRAY_ROLE and isinstance(value, (list, tuple)):
+            arrays.append(tuple(repr(v) for v in value))
         else:
             plain.append(repr(value))
     return _Run(
@@ -1125,7 +1187,7 @@ def _run(stmt: StatementEvent) -> _Run | None:
         tuple(cursor),
         tuple(offsets),
         tuple(bounds),
-        tuple(_rows(lists[i], rows[i]) for i in sorted(lists)),
+        (*(_rows(lists[i], rows[i]) for i in sorted(lists)), *arrays),
     )
 
 
@@ -1226,9 +1288,11 @@ def _keyset_moved(before: Sequence[Any], after: Sequence[Any]) -> int | None:
 def _partitions(runs: Sequence[_Run]) -> bool:
     """Chunked ``IN``: the runs load slices of one list of keys.
 
-    One ``IN`` list differs from run to run and everything else is the same;
-    the lists do not share a value; and every list has the same size, at least
-    ``MIN_CHUNK``, except one shorter list (the remainder).
+    One ``IN`` list differs from run to run and everything else is the same (or
+    several do, each of them so: the same ids as sender and as receiver); the
+    lists do not share a value; and every list has the same size, at least
+    ``MIN_CHUNK``, except one shorter list (the remainder). The array of an
+    ``= ANY(...)`` is such a list.
     """
     first = runs[0]
     if not first.lists:
@@ -1247,9 +1311,11 @@ def _partitions(runs: Sequence[_Run]) -> bool:
         for i in range(len(first.lists))
         if any(r.lists[i] != first.lists[i] for r in runs)
     ]
-    if len(varying) != 1:
-        return False
-    chunks = [r.lists[varying[0]] for r in runs]
+    return bool(varying) and all(_chunked([r.lists[i] for r in runs]) for i in varying)
+
+
+def _chunked(chunks: Sequence[tuple[object, ...]]) -> bool:
+    """Whether the lists are the chunks of one longer list, see _partitions."""
     size = max(len(c) for c in chunks)
     if size < MIN_CHUNK or sum(len(c) != size for c in chunks) > 1:
         return False
@@ -1270,7 +1336,7 @@ def _batching(stmts: Sequence[StatementEvent]) -> bool:
         return False
     sql = stmts[0].sql
     pages = _paginates(sql)
-    if not pages and _IN_LIST.search(sql) is None:
+    if not (pages or _IN_LIST.search(sql) or _ANY_ARRAY.search(sql)):
         return False
     try:
         runs = []

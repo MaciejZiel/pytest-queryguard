@@ -291,11 +291,14 @@ The runs of one shape are **pagination** when all of these hold:
 
 The runs are a **chunked `IN` load** when all of these hold:
 
-- one `IN` list changes from run to run and everything else is the same;
+- one `IN` list changes from run to run and everything else is the same. When
+  several change (`sender IN (...) OR receiver IN (...)`), each of them has to
+  meet the next two conditions;
 - the lists share no value: together they partition one list of keys;
 - every list has the same length, at least 50 values, except one shorter list
   (the remainder, in any position). In a list of tuples each tuple is one
-  value.
+  value. PostgreSQL's `id = ANY(...)` with an array parameter (a Python list or
+  tuple) is read the same way, in a statement without a `NOT`.
 
 The minimum of 50 is there because per-item lists are short: the two
 addresses of an order, a customer's ten orders. A helper called with each
@@ -370,11 +373,12 @@ Off by default. With `queryguard_write_loop_threshold` set (for example `5`),
 the same `INSERT`, `UPDATE` or `DELETE` shape, one row per statement, run that
 many times from one source line is reported, with a hint to write the rows
 together (`session.add_all()` and one flush, or
-`session.execute(insert(Model), rows)`). `executemany` and multi-row `VALUES`
-statements are already batched and never counted, and neither are the chunks of
-one list of keys (`DELETE ... WHERE id IN (...)` with 50 or more keys each, by
-the rules of [Pagination and chunks](#pagination-and-chunks)). `REPLACE`,
-`MERGE` and a write behind a `WITH` count as writes too. The statements of one ORM
+`session.execute(insert(Model), rows)`). `executemany` and statements that
+carry several rows are already batched and never counted: a multi-row `VALUES`,
+and the statements of Django's `bulk_create()` and `bulk_update()`. Neither are
+the chunks of one list of keys (`DELETE ... WHERE id IN (...)` with 50 or more
+keys each, by the rules of [Pagination and chunks](#pagination-and-chunks)).
+`REPLACE`, `MERGE` and a write behind a `WITH` count as writes too. The statements of one ORM
 flush count as one: on a dialect without `insertmanyvalues`, `session.add_all()`
 and one `flush()` still send one `INSERT` per row, and that is not a loop in
 your code. A `flush()` or `commit()` per row, which is, is reported. The flush

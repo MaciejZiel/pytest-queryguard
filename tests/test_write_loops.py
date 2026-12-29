@@ -589,3 +589,133 @@ def test_without_flush_detection_the_old_behavior_remains(
         session.flush()
     with pytest.raises(NPlusOneDetected, match="the same INSERT ran 6 times"):
         log.assert_no_nplusone(write_loop_threshold=5)
+
+
+# -------------------------- several rows per statement, other than with VALUES
+
+
+def _runs(sql: str, params: list[object]) -> list[StatementEvent]:
+    return [StatementEvent(sql, SITE, None, parameters=p) for p in params]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        # Django's bulk_create() on PostgreSQL, since 5.2
+        "INSERT INTO t (a, b) SELECT * FROM UNNEST((%s)::integer[], (%s)::text[])",
+        (
+            'INSERT INTO "t" ("a", "b") SELECT * FROM UNNEST((%s)::integer[], '
+            '(%s)::varchar[]) ON CONFLICT DO NOTHING RETURNING "t"."id"'
+        ),
+    ],
+)
+def test_the_rows_of_an_unnest_are_already_batched(sql: str) -> None:
+    assert _loops(_runs(sql, [([i, i + 1], ["a", "b"]) for i in range(6)])) == []
+    # one row per statement is a loop
+    assert len(_loops(_runs(sql, [([i], ["a"]) for i in range(6)]))) == 1
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "INSERT INTO t (id, tags) VALUES (%s, %s)",
+        "INSERT INTO t (org, tags) SELECT %s, array_agg(x) FROM unnest(%s) AS x",
+        "UPDATE t SET a = 1 WHERE id = %s AND k IN (SELECT unnest(%s))",
+        "WITH k AS (SELECT unnest(%s) AS v) UPDATE t SET a = 1 WHERE id = %s",
+        "INSERT INTO t (id) SELECT %s WHERE 1 IN (SELECT unnest(%s))",
+        "INSERT INTO t (id) SELECT %s WHERE 1 IN ( SELECT unnest(%s))",
+        "INSERT INTO t (id) SELECT %s WHERE 1 IN (SELECT x FROM unnest(%s) AS x)",
+        "INSERT INTO t (id) SELECT %s FROM u WHERE u.k = ANY (SELECT unnest(%s))",
+        "INSERT INTO t (id) SELECT %s FROM u JOIN unnest(%s) AS k ON k = u.k",
+        "INSERT INTO t (id) SELECT %s FROM u, unnest(%s) AS k WHERE k = u.k",
+        "DELETE FROM t WHERE id = %s AND EXISTS (SELECT 1 FROM unnest(%s) AS x)",
+        "DELETE FROM t WHERE org = %s OR k IN (SELECT x FROM unnest(%s) AS x)",
+        "UPDATE t SET a = 1 WHERE t.id = %s AND k = ANY (SELECT unnest(%s))",
+        "UPDATE t SET a = 1 FROM unnest(%s) AS k WHERE t.k = k AND t.id = %s",
+    ],
+)
+def test_an_array_for_something_else_does_not_make_several_rows(sql: str) -> None:
+    array_first = sql.index("unnest") < sql.index("%s") if "unnest" in sql else False
+    params: list[object] = [
+        (["a", "b"], i) if array_first else (i, ["a", "b"]) for i in range(6)
+    ]
+    assert len(_loops(_runs(sql, params))) == 1
+
+
+@pytest.mark.parametrize(
+    ("sql", "params"),
+    [
+        ("INSERT INTO t (id, tags) SELECT unnest(%s), %s", ([1], ["a", "b"])),
+        ("INSERT INTO t (tags, id) SELECT %s, unnest(%s)", (["a", "b"], [1])),
+        ("INSERT INTO t (id, tags) SELECT unnest($2::int[]), $1", (["a", "b"], [1])),
+        (
+            "INSERT INTO t (id, tags) SELECT unnest(%(ids)s), %(tags)s",
+            {"ids": [1], "tags": ["a", "b"]},
+        ),
+    ],
+)
+def test_only_the_arrays_inside_the_unnest_are_rows(sql: str, params: object) -> None:
+    assert len(_loops(_runs(sql, [params] * 6))) == 1
+
+
+CASE = "UPDATE t SET a = CASE {} ELSE NULL END WHERE t.id IN ({})"
+
+
+def test_an_update_with_a_case_per_key_is_already_batched() -> None:
+    # Django's bulk_update()
+    branches = " ".join(["WHEN (t.id = ?) THEN ?"] * 3)
+    sql = CASE.format(branches, "?, ?, ?")
+    assert _loops(_stmts(sql, 6)) == []
+    assert _loops(_stmts(sql.replace("SET", f"SET b = CASE {branches} END,"), 6)) == []
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        CASE.format("WHEN (t.id = ?) THEN ?", "?"),  # one row
+        # a filter besides the keys may pick one row
+        (
+            "UPDATE t SET a = CASE WHEN (t.kind = ?) THEN ? WHEN (t.kind = ?) THEN ? "
+            "END WHERE (t.id = ? AND t.kind IN (?, ?))"
+        ),
+        CASE.format("WHEN (t.id = ?) THEN ? WHEN (t.id = ?) THEN ?", "?, ?")
+        + " AND t.org = ?",
+        # a CASE over something else than the rows
+        "UPDATE t SET a = CASE WHEN b > ? THEN ? WHEN b < ? THEN ? END WHERE id = ?",
+        CASE.format("WHEN b > ? THEN ?", "?, ?, ?"),
+        CASE.format("WHEN b = ? THEN ? WHEN b = ? THEN ?", "?, ?"),
+        (
+            "UPDATE t SET a = CASE WHEN b > ? THEN ? WHEN b < ? THEN ? END "
+            "WHERE id = ? AND kind IN (?, ?)"
+        ),
+        (
+            "UPDATE t SET a = CASE WHEN kind = ? THEN ? WHEN kind = ? THEN ? END "
+            "WHERE id = ? AND kind IN (?, ?)"
+        ),
+        (
+            "MERGE INTO t USING u ON t.id = ? AND u.k IN (?, ?) WHEN MATCHED THEN "
+            "UPDATE SET a = ? WHEN NOT MATCHED THEN INSERT (id) VALUES (?)"
+        ),
+        (
+            "INSERT INTO t (a) SELECT CASE WHEN id = ? THEN ? WHEN id = ? THEN ? END "
+            "FROM u WHERE id IN (?, ?)"
+        ),
+    ],
+)
+def test_other_updates_with_a_case_are_write_loops(sql: str) -> None:
+    assert len(_loops(_stmts(sql, 6))) == 1
+
+
+def test_a_name_in_backticks_may_hold_comment_marks() -> None:
+    assert _value_rows("INSERT INTO `a--b` (x) VALUES (?), (?)") == 2
+    assert _value_rows("INSERT INTO `it's` (x) VALUES (?), (?)") == 2
+
+
+def test_the_rows_of_a_values_row_are_counted() -> None:
+    # MySQL 8
+    assert _value_rows("INSERT INTO t (a, b) VALUES ROW(?, ?), ROW(?, ?)") == 2
+    assert _value_rows("INSERT INTO t (a, b) VALUES ROW(?, ?)") == 1
+    table = "INSERT INTO t SELECT * FROM (VALUES ROW (?, ?), ROW (?, ?)) AS v"
+    assert _value_rows(table) == 2
+    # one row that holds composite values (PostgreSQL)
+    assert _value_rows("INSERT INTO t (a, b) VALUES (ROW(?, ?), ROW(?, ?))") == 1
