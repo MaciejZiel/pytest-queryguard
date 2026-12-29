@@ -56,7 +56,11 @@ _PARAMETER = re.compile(
 )
 # An IN list. A label written by 1.5.0 or older spells out a list of tuples, or
 # one with a negative number, with the spacing of the statement.
-_LISTED = r"(?:-\s*)?(?:\?|CAST\s*\(\s*(?:-\s*)?\?\s+AS\s[^()]*(?:\([^()]*\)[^()]*)?\))"
+_BOUND = r"(?:-\s*)?(?:%\(\w+\)s|%s|(?<![:\w]):[A-Za-z_]\w*|\?)"
+_LISTED = (
+    rf"(?:{_BOUND}(?:{_CAST})?"
+    rf"|CAST\s*\(\s*{_BOUND}\s+AS\s[^()]*(?:\([^()]*\)[^()]*)?\))"
+)
 _LISTED_ROW = rf"\(\s*{_LISTED}(?:\s*,\s*{_LISTED})*\s*\)"
 _IN_LISTED = re.compile(
     rf"\bIN\s*(?:{_LISTED_ROW}"
@@ -290,6 +294,16 @@ def _drop_column_alias(match: re.Match[str], renamed: dict[str, str]) -> str:
 
 
 @functools.lru_cache(maxsize=2048)
+@functools.lru_cache(maxsize=512)
+def current_label(label: str) -> str:
+    """A label, or a pattern for one, as this version writes it.
+
+    1.5.0 and older kept the minus sign of a negative number and spelled out a
+    list of tuples; an ignore copied from their report must still match.
+    """
+    return _IN_LISTED.sub("IN (...)", _NEGATIVE.sub("?", label))
+
+
 def portable_sql(sql: str) -> str:
     """A normalized statement as a label that depends on no database or column.
 

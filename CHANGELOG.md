@@ -30,8 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as `IN` lists of plain values are. Statements with lists of different lengths
   counted as different statements, so a loop over them was not found; and the
   chunks of one long list were reported as a repeated statement. The label of a
-  finding ends in `IN (...)` instead of every pair; baseline entries written
-  before still match.
+  finding ends in `IN (...)` instead of every pair; baseline entries and
+  ignores written before still match.
 - Chunks of keys that a statement names twice (`sender IN (...) OR receiver IN
   (...)`, or both sides of a `UNION`) are left alone, as chunks in one list are.
 - Chunks sent as PostgreSQL arrays (`WHERE id = ANY(%s)` with 500 keys at a time)
@@ -39,7 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A statement with a negative number in its text (`WHERE id = -4`, from an
   f-string or `literal_execute=True`) has the shape of the same statement with a
   positive one. They counted apart, so a loop over both could stay below the
-  threshold.
+  threshold. Baseline entries and ignores written before still match.
 
 ## [1.5.0] - 2026-12-25
 
