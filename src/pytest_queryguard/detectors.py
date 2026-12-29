@@ -175,6 +175,7 @@ class RelationshipFinding:
     # to its own model: a walk through a tree, more than one level.
     nested: bool = False
     query_name: str | None = None  # RelationshipLoadEvent.query_name
+    parent_base: str | None = None  # ParentLoad.base, when every load has the same
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,8 +196,10 @@ class RepeatFinding:
     through: str | None = None
     # (query class, lookup) for its Prefetch (StatementEvent.through_lookup)
     through_lookup: tuple[str, str] | None = None
-    # Every run had the same text and parameters: nothing to fetch with IN (...).
+    # Every run had the same text and parameters, and no function or clock that
+    # answers anew: nothing to fetch with IN (...).
     same: bool = False
+    constant: bool = False  # the same text and parameters, whatever they call
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,6 +235,7 @@ class ColumnLoadFinding:
     driven: bool = False  # see RelationshipFinding
     # What every session.refresh(obj, [names]) named (ColumnLoadEvent)
     relationships: tuple[tuple[str, bool], ...] = ()
+    primary_key: str | None = None  # ColumnLoadEvent.primary_key
 
     @property
     def label(self) -> str:
@@ -634,29 +638,57 @@ def _relationship_findings(
                 sample, best_rank = stmt.sql, rank
                 if rank == 5:
                     break
-        site = next((load.callsite for load in best if load.callsite), None)
         found.append(
-            RelationshipFinding(
-                name,
+            relationship_finding(
+                best,
                 len(best),
-                site,
+                next((load.callsite for load in best if load.callsite), None),
                 sample,
-                best[-1].scalar,
-                1 if scoped else _scope_count(best, lambda load: load.scope),
-                scoped,
-                *_parents(best),
-                best[-1].orm,
-                is_driven,
-                any(
-                    load.parent is not None
-                    and load.parent.path
-                    and load.parent.path[-1][0] == name
-                    for load in best
-                ),
-                best[-1].query_name,
+                scopes=1 if scoped else _scope_count(best, lambda load: load.scope),
+                scoped=scoped,
+                driven=is_driven,
             )
         )
     return sorted(found, key=lambda f: -f.count)
+
+
+def relationship_finding(
+    loads: Sequence[RelationshipLoadEvent],
+    count: int,
+    first: CallSite | None,
+    sample_sql: str | None = None,
+    *,
+    scopes: int = 1,
+    scoped: bool = False,
+    driven: bool = False,
+) -> RelationshipFinding:
+    """The finding of ``loads`` of one relationship; strict mode has only the last."""
+    last = loads[-1]
+    site, others, root, path = _parents(loads)
+    bases = {None if load.parent is None else load.parent.base for load in loads}
+    return RelationshipFinding(
+        last.relationship,
+        count,
+        first,
+        sample_sql,
+        scalar=last.scalar,
+        scopes=scopes,
+        scoped=scoped,
+        parent_site=site,
+        other_parent_sites=others,
+        parent_root=root,
+        parent_path=path,
+        orm=last.orm,
+        driven=driven,
+        nested=any(
+            load.parent is not None
+            and load.parent.path
+            and load.parent.path[-1][0] == last.relationship
+            for load in loads
+        ),
+        query_name=last.query_name,
+        parent_base=bases.pop() if len(bases) == 1 else None,
+    )
 
 
 def _parent_key(load: RelationshipLoadEvent) -> object:
@@ -738,6 +770,7 @@ def _column_load_findings(
                 best[0].relationships
                 if len({load.relationships for load in best}) == 1
                 else (),
+                best[0].primary_key,
             )
         )
     return sorted(found, key=lambda f: -f.count)
@@ -1556,18 +1589,20 @@ def _repeat_findings(
                 _through(best),
                 _through_lookup(best),
                 _same_question(best),
+                _constant(best),
             )
         )
     return sorted(found, key=lambda f: -f.count), hidden
 
 
 # What may answer anew every time, with the same parameters: a function (only the
-# words that take a bracket without being one, and the aggregates, are known not
-# to), a sequence, a clock, a server variable; and FOR UPDATE, which takes rows
-# from a queue.
+# words that take a bracket without being one, the aggregates and a few plain
+# functions of their arguments are known not to), a sequence, a clock, a server
+# variable; and FOR UPDATE, which takes rows from a queue.
 _ANEW = re.compile(
     r"""(?<![\w"])(?!(?:SELECT|FROM|JOIN|ON|USING|WHERE|AND|OR|NOT|IN|EXISTS|AS|BY
-        |HAVING|UNION|ALL|DISTINCT|COUNT|SUM|AVG|MIN|MAX)\b)["\w]+\s*\(
+        |HAVING|UNION|ALL|DISTINCT|COUNT|SUM|AVG|MIN|MAX
+        |COALESCE|NULLIF|CAST|ROUND|ABS|LOWER|UPPER|LENGTH|TRIM)\b)["\w]+\s*\(
     | \b(?:FOR|NEXTVAL|CURRVAL|CURRENT_\w+|LOCALTIME\w*|SYSDATE|SYSTIMESTAMP)\b
     | @@""",
     re.IGNORECASE | re.VERBOSE,
@@ -1578,9 +1613,15 @@ def _same_question(stmts: Sequence[StatementEvent]) -> bool:
     """Whether every run had the same text and the same known parameters, and
     its answer depends on the rows alone."""
     first = stmts[0]
-    if first.parameters is None or any(s.sql != first.sql for s in stmts):
+    if first.parameters is None or _ANEW.search(_STRING.sub("?", first.sql)):
         return False
-    if _ANEW.search(_STRING.sub("?", first.sql)):
+    return _constant(stmts)
+
+
+def _constant(stmts: Sequence[StatementEvent]) -> bool:
+    """Whether every run had the same text and parameters."""
+    first = stmts[0]
+    if any(s.sql != first.sql for s in stmts):
         return False
     try:
         parameters = repr(first.parameters)

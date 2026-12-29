@@ -75,6 +75,7 @@ from .detectors import (
     Detection,
     RelationshipFinding,
     detect,
+    relationship_finding,
 )
 from .errors import (
     UnsupportedVersion,
@@ -978,18 +979,9 @@ def _strict_hook(
         # the finding the report would make: located at the relationship's
         # first lazy load, so ignore patterns and baseline entries match it the
         # same way; with parents of other lines too it has no patch
-        parent = load.parent
-        detection = RelationshipFinding(
-            load.relationship,
-            parents,
-            first,
-            None,
-            scalar=load.scalar,
-            parent_site=None if parent is None else parent.callsite,
+        detection = replace(
+            relationship_finding([load], parents, first),
             other_parent_sites=1 if other_lines else 0,
-            parent_root=None if parent is None else parent.root,
-            parent_path=() if parent is None else parent.path,
-            orm=load.orm,
         )
         finding = make_finding(detection, cwd=root)
         if rules and not apply_rules([finding], rules)[0]:

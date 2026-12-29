@@ -802,3 +802,57 @@ def test_a_lazy_load_without_a_select_does_not_count(pytester: pytest.Pytester) 
         result = _run(pytester, *args)
         result.assert_outcomes(passed=2)
         assert "NPlusOneDetected" not in result.stdout.str()
+
+
+SUBCLASS = """
+from sqlalchemy import ForeignKey, Integer, String, create_engine, select
+from sqlalchemy.orm import DeclarativeBase, Session, mapped_column, relationship
+from sqlalchemy.pool import StaticPool
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Worker(Base):
+    __tablename__ = "worker"
+    id = mapped_column(Integer, primary_key=True)
+    type = mapped_column(String)
+    __mapper_args__ = {"polymorphic_on": type, "polymorphic_identity": "worker"}
+
+
+class Engineer(Worker):
+    __tablename__ = "engineer"
+    id = mapped_column(ForeignKey("worker.id"), primary_key=True)
+    tools = relationship("Tool")
+    __mapper_args__ = {"polymorphic_identity": "engineer"}
+
+
+class Tool(Base):
+    __tablename__ = "tool"
+    id = mapped_column(Integer, primary_key=True)
+    owner_id = mapped_column(ForeignKey("engineer.id"))
+
+
+def _session():
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    session = Session(engine)
+    session.add_all(Engineer(tools=[Tool()]) for _ in range(3))
+    session.commit()
+    return session
+
+
+def test_subclass():
+    for worker in _session().scalars(select(Worker)).all():
+        worker.tools
+"""
+
+
+def test_strict_mode_gives_the_fix_of_the_report(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(SUBCLASS)
+    fix = "*select(Worker).options(selectin_polymorphic(Worker, [[]Engineer[]]),*"
+    for args in ((), ("--queryguard-strict",)):
+        result = _run(pytester, *args)
+        result.assert_outcomes(failed=1)
+        result.stdout.fnmatch_lines([fix])

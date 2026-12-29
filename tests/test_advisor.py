@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import sqlalchemy as sa
+from sqlalchemy.pool import StaticPool
 
 from pytest_queryguard import advisor, hypopg
 from pytest_queryguard.advisor import ExistingIndex
@@ -20,7 +22,7 @@ from pytest_queryguard.events import (
     Verification,
 )
 from pytest_queryguard.findings import IndexAdvice
-from pytest_queryguard.indexes import find_scans, table_label
+from pytest_queryguard.indexes import find_scans, quote_ident, table_label
 from pytest_queryguard.messages import format_index_findings, make_index_finding
 
 PLANS = Path(__file__).parent / "fixtures" / "plans"
@@ -370,12 +372,33 @@ def test_alembic_snippet_with_schema_where_and_order() -> None:
         "op.create_index(\n"
         '    "ix_orders_a_b_c",\n'
         '    "orders",\n'
-        '    ["a", sa.text("b c DESC")],\n'
+        '    ["a", sa.text("\\"b c\\" DESC")],\n'
         '    schema="audit",\n'
         '    postgresql_where=sa.text("deleted_at IS NULL"),\n'
         ")"
     )
-    compile(snippet.replace("sa.", "str(").replace('")', '"))'), "<snippet>", "eval")
+
+
+@pytest.mark.sqlite_only("PostgreSQL's quotes, which MySQL takes for a string")
+@pytest.mark.parametrize("column", ["createdAt", "order", "b c", 'q"q', "plain"])
+def test_the_alembic_snippet_makes_the_index(column: str) -> None:
+    class Op:  # what op.create_index() does with its arguments
+        def create_index(
+            self, name: str, table: str, columns: list[Any], **options: Any
+        ) -> None:
+            made = [c if isinstance(c, sa.TextClause) else target.c[c] for c in columns]
+            sa.Index(name, *made, _table=target, **options).create(engine)
+
+    engine = sa.create_engine("sqlite://", poolclass=StaticPool)
+    target = sa.Table("t", sa.MetaData(), sa.Column("a", sa.Integer))
+    target.append_column(sa.Column(column, sa.Integer))
+    target.create(engine)
+    keys = (IndexKey("a"), IndexKey(quote_ident(column), " DESC"))
+    issue = _issue(["(t.a = $1)"], table="t")
+    snippet = advisor.alembic_snippet(issue, advisor.Candidate(keys))
+    eval(snippet, {"op": Op(), "sa": sa})
+    (index,) = sa.inspect(engine).get_indexes("t")
+    assert index["column_names"] == ["a", column]
 
 
 def test_render_rebuilds_a_condition_without_the_alias() -> None:

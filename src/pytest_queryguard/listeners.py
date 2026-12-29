@@ -525,7 +525,18 @@ def _parent_load(parent: Any, prop: Any) -> ParentLoad | None:
     root, chain = _loader_path(path, prop)
     if site is None and root is None:
         return None
-    return ParentLoad(site, root, chain, noted)
+    base = _queried_base(path, prop) if root is None else None
+    return ParentLoad(site, root, chain, noted, base)
+
+
+def _queried_base(path: Any, prop: Any) -> str | None:
+    """The class of a query that selected ``prop``'s parent as a base class."""
+    elements: Any = getattr(path, "path", None) or ()
+    if len(elements) != 1 or not isinstance(elements[0], Mapper):
+        return None  # through a relationship, or an alias
+    if not prop.parent.isa(elements[0]):
+        return None
+    return str(elements[0].class_.__name__)
 
 
 def _reset_for_tests() -> None:
@@ -650,8 +661,16 @@ def column_load_of(
         relationships=_refreshed_relationships(instance.mapper, only)
         if user_refresh and only
         else (),
+        primary_key=_primary_key(instance.mapper) if cause == CAUSE_REFRESH else None,
     )
     return instance, load
+
+
+def _primary_key(mapper: Any) -> str | None:
+    """The attribute of a primary key of one column."""
+    if len(mapper.primary_key) != 1:
+        return None
+    return str(mapper.get_property_by_column(mapper.primary_key[0]).key)
 
 
 def _refreshed_relationships(

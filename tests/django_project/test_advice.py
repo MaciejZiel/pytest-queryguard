@@ -8,13 +8,15 @@ from typing import Any
 
 import pytest
 from django.db import connection, models
-from django.db.models import Avg, Count, Max, Min, Q, Sum
+from django.db.models import Avg, Count, Max, Min, Prefetch, Q, Sum, Window
+from django.db.models.functions import Lower, RowNumber
 from django.test.utils import isolate_apps
 
 from pytest_queryguard.detectors import RelationshipFinding
 from pytest_queryguard.messages import make_finding
 
 from .helpers import detections, measure
+from .library.models import Author, AuthorProfile, Book, Restaurant
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.allow_nplusone]
 
@@ -47,7 +49,17 @@ def tables() -> Iterator[dict[str, Any]]:
             class Meta:
                 app_label = "library"
 
-        made = [Topic, Post, Mark]
+        class Card(models.Model):
+            post = models.OneToOneField(
+                Post, models.CASCADE, related_name="card", related_query_name="ticket"
+            )
+            text = models.TextField(default="t")
+            topic = models.ForeignKey(Topic, models.CASCADE, related_name="+")
+
+            class Meta:
+                app_label = "library"
+
+        made = [Topic, Post, Mark, Card]
         with connection.schema_editor() as editor:
             for model in made:
                 editor.create_model(model)
@@ -58,6 +70,7 @@ def tables() -> Iterator[dict[str, Any]]:
                 for _ in range(2):
                     post = Post.objects.create(topic=parent)
                     Mark.objects.create(post=post).topics.add(parent)
+                    Card.objects.create(post=post, topic=parent)
             yield {model.__name__: model for model in made}
         finally:
             with connection.schema_editor() as editor:
@@ -188,3 +201,144 @@ def test_the_counts_of_ranges_run(tables: dict[str, Any]) -> None:
     snippet = snippet.replace("Q(...)", "Q(views__gte=1, views__lt=2)", 1)
     snippet = snippet.replace("Q(...)", "Q(views__gte=2, views__lt=3)", 1)
     assert eval(snippet, {"Model": model, "Count": Count, "Q": Q}) == {"a": 10, "b": 0}
+
+
+@pytest.mark.usefixtures("seeded")
+def test_the_first_row_of_each_key_is_numbered() -> None:
+    authors = [author.pk for author in Author.objects.all()]
+    with measure() as collector:
+        wanted = {
+            key: Book.objects.filter(author_id=key).order_by("-pk").first()
+            for key in authors
+        }
+    (finding,) = detections(collector)
+    message = make_finding(finding).message
+    assert "in_bulk" not in message
+    code = message[
+        message.index("Model.objects.annotate") : message.index("\n       (")
+    ]
+    code = "".join(line.strip() for line in code.splitlines())
+    code = code.replace('"key"', '"author_id"').replace('"-day"', '"-pk"')
+    scope = {"Model": Book, "Window": Window, "RowNumber": RowNumber, "keys": authors}
+    rows = eval(code.replace("key__in", "author_id__in"), scope)
+    assert {row.author_id: row for row in rows} == wanted
+    assert len(rows) == len(authors)
+
+
+def test_the_suggested_prefetch_of_a_sliced_queryset_runs(
+    tables: dict[str, Any],
+) -> None:
+    with measure() as collector:
+        wanted = {
+            topic.pk: [topic.posts.order_by("-pk").first()]
+            for topic in tables["Topic"].objects.all()
+        }
+    (finding,) = detections(collector)
+    message = make_finding(finding).message
+    code = message[message.index("Topic.objects.") : message.index(", or query")]
+    code = "".join(line.strip() for line in code.splitlines())
+    code = code.replace("queryset=...", "queryset=posts").replace('"..."', '"latest"')
+    posts = tables["Post"].objects.order_by("-pk")[:1]
+    rows = eval(code, {**tables, "Prefetch": Prefetch, "posts": posts})
+    assert {row.pk: row.latest for row in rows} == wanted
+
+
+@pytest.mark.parametrize("start", ["Post", "Mark", "selected"])
+def test_a_reverse_one_to_one_with_another_query_name_runs(
+    tables: dict[str, Any], start: str
+) -> None:
+    # select_related("card") is a FieldError there, prefetch_related("card") is not
+    if start == "Post":
+        rows, read = tables["Post"].objects.all(), lambda post: post.card.text
+    elif start == "Mark":
+        rows = tables["Mark"].objects.select_related("post")
+        read = lambda mark: mark.post.card.text
+    else:
+        rows = tables["Post"].objects.select_related("ticket")
+        read = lambda post: post.card.topic.parent_id
+    with measure() as collector:
+        wanted = [read(row) for row in rows]
+    messages = [make_finding(f).message for f in detections(collector)]
+    assert messages
+    for message in messages:
+        (snippet,) = re.findall(r"\w+\.objects\.\w+_related\(.*\)", message)
+        with measure() as collector:
+            assert [read(row) for row in eval(snippet, tables)] == wanted
+        assert detections(collector) == []
+
+
+@pytest.mark.parametrize(
+    ("queryset", "fixed"),
+    [("defer", ("defer", "topic")), ("only", ("only", "views", "topic"))],
+)
+def test_the_fix_of_a_deferred_field_can_be_followed(
+    tables: dict[str, Any], queryset: str, fixed: tuple[str, ...]
+) -> None:
+    posts = tables["Post"].objects
+    first = {"defer": ("topic", "views"), "only": ("topic",)}[queryset]
+    with measure() as collector:
+        wanted = [post.views for post in getattr(posts, queryset)(*first)]
+    (finding,) = detections(collector)
+    message = " ".join(make_finding(finding).message.split())
+    assert 'leave "views" out of .defer(), or add it to .only()' in message
+    assert "..." not in message
+    method, *names = fixed
+    with measure() as collector:
+        assert [post.views for post in getattr(posts, method)(*names)] == wanted
+    assert detections(collector) == []
+
+
+def test_bulk_create_is_not_promised_for_multi_table_inheritance() -> None:
+    with measure() as collector:
+        for number in range(6):
+            Restaurant.objects.create(name=str(number))
+    with pytest.raises(ValueError, match="multi-table inherited"):
+        Restaurant.objects.bulk_create([Restaurant(name="a"), Restaurant(name="b")])
+    for finding in detections(collector, write_loop_threshold=5):
+        message = make_finding(finding).message
+        assert "not for a model with multi-table inheritance" in message
+
+
+@pytest.mark.usefixtures("seeded")
+@pytest.mark.parametrize("name", ["pk", "one-to-one", "constraint", "unknown"])
+def test_a_lookup_of_one_row_with_an_order_is_no_first_row_of_a_key(
+    tables: dict[str, Any], name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Meta.ordering and .filter(pk=pk).first()
+    if name == "constraint":
+        unique = models.UniqueConstraint(fields=["author"], name="one_book")
+        monkeypatch.setattr(Book._meta, "constraints", [unique])
+    rows = {
+        "pk": Book.objects.order_by("title"),
+        "one-to-one": AuthorProfile.objects.order_by("bio"),
+        "constraint": Book.objects.order_by("title"),
+        "unknown": tables["Post"].objects.order_by("views"),  # not in the registry
+    }[name]
+    column = {"pk": "pk", "unknown": "topic"}.get(name, "author")
+    with measure() as collector:
+        for value in range(1, 7):
+            rows.filter(**{column: value}).first()
+    (finding,) = detections(collector)
+    message = make_finding(finding).message
+    assert "RowNumber" not in message
+    assert "in_bulk(ids)" in message
+
+
+@pytest.mark.usefixtures("seeded")
+@pytest.mark.parametrize(
+    ("expressions", "rows"),
+    [
+        ((models.F("author"), Lower("title")), True),
+        ((models.F("author").desc(),), False),
+    ],
+)
+def test_a_key_of_expressions_is_unique_only_for_the_column_alone(
+    expressions: tuple[Any, ...], rows: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unique = models.UniqueConstraint(*expressions, name="u")
+    monkeypatch.setattr(Book._meta, "constraints", [unique])
+    with measure() as collector:
+        for value in range(1, 7):
+            Book.objects.filter(author=value).order_by("title").first()
+    (finding,) = detections(collector)
+    assert ("RowNumber" in make_finding(finding).message) is rows

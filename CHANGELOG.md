@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   PostgreSQL's `WITH new AS (INSERT ... RETURNING id) SELECT ...`, `REPLACE` and
   `MERGE`. In a loop they are a `write-loop`, which is off by default. A baseline
   entry for such a finding now matches nothing and is listed as stale.
+- The same query with a plain function of its rows, such as `coalesce(sum(total),
+  0)`, `CAST` or `lower`, run again and again with the same parameters gets the
+  advice to run it once, not to fetch the rows with `WHERE id IN (...)`.
 - The `write-loop` rule leaves the chunks of one long list of keys alone:
   `DELETE ... WHERE id IN (...)` for 500 keys at a time was reported as run "one
   row at a time", with the advice to do what it did.
@@ -61,6 +64,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   relationship, gets the loader option as its fix
   (`select(Product).options(selectinload(Product.tags))`), not a reload of the
   instances.
+- An aggregate without a `WHERE` whose parameters differ (`JOIN ... ON`, `HAVING`)
+  is no longer said to be the same every time, with the advice to run it
+  once and reuse the result.
+- A query for the first rows of one key per item (`WHERE user_id = ? ORDER BY day
+  DESC LIMIT 1`) gets a fix with `row_number()`, when the models show that the
+  column is not unique. `WHERE user_id IN (...)`, which was suggested, fetches every
+  row of every key.
+- The Alembic snippet of the index advisor keeps the quotes of a column with a sort
+  order (`sa.text('"createdAt" DESC')`). The migration failed for a name in mixed
+  case or a reserved word.
+- Django's reverse one-to-one with a `related_query_name` of its own gets
+  `prefetch_related()` as its fix. The suggested `select_related()` raised a
+  `FieldError`.
+- The fix for `session.refresh()` in a loop names the model's own primary key, not
+  `id`, and the one for an `UPDATE` in a loop no longer shows a key named `'id'`.
+- The fix for a relationship of a subclass read after a query of its base class
+  (`Engineer.tools` after `select(Worker)`) adds `selectin_polymorphic()`. The loader
+  option alone changed nothing there. Strict mode gives the same fix.
+- Django: the fix for a deferred field names the field without code that does not
+  run (`only(..., "body")`), and `bulk_create()` is said not to work for a model with
+  multi-table inheritance.
+- `--queryguard-write-patch` adds no `joinedload()` to a query with raw SQL, or with
+  an argument that may hold some (a condition in a variable, an imported name, the
+  result of a helper, a hybrid property): a column named there (`text("id > 3")`) became ambiguous, and the patched
+  query failed.
 
 ## [1.5.0] - 2026-12-25
 

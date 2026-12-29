@@ -6,6 +6,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
+from . import keys
 from .detectors import (
     ColumnLoadFinding,
     Detection,
@@ -59,6 +60,22 @@ _BATCHED_FIX = [
 _REPEAT_FIX_DJANGO = [
     "  fix: fetch all rows in one query instead of in a loop, e.g.",
     "       Model.objects.in_bulk(ids) or Model.objects.filter(pk__in=ids)",
+]
+# the latest row of each key: IN (...) would fetch all the rows of every key
+_FIRST_ROWS_FIX = [
+    "  fix: each run reads the first rows of one key: number the rows of every key",
+    "       in one query and keep the first, e.g.",
+    "       n = func.row_number().over(",
+    "           partition_by=Model.key, order_by=Model.day.desc()).label('n')",
+    "       ranked = select(Model, n).where(Model.key.in_(keys)).subquery()",
+    "       first = aliased(Model, ranked)",
+    "       rows = session.scalars(select(first).where(ranked.c.n == 1))",
+]
+_FIRST_ROWS_FIX_DJANGO = [
+    "  fix: each run reads the first rows of one key: number the rows of every key",
+    "       in one query and keep the first, e.g.",
+    '       Model.objects.annotate(n=Window(RowNumber(), partition_by="key",',
+    '           order_by="-day")).filter(key__in=keys, n=1)',
 ]
 # an aggregate run once per item (obj.reviews.count() in a loop): fetching
 # rows with IN (...) is not the fix, one grouped query is
@@ -118,6 +135,7 @@ _ONE_KEY = re.compile(
 )
 
 
+_FIRST_ROWS = re.compile(r"\bORDER BY ([\w.\"]*).*\b(?:LIMIT|FETCH)\b", re.IGNORECASE)
 # SELECT count(*) FROM ... WHERE a >= ? AND a < ?, and nothing else: no other
 # parameter and no other condition, so each run counts one range of a column.
 _BIND = r"(?:\?|%s|%\(\w+\)s|:\w+|\$\d+)(?:::\w+(?: WITH(?:OUT)? TIME ZONE)?)?"
@@ -143,13 +161,15 @@ def _repeat_fix(
     through: str | None = None,
     lookup: tuple[str, str] | None = None,
     same: bool = False,
+    constant: bool = False,
 ) -> list[str]:
     if same:
         return list(_SAME_FIX)
     if _IN_LIST in sql:
         return list(_BATCHED_FIX)
     if _aggregate(sql):
-        if " WHERE " not in sql.upper():
+        # other parameters (JOIN ... ON, HAVING) make each run another question
+        if " WHERE " not in sql.upper() and (constant or not re.search(_BIND, sql)):
             return list(_AGGREGATE_ONCE_FIX)
         if _RANGE_COUNT.fullmatch(sql):
             return list(_RANGE_FIX_DJANGO if django else _RANGE_FIX)
@@ -157,6 +177,19 @@ def _repeat_fix(
     if django and through:
         return _through_fix(through, lookup)
     column = _key_column(sql)
+    first = _FIRST_ROWS.search(sql)
+    # ordered by the key itself (filter(pk=...).first()): a lookup of one row
+    if (
+        column
+        and first
+        and first.group(1).replace('"', "") != column
+        and keys.repeats(sql, column, django)
+    ):
+        return [
+            *(_FIRST_ROWS_FIX_DJANGO if django else _FIRST_ROWS_FIX),
+            f"       (here the key is {column}; needs window functions, as in",
+            "       PostgreSQL, SQLite 3.25, MySQL 8 and newer)",
+        ]
     if django:
         return [
             *_REPEAT_FIX_DJANGO,
@@ -364,6 +397,19 @@ def _parent_query(finding: RelationshipFinding) -> str:
     return f"select({root}).options({loader_option(finding)})"
 
 
+def _parent_query_lines(finding: RelationshipFinding) -> list[str]:
+    base = finding.parent_base
+    if base is None:
+        return [f"       {_parent_query(finding)}"]
+    # an option for a relationship of a subclass does nothing on a query of the
+    # base class, unless that query loads the subclass
+    owner = finding.relationship.partition(".")[0]
+    return [
+        f"       select({base}).options(selectin_polymorphic({base}, [{owner}]),",
+        f"           {loader_option(finding)})",
+    ]
+
+
 def django_lookup(finding: RelationshipFinding) -> tuple[str, str, str]:
     """(query class, method, lookup) of the Django fix of a relationship-load.
 
@@ -488,7 +534,7 @@ def _relationship_block(
         *lines,
         *_scope_hint(finding),
         "  fix: load it with the parent query, e.g.",
-        f"       {_parent_query(finding)}",
+        *_parent_query_lines(finding),
         *(_nested_fix(finding.relationship) if finding.nested else []),
     ]
 
@@ -512,6 +558,7 @@ def _block(finding: Detection, stack: Stack, cwd: Path | None) -> list[str]:
         finding.through,
         finding.through_lookup,
         finding.same,
+        finding.constant,
     )
     return [
         f"  the same statement ran {finding.count} times{how}{where}",
@@ -530,8 +577,8 @@ _WRITE_FIX = {
     ],
     "UPDATE": [
         "  fix: update the rows together, as a bulk UPDATE by primary key:",
-        "       session.execute(update(Model), [{'id': 1, ...}, {'id': 2, ...}])",
-        "       or with one UPDATE ... WHERE id IN (...)",
+        "       session.execute(update(Model), rows), each row a dict with the primary key",
+        "       and the new values, or with one UPDATE ... WHERE id IN (...)",
     ],
     "DELETE": [
         "  fix: delete the rows together: one DELETE ... WHERE id IN (...)",
@@ -542,6 +589,7 @@ _WRITE_FIX = {
 _WRITE_FIX_DJANGO = {
     "INSERT": [
         "  fix: write the rows together: Model.objects.bulk_create(rows)",
+        "       (not for a model with multi-table inheritance)",
     ],
     "UPDATE": [
         "  fix: update the rows together: Model.objects.bulk_update(rows, fields),",
@@ -585,8 +633,8 @@ def _column_block(
         head = f"  {owner}.{names} was loaded on its own {count} (deferred field)"
         quoted = ", ".join(f'"{name}"' for name in finding.attributes)
         fix = [
-            "  fix: load it with the query: leave it out of .defer(), or name it",
-            f"       in .only(), e.g. {owner}.objects.only(..., {quoted})",
+            f"  fix: load it with the query: leave {quoted} out of .defer(), or add",
+            "       it to .only()",
         ]
     elif finding.cause == CAUSE_DEFERRED:
         names = ", ".join(finding.attributes)
@@ -630,11 +678,17 @@ def _column_block(
             "       the query that loads the instances, e.g.",
             f"       select({owner}).options({options})",
         ]
-        if not options:
+        key = finding.primary_key
+        if not options and key is None:
+            fix = [
+                "  fix: reload them with one query of all their rows, with",
+                "       .execution_options(populate_existing=True)",
+            ]
+        elif not options:
             fix = [
                 "  fix: reload them with one query, e.g.",
                 (
-                    f"       select({owner}).where({owner}.id.in_(ids))"
+                    f"       select({owner}).where({owner}.{key}.in_(ids))"
                     ".execution_options(populate_existing=True)"
                 ),
             ]

@@ -3,20 +3,37 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
+from typing import Any, ClassVar
 
 import pytest
-from sqlalchemy import ForeignKey, case, create_engine, func, select
+from sqlalchemy import (
+    ForeignKey,
+    Index,
+    UniqueConstraint,
+    and_,
+    case,
+    create_engine,
+    desc,
+    func,
+    select,
+    text,
+    update,
+)
 from sqlalchemy.orm import (
     DeclarativeBase,
     Mapped,
     Session,
+    aliased,
+    joinedload,
     mapped_column,
     relationship,
+    selectin_polymorphic,
     selectinload,
 )
 from sqlalchemy.pool import StaticPool
 
-from pytest_queryguard import record_queries
+from pytest_queryguard import QueryLog, record_queries
 from pytest_queryguard.collector import QueryCollector
 from pytest_queryguard.detectors import (
     RelationshipFinding,
@@ -47,6 +64,7 @@ class Order(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     created: Mapped[int]
+    user_id: Mapped[int] = mapped_column(default=0)
 
 
 class Node(Base):
@@ -58,6 +76,91 @@ class Node(Base):
         back_populates="children", remote_side=[id]
     )
     children: Mapped[list[Node]] = relationship(back_populates="parent")
+
+
+class Badge(Base):
+    __tablename__ = "badge"
+
+    code: Mapped[int] = mapped_column(primary_key=True)
+    text: Mapped[str] = mapped_column(default="old")
+
+
+class Seat(Base):
+    __tablename__ = "seat"
+
+    row: Mapped[int] = mapped_column(primary_key=True)
+    number: Mapped[int] = mapped_column(primary_key=True)
+
+
+class Page(Base):
+    __tablename__ = "page"
+    __table_args__ = (
+        UniqueConstraint("path"),
+        Index("page_code", "code", unique=True, sqlite_where=text("code > 0")),
+        UniqueConstraint("site", "number"),
+        Index("page_author", "author", text("number DESC"), unique=True),
+        Index("page_editor", desc("editor"), unique=True),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    slug: Mapped[str] = mapped_column(unique=True)
+    path: Mapped[str]
+    code: Mapped[int]
+    site: Mapped[int]
+    number: Mapped[int]
+    author: Mapped[int]
+    editor: Mapped[int]
+
+
+class Desk(Base):
+    __tablename__ = "desk"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+
+class Worker(Base):
+    __tablename__ = "worker"
+    __mapper_args__: ClassVar[dict[str, Any]] = {
+        "polymorphic_on": "type",
+        "polymorphic_identity": "worker",
+    }
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    type: Mapped[str]
+
+
+class Engineer(Worker):  # a table of its own
+    __tablename__ = "engineer"
+    __mapper_args__: ClassVar[dict[str, Any]] = {"polymorphic_identity": "engineer"}
+
+    id: Mapped[int] = mapped_column(ForeignKey("worker.id"), primary_key=True)
+    desk_id: Mapped[int | None] = mapped_column(ForeignKey("desk.id"))
+    desk: Mapped[Desk | None] = relationship()
+    tools: Mapped[list[Tool]] = relationship(foreign_keys="Tool.engineer_id")
+
+
+class Lead(Engineer):
+    __mapper_args__: ClassVar[dict[str, Any]] = {"polymorphic_identity": "lead"}
+
+
+class Clerk(Worker):  # in the table of Worker
+    __mapper_args__: ClassVar[dict[str, Any]] = {"polymorphic_identity": "clerk"}
+
+    clerk_desk_id: Mapped[int | None] = mapped_column(ForeignKey("desk.id"))
+    desk: Mapped[Desk | None] = relationship()
+    tools: Mapped[list[Tool]] = relationship(foreign_keys="Tool.clerk_id")
+
+
+class Tool(Base):
+    __tablename__ = "tool"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    engineer_id: Mapped[int | None] = mapped_column(ForeignKey("engineer.id"))
+    clerk_id: Mapped[int | None] = mapped_column(ForeignKey("worker.id"))
+
+
+NO_SYNC = {"synchronize_session": False}
+MODELS = {"Order": Order, "Node": Node}
 
 
 def _message(sql: str, params: list[object], orm: str = "sqlalchemy") -> str:
@@ -256,3 +359,374 @@ def test_a_flat_read_of_a_tree_relation_keeps_the_usual_option() -> None:
         RelationshipLoadEvent("Node.children", i, SITE) for i in range(6)
     )
     assert "recursion_depth" not in _relationship(collector)
+
+
+# Findings of real loops, whose suggested code answers the same
+
+
+@pytest.fixture
+def orders() -> Iterator[Session]:
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add_all(
+            Order(user_id=user, created=day)
+            for user in range(1, 7)
+            for day in range(user + 2)
+        )
+        session.commit()
+    with Session(engine) as session:
+        yield session
+
+
+def _loop_message(log: QueryLog) -> str:
+    (found,) = detect(log._collector, relationship_threshold=2, repeat_threshold=5)
+    return make_finding(found).message
+
+
+def test_an_aggregate_with_a_parameter_in_a_join_is_not_run_once(
+    orders: Session,
+) -> None:
+    other = aliased(Order)
+    with record_queries() as log:
+        wanted = {
+            user: orders.scalar(
+                select(func.count())
+                .select_from(Order)
+                .join(other, and_(other.id == Order.id, other.user_id == user))
+            )
+            for user in range(1, 7)
+        }
+    message = _loop_message(log)
+    assert "run it once" not in message
+    assert "reuse" not in message
+    snippet = "".join(
+        re.findall(r"select\(Child.*\)|\.group_by\(Child\.\w+\)", message)
+    )
+    snippet = snippet.replace("Child.parent_id", "Order.user_id")
+    rows = orders.execute(eval(snippet, {"select": select, "func": func, **MODELS}))
+    assert {user: count for user, count in rows} == wanted
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT count(*) FROM o GROUP BY o.user_id HAVING o.user_id = ?",
+        "SELECT sum(o.x) FROM o JOIN u ON u.id = o.u_id AND u.id = %(id)s",
+        "SELECT max(x) FROM report($1)",
+    ],
+)
+def test_an_aggregate_with_a_parameter_is_not_the_whole_table(sql: str) -> None:
+    assert "run it once" not in _message(sql, [(i,) for i in range(6)])
+
+
+def test_an_aggregate_of_the_whole_table_is_run_once() -> None:
+    message = _message("SELECT count(*) AS count_1 FROM orders", [None] * 6)
+    assert "same aggregate over the whole table: run it once" in message
+
+
+def test_the_first_rows_of_each_key_are_numbered_not_fetched_with_in(
+    orders: Session,
+) -> None:
+    keys = range(1, 7)
+    with record_queries() as log:
+        wanted = {
+            key: orders.scalars(
+                select(Order)
+                .where(Order.user_id == key)
+                .order_by(Order.created.desc())
+                .limit(2)
+            ).all()
+            for key in keys
+        }
+    message = _loop_message(log)
+    assert "IN (...)" not in message
+    code = message[message.index("n = func") : message.index("\n       (here the key")]
+    code = "\n".join(line.strip() for line in code.splitlines())
+    code = code.replace("Model.key", "Order.user_id").replace(
+        "Model.day", "Order.created"
+    )
+    scope = {
+        "func": func,
+        "select": lambda *a: select(*a),
+        "aliased": aliased,
+        "Model": Order,
+        "keys": keys,
+        "Order": Order,
+        "session": orders,
+    }
+    exec(code.replace("== 1", "<= 2"), scope)  # noqa: S102  # the code under test
+    orders.expunge_all()
+    found: dict[int, list[int]] = {}
+    for order in scope["rows"]:
+        found.setdefault(order.user_id, []).append(order.created)
+    assert found == {key: [o.created for o in rows] for key, rows in wanted.items()}
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT id FROM t WHERE t.a = ? LIMIT ?",  # any row of the key
+        "SELECT id FROM t WHERE t.a = ? ORDER BY t.b",  # all of them
+        "SELECT id FROM t WHERE t.a > ? ORDER BY t.b LIMIT ?",  # not of a key
+        'SELECT id FROM t WHERE "t"."id" = ? ORDER BY "t"."id" ASC LIMIT ?',  # its row
+        "SELECT id FROM t WHERE t.a = ? AND t.b = ? ORDER BY t.b LIMIT ?",
+    ],
+)
+def test_other_lookups_keep_the_general_fix(sql: str) -> None:
+    params: list[object] = [(i, 1, 1)[: sql.count("?")] for i in range(6)]
+    message = _message(sql, params)
+    assert "WHERE id IN (...)" in message
+    assert "row_number" not in message
+
+
+@pytest.mark.parametrize(
+    "end",
+    [
+        "LIMIT ? OFFSET ?",
+        "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+        "FETCH FIRST ? ROW ONLY",
+    ],
+)
+def test_the_first_rows_are_known_by_every_spelling_of_a_limit(end: str) -> None:
+    sql = f"SELECT id FROM orders WHERE user_id = ? ORDER BY created DESC {end}"
+    params: list[object] = [(i, 1, 0)[: sql.count("?")] for i in range(6)]
+    message = _message(sql, params)
+    assert "row_number()" in message
+    assert "here the key is user_id" in message
+
+
+@pytest.mark.parametrize(
+    ("column", "rows"),
+    [
+        ("page.id", False),
+        ("page.slug", False),
+        ("page.path", False),
+        ("page.code", False),
+        ("page.site", True),  # unique only together with the number
+        ("page.author", True),  # unique only together with an expression
+        ("page.editor", False),
+        ("seat.row", True),
+        ("other.site", False),  # no model: unknown
+        ("page.other", False),
+    ],
+)
+def test_only_a_key_of_several_rows_has_its_rows_numbered(
+    column: str, rows: bool
+) -> None:
+    table = column.partition(".")[0]
+    sql = f"SELECT x FROM {table} WHERE {column} = ? ORDER BY {table}.number LIMIT ?"
+    message = _message(sql, [(i, 1) for i in range(6)])
+    assert ("row_number()" in message) is rows
+    assert (f"WHERE {column} IN (...)" in message) is not rows
+
+
+@pytest.mark.parametrize(
+    ("tables", "column", "rows"),
+    [
+        ("page AS page_1", "page_1.site", True),
+        ("page AS page_1", "page_1.slug", False),
+        ('"page" AS "p"', '"p"."site"', True),
+        ("page p", "p.site", True),
+        ("main.page AS p", "p.site", True),
+        ("other AS o JOIN page AS p ON p.id = o.id", "p.site", True),
+        ("other AS o JOIN page AS p ON p.id = o.id", "o.site", False),
+        # the alias, not the table that has that name
+        ("other AS page", "page.site", False),
+        ("(SELECT * FROM page) AS p", "p.site", False),
+    ],
+)
+def test_the_table_of_an_alias_is_found(tables: str, column: str, rows: bool) -> None:
+    sql = f"SELECT x FROM {tables} WHERE {column} = ? ORDER BY day LIMIT ?"
+    assert ("row_number()" in _message(sql, [(i, 1) for i in range(6)])) is rows
+
+
+def test_the_first_row_of_a_key_is_numbered_for_an_aliased_class(
+    orders: Session,
+) -> None:
+    other = aliased(Order)
+    with record_queries() as log:
+        for key in range(1, 7):
+            query = select(other).where(other.user_id == key)
+            orders.scalars(query.order_by(other.created.desc()).limit(1)).all()
+    assert "row_number()" in _loop_message(log)
+
+
+def test_a_table_of_that_name_without_the_column_is_another_one() -> None:
+    class Other(DeclarativeBase):
+        pass
+
+    class Elsewhere(Other):  # another database
+        __tablename__ = "seat"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+
+    sql = "SELECT x FROM seat WHERE seat.row = ? ORDER BY seat.number LIMIT ?"
+    assert "row_number()" in _message(sql, [(i, 1) for i in range(6)])
+    assert Elsewhere.__table__.name == "seat"
+
+
+@pytest.mark.parametrize("function", ["coalesce(sum(orders.id), ?)", "sum(orders.id)"])
+def test_a_constant_does_not_make_another_question(function: str) -> None:
+    # Core writes the 0 of coalesce(total, 0) as a parameter, the same each time
+    params: tuple[object, ...] = (0,) if "?" in function else ()
+    for sql in (
+        f"SELECT count(*) + {function} FROM orders",
+        "SELECT sum(coalesce(orders.id, ?)) FROM orders"
+        if params
+        else "SELECT sum(orders.id)::numeric FROM orders",
+    ):
+        message = _message(sql, [params] * 6)
+        assert "run it once" in message
+        assert "parent_id" not in message
+
+
+@pytest.mark.parametrize(
+    ("column", "once"),
+    [
+        ("coalesce(sum(o.total), ?)", True),
+        ("CAST(round(avg(o.total), ?) AS INTEGER)", True),
+        ("lower(o.name)", True),
+        # these may answer anew
+        ("coalesce(nextval('s'), ?)", False),
+        ("random()", False),
+        ("my_coalesce(o.total, ?)", False),
+    ],
+)
+def test_a_function_of_the_rows_alone_asks_the_same_question(
+    column: str, once: bool
+) -> None:
+    params: tuple[object, ...] = (0,) if "?" in column else ()
+    message = _message(f"SELECT {column} FROM o", [params] * 6)
+    assert ("run it once" in message) is once
+
+
+def test_an_aggregate_with_other_literals_is_another_question() -> None:
+    collector = QueryCollector()
+    collector.statements.extend(
+        StatementEvent(
+            f"SELECT count(*) FROM o JOIN u ON u.id = {i}", SITE, None, parameters=()
+        )
+        for i in range(6)
+    )
+    (found,) = detect(collector, relationship_threshold=2, repeat_threshold=5)
+    assert "run it once" not in make_finding(found).message
+
+
+def test_a_refresh_is_fixed_by_the_real_primary_key() -> None:
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add_all(Badge(code=code) for code in range(1, 7))
+        session.commit()
+        badges = session.scalars(select(Badge)).all()
+        with record_queries() as log:
+            for badge in badges:
+                session.refresh(badge)
+        (snippet,) = re.findall(r"select\(Badge\).*", _loop_message(log))
+        ids = [badge.code for badge in badges]
+        session.execute(update(Badge).values(text="new"), execution_options=NO_SYNC)
+        assert {badge.text for badge in badges} == {"old"}
+        scope = {"select": select, "Badge": Badge, "ids": ids}
+        assert len(session.scalars(eval(snippet, scope)).all()) == 6
+        assert {badge.text for badge in badges} == {"new"}
+
+
+def test_a_refresh_by_a_composite_key_names_no_column() -> None:
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session, record_queries() as log:
+        session.add_all(Seat(row=row, number=1) for row in range(1, 7))
+        session.commit()
+        for seat in session.scalars(select(Seat)).all():
+            session.refresh(seat)
+    message = _loop_message(log)
+    assert ".in_(" not in message
+    assert "populate_existing=True" in message
+
+
+def test_the_suggested_bulk_update_takes_any_primary_key() -> None:
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add_all(Badge(code=code) for code in range(1, 7))
+        session.commit()
+        with record_queries() as log:
+            for badge in session.scalars(select(Badge)).all():
+                badge.text = f"t{badge.code}"
+                session.flush()
+            session.rollback()
+        (found,) = detect(
+            log._collector,
+            relationship_threshold=2,
+            repeat_threshold=5,
+            column_load_threshold=99,
+            write_loop_threshold=5,
+        )
+        message = make_finding(found).message
+        assert "with the primary key" in message
+        (snippet,) = re.findall(r"session\.execute\(update\(Model\), rows\)", message)
+        rows = [{"code": code, "text": f"t{code}"} for code in range(1, 7)]
+        eval(
+            snippet,
+            {"session": session, "update": update, "Model": Badge, "rows": rows},
+        )
+        texts = session.execute(select(Badge.code, Badge.text)).all()
+        assert [tuple(row) for row in texts] == [(n, f"t{n}") for n in range(1, 7)]
+
+
+@pytest.mark.parametrize("name", ["tools", "desk"])
+@pytest.mark.parametrize("subclass", ["Engineer", "Clerk"])
+def test_a_relationship_of_a_subclass_is_loaded_from_the_query_of_its_base(
+    subclass: str, name: str
+) -> None:
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        for cls in (Engineer, Lead, Clerk):
+            session.add_all(cls(tools=[Tool(), Tool()], desk=Desk()) for _ in range(3))
+        session.commit()
+    owner = {"Engineer": Engineer, "Clerk": Clerk}[subclass]
+
+    def read(session: Session, query: Any) -> list[object]:
+        found: list[object] = []
+        for worker in session.scalars(query):
+            if isinstance(worker, owner):
+                value = getattr(worker, name)
+                found.append(
+                    [t.id for t in value] if isinstance(value, list) else value.id
+                )
+        return found
+
+    with Session(engine) as session, record_queries() as log:
+        wanted = read(session, select(Worker).order_by(Worker.id))
+    message = _relationship(log._collector)
+    snippet = "".join(
+        line.strip() for line in message[message.index("select(Worker)") :].splitlines()
+    )
+    scope = {
+        "select": select,
+        "selectin_polymorphic": selectin_polymorphic,
+        "selectinload": selectinload,
+        "joinedload": joinedload,
+        **{c.__name__: c for c in (Worker, Engineer, Clerk)},
+    }
+    with Session(engine) as session, record_queries() as log:
+        query = eval(snippet, scope).order_by(Worker.id)
+        assert read(session, query) == wanted
+    lazy = [x for x in log._collector.relationship_loads if x.parent_key is not None]
+    assert lazy == []
+
+
+def test_a_subclass_query_keeps_the_usual_option() -> None:
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add_all(Engineer(tools=[Tool()], desk=Desk()) for _ in range(3))
+        session.commit()
+    with Session(engine) as session, record_queries() as log:
+        for worker in session.scalars(select(Engineer)):
+            assert worker.tools
+    message = _relationship(log._collector)
+    assert "select(Engineer).options(selectinload(Engineer.tools))" in message
+    assert "polymorphic" not in message

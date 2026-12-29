@@ -496,3 +496,24 @@ def test_every_name_is_checked_here() -> None:
     # imported once, then used in a check at least once
     missing = [name for name in names if len(re.findall(rf"\b{name}\b", source)) < 2]
     assert not missing, f"tests/test_compat.py does not check {missing}"
+
+
+def test_the_mapped_tables_of_a_name() -> None:
+    from pytest_queryguard._compat import mapped_tables
+
+    module = sys.modules["sqlalchemy.orm.mapper"]
+    _attr(module, "_all_registries", "orm.mapper")
+    assert Shelf.__table__ in mapped_tables("compat_shelf")
+    assert mapped_tables("compat_none") == set()
+
+
+def test_the_plain_attributes_of_a_mapped_class() -> None:
+    from pytest_queryguard._compat import mapped, plain_attribute, raw_relationship
+
+    Base.registry.configure()
+    assert Shelf.__mapper__ in mapped("Shelf")
+    assert plain_attribute("Shelf", "name")
+    assert plain_attribute("Shelf", "books")
+    assert not plain_attribute("Shelf", "metadata")
+    assert not plain_attribute("Shelf", "missing")
+    assert not raw_relationship("Shelf", "books")
