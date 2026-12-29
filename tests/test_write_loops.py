@@ -20,6 +20,7 @@ pytestmark = pytest.mark.allow_nplusone
 SITE = CallSite(filename="app.py", lineno=10, function="save_all")
 OTHER = CallSite(filename="app.py", lineno=20, function="elsewhere")
 INSERT = "INSERT INTO log (msg) VALUES (?)"
+CTE_DELETE = "WITH c AS (SELECT ? AS id) DELETE FROM log WHERE id IN (SELECT id FROM c)"
 
 
 def _stmts(
@@ -56,6 +57,22 @@ def test_off_by_default() -> None:
         ("UPDATE log SET msg = ? WHERE log.id = ?", "UPDATE"),
         ("DELETE FROM log WHERE log.id = ?", "DELETE"),
         ("  insert into log (msg) values (?)", "INSERT"),
+        ("REPLACE INTO log (id, msg) VALUES (?, ?)", "REPLACE"),
+        ("MERGE INTO log USING u ON log.id = ? WHEN MATCHED THEN DELETE", "MERGE"),
+        (
+            (
+                "WITH c AS (SELECT id FROM u WHERE id = ?) "
+                "UPDATE log SET msg = ? WHERE id IN (SELECT id FROM c)"
+            ),
+            "UPDATE",
+        ),
+        (
+            (
+                "WITH new AS (INSERT INTO log (msg) VALUES (?) RETURNING id) "
+                "SELECT id FROM new"
+            ),
+            "INSERT",
+        ),
     ],
 )
 def test_row_by_row_writes_are_reported(sql: str, verb: str) -> None:
@@ -85,6 +102,33 @@ def test_multi_row_values_are_already_batched() -> None:
 
 def test_selects_are_not_write_loops() -> None:
     assert _loops(_stmts("SELECT * FROM log WHERE id = ?", 20)) == []
+
+
+def _chunks(sql: str, size: int, runs: int = 6) -> list[StatementEvent]:
+    text = sql.format(", ".join("?" * size))
+    return [
+        StatementEvent(text, SITE, None, parameters=("x", *range(i, i + size)))
+        for i in range(0, size * runs, size)
+    ]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "DELETE FROM log WHERE kind = ? AND id IN ({})",
+        "UPDATE log SET msg = ? WHERE id IN ({})",
+        "INSERT INTO old (kind, id) SELECT ?, id FROM log WHERE id IN ({})",
+    ],
+)
+def test_chunks_of_keys_are_already_batched(sql: str) -> None:
+    assert _loops(_chunks(sql, 100)) == []
+    # a few keys each: one item's own rows, as for the repeat rules
+    assert len(_loops(_chunks(sql, 3))) == 1
+
+
+def test_the_same_chunk_again_is_a_write_loop() -> None:
+    chunk = _chunks("DELETE FROM log WHERE kind = ? AND id IN ({})", 100, runs=1)
+    assert len(_loops(chunk * 6)) == 1
 
 
 def test_each_call_site_is_counted_on_its_own() -> None:
@@ -149,6 +193,8 @@ def test_the_finding_message_and_identity() -> None:
     [
         ("UPDATE log SET msg = ? WHERE id = ?", "update(Model)"),
         ("DELETE FROM log WHERE id = ?", "DELETE ... WHERE id IN (...)"),
+        (CTE_DELETE, "DELETE ... WHERE id IN (...)"),
+        ("REPLACE INTO log (id) VALUES (?)", "bulk insert"),
     ],
 )
 def test_the_advice_follows_the_verb(sql: str, advice: str) -> None:
@@ -156,9 +202,12 @@ def test_the_advice_follows_the_verb(sql: str, advice: str) -> None:
     assert advice in finding.message
 
 
-def test_a_write_loop_is_not_a_repeated_statement_too() -> None:
+@pytest.mark.parametrize(
+    "sql", [INSERT, "REPLACE INTO log (id) VALUES (?)", CTE_DELETE]
+)
+def test_a_write_loop_is_not_a_repeated_statement_too(sql: str) -> None:
     c = QueryCollector()
-    c.statements.extend(_stmts(INSERT, 10))
+    c.statements.extend(_stmts(sql, 10))
     found = detect(
         c, relationship_threshold=2, repeat_threshold=5, write_loop_threshold=5
     )

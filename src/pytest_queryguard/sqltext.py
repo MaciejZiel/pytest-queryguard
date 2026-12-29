@@ -46,10 +46,12 @@ _WRITE_VERBS = frozenset(("INSERT", "UPDATE", "DELETE"))
 
 
 def is_write(sql: str) -> bool:
-    """Whether the statement is an INSERT, UPDATE or DELETE.
+    """Whether the statement starts with INSERT, UPDATE or DELETE.
 
     Leading comments (sqlcommenter tags, a note in a ``text()``) and
-    whitespace are skipped, as for the index check.
+    whitespace are skipped, as for the index check. The listeners ask it for
+    every statement, to skip the work for ORM loads; the rules ask
+    ``write_verb``, which also knows the writes that start another way.
     """
     if sql[:1] in _PREFIX_STARTS or sql[:1].isspace():
         start = skip_prefix(sql)
@@ -60,6 +62,41 @@ def is_write(sql: str) -> bool:
 
 
 _PREFIX_STARTS = frozenset("-/(")
+
+
+_QUOTED = re.compile(QUOTED, re.VERBOSE | re.DOTALL)
+_PAREN_OR_WORD = re.compile(r"[()]|[A-Za-z_]\w*")
+_ALL_WRITE_VERBS = _WRITE_VERBS | {"REPLACE", "MERGE"}
+
+
+@functools.lru_cache(maxsize=2048)
+def write_verb(sql: str) -> str | None:
+    """INSERT, UPDATE, DELETE, REPLACE or MERGE for a statement that writes.
+
+    Also behind a WITH: the statement after the common table expressions
+    (``WITH c AS (...) UPDATE ...``), or one inside them (PostgreSQL's
+    ``WITH new AS (INSERT ... RETURNING id) SELECT ...``). None for a read.
+    """
+    first = first_word(sql)
+    if first != "WITH":
+        return first if first in _ALL_WRITE_VERBS else None
+    depth, previous = 0, ""
+    inside: str | None = None
+    for match in _PAREN_OR_WORD.finditer(_QUOTED.sub(" ", sql)):
+        word = match[0].upper()
+        if word == "(":
+            depth += 1
+        elif word == ")":
+            depth -= 1
+        elif depth == 0 and previous == ")":  # after a CTE: AS, or the statement
+            if word in _ALL_WRITE_VERBS:
+                return word
+            if word == "SELECT":
+                break
+        elif depth == 1 and previous == "(" and word in _ALL_WRITE_VERBS:
+            inside = inside or word
+        previous = word
+    return inside
 
 
 _CONTROL_VERBS = frozenset(("COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE"))

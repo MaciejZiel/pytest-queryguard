@@ -193,7 +193,8 @@ one test. Statements are compared after normalization: whitespace is
 collapsed, literals and parameter placeholders become `?`, and `IN (...)`
 lists of any length are one shape. Statements already reported as a
 relationship or column load are not counted again, and `INSERT`, `UPDATE`
-and `DELETE` are never counted by this rule, nor are transaction-control
+and `DELETE` are never counted by this rule (nor `REPLACE`, `MERGE` and a write
+behind a `WITH`, as `WITH c AS (...) UPDATE ...`), nor are transaction-control
 statements: `BEGIN`, `COMMIT`, `ROLLBACK` (also `ROLLBACK TO SAVEPOINT`),
 `SAVEPOINT`, `RELEASE`, `START TRANSACTION` and `SET TRANSACTION`. A loop that
 commits on each pass runs one `BEGIN` and one `COMMIT` per pass, for example
@@ -369,7 +370,10 @@ the same `INSERT`, `UPDATE` or `DELETE` shape, one row per statement, run that
 many times from one source line is reported, with a hint to write the rows
 together (`session.add_all()` and one flush, or
 `session.execute(insert(Model), rows)`). `executemany` and multi-row `VALUES`
-statements are already batched and never counted. The statements of one ORM
+statements are already batched and never counted, and neither are the chunks of
+one list of keys (`DELETE ... WHERE id IN (...)` with 50 or more keys each, by
+the rules of [Pagination and chunks](#pagination-and-chunks)). `REPLACE`,
+`MERGE` and a write behind a `WITH` count as writes too. The statements of one ORM
 flush count as one: on a dialect without `insertmanyvalues`, `session.add_all()`
 and one `flush()` still send one `INSERT` per row, and that is not a loop in
 your code. A `flush()` or `commit()` per row, which is, is reported. The flush
