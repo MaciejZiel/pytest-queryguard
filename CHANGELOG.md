@@ -29,6 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before still match.
 - Chunks sent as PostgreSQL arrays (`WHERE id = ANY(%s)` with 500 keys at a time)
   are left alone, as chunks in an `IN` list are.
+- A statement with a negative number in its text (`WHERE id = -4`, from an
+  f-string or `literal_execute=True`) has the shape of the same statement with a
+  positive one. They counted apart, so a loop over both could stay below the
+  threshold.
 
 ## [1.5.0] - 2026-12-25
 

@@ -105,6 +105,11 @@ def test_one_statement_has_one_label_everywhere(sql: str) -> None:
             ),
             "SELECT count(*) FROM t WHERE (t.a, t.b) IN (...)",
         ),
+        # a negative literal, whose minus labels kept up to 1.5.0
+        (
+            "SELECT count(*) FROM t WHERE t.a = -? AND t.b - ? > -?",
+            "SELECT count(*) FROM t WHERE t.a = ? AND t.b - ? > ?",
+        ),
         # a schema named like a table: only the qualifier goes
         ("SELECT auth.auth.id FROM auth.auth", "SELECT auth.id FROM auth"),
         # a FROM list: the schema is known from the first table
