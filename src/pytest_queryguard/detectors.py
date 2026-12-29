@@ -3,7 +3,7 @@ from __future__ import annotations
 import functools
 import itertools
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
@@ -100,9 +100,12 @@ _BEFORE_LIMIT_COUNT = re.compile(
 _BEFORE_LIMIT_ONLY = re.compile(r"\bLIMIT\s*$", re.IGNORECASE)
 _COMMA_NEXT = re.compile(r"\s*,")
 # PostgreSQL's list in one array parameter: id = ANY(%s), ANY (CAST($1 AS ...)).
-_ANY_OPEN = rf"=\s*ANY\s*\(\s*{_CAST_OPEN}"
+# Not another operator that ends with =, such as != or >=.
+_ANY_OPEN = rf"(?<![<>!=~^@#&|*])=\s*ANY\s*\(\s*{_CAST_OPEN}"
 _ANY_ARRAY = re.compile(_ANY_OPEN, re.IGNORECASE)
 _BEFORE_ARRAY = re.compile(rf"{_ANY_OPEN}$", re.IGNORECASE)
+# NOT (id = ANY(...)) leaves the listed rows out: no chunk of a longer list.
+_NEGATED = re.compile(r"\bNOT[\s(]+[\w.\"]+\s*$", re.IGNORECASE)
 # LIMIT 4 OFFSET 8 rendered with literal values, and MySQL's LIMIT 8, 4.
 _PAGE_LITERAL = re.compile(
     r"\b(LIMIT|OFFSET)\s+(\d+)\b(?:\s*,\s*(\d+)\b)?", re.IGNORECASE
@@ -745,6 +748,7 @@ _JOINS = {
 }
 
 
+@functools.lru_cache(maxsize=2048)
 def _value_rows(sql: str) -> int:
     """The number of rows a statement writes from its VALUES (1 without one).
 
@@ -787,35 +791,112 @@ def _writes_from_table(text: str, verb: str | None) -> bool:
     return joins.search(top) is not None or _ONE_KEY.search(top) is None
 
 
-# UNNEST(array, ...), but not as the list of an IN (SELECT unnest(...)).
-_UNNEST = re.compile(r"(?<!\bIN \(SELECT )\bUNNEST\s*\(", re.IGNORECASE)
-_WHEN = re.compile(r"\bWHEN\b", re.IGNORECASE)
+_UNNEST = re.compile(r"\bUNNEST\s*(?=\()", re.IGNORECASE)
+# What is before an UNNEST that makes the rows: the FROM, or in an INSERT the
+# list of the SELECT.
+_FROM_END = re.compile(r"\b(?:FROM|USING)\s*$", re.IGNORECASE)
+_SELECT_LIST = re.compile(
+    r"\bSELECT\b(?!.*\b(?:FROM|WHERE)\b)", re.IGNORECASE | re.DOTALL
+)
+# After it, when it is only one of the tables: [AS] name [(columns)], then this.
+_MORE_TABLES = re.compile(
+    r"\s*(?:AS\s+)?(?:\w+\s*)?(?:\([^()]*\)\s*)?"
+    r"(?:,|(?:(?:INNER|CROSS|LEFT|RIGHT|FULL|OUTER|NATURAL)\s+)*JOIN\b)",
+    re.IGNORECASE,
+)
+
+
+def _unnested_rows(stmt: StatementEvent) -> bool:
+    """Whether UNNEST turns arrays of several values into the rows to write.
+
+    ``INSERT INTO t SELECT * FROM UNNEST(...)`` (Django's ``bulk_create()`` on
+    PostgreSQL), ``INSERT INTO t SELECT unnest(...)`` and ``UPDATE t ... FROM
+    unnest(...)``. Anywhere else, as in a subquery, it may be a filter.
+    """
+    if _UNNEST.search(stmt.sql) is None:
+        return False
+    sql = strip_quoted(stmt.sql)
+    verb = write_verb(stmt.sql)
+    for match in _UNNEST.finditer(sql):
+        before = sql[: match.start()]
+        if before.count("(") != before.count(")"):
+            continue
+        end = _group_end(sql, match.end())
+        if verb == "INSERT":
+            if _FROM_END.search(before):
+                if _MORE_TABLES.match(sql, end):
+                    continue
+            elif _SELECT_LIST.search(_top_level(before)) is None:
+                continue
+        elif (
+            verb not in _JOINS
+            or _FROM_END.search(before) is None
+            or _ONE_KEY.search(_PYFORMAT.sub("?", _top_level(sql)))
+        ):
+            continue
+        position = 0
+        for bind in _BIND.finditer(sql, 0, end):
+            key = _bind_key(bind, position)
+            position += bind.group("pos") is not None
+            if bind.start() > match.start():
+                value = _value(stmt.parameters, key)
+                if isinstance(value, (list, tuple)) and len(value) > 1:
+                    return True
+    return False
+
+
+def _group_end(sql: str, start: int) -> int:
+    """The index after the group in parentheses that opens at ``start``."""
+    depth = 0
+    for i in range(start, len(sql)):
+        depth += (sql[i] == "(") - (sql[i] == ")")
+        if depth == 0:
+            return i + 1
+    return len(sql)
+
+
+# The column before an IN list: t.id, "t"."id", `t`.`id`.
+_COLUMN_END = re.compile(r"""[\w."`\[\]]+(?=\s+$)""")
+_LITERAL_OR_COMMENT = re.compile(r"'(?:[^']|'')*'|--[^\n]*|/\*.*?\*/", re.DOTALL)
+
+
+@functools.lru_cache(maxsize=2048)
+def _case_per_key(sql: str) -> bool:
+    """Whether an UPDATE has a CASE branch for each key of its IN list.
+
+    ``SET a = CASE WHEN id = ? THEN ? ... END WHERE id IN (?, ...)`` (Django's
+    ``bulk_update()``), or ``CASE id WHEN ? THEN ? ...``. The branches must
+    compare the column of the list, and no other column may pick one row.
+    """
+    if write_verb(sql) != "UPDATE" or sql.upper().count("WHEN") < 2:
+        return False
+    if _ONE_KEY.search(_PYFORMAT.sub("?", _top_level(strip_quoted(sql)))):
+        return False
+    text = _LITERAL_OR_COMMENT.sub(
+        lambda m: "?" if m[0][0] == "'" else " ", _PYFORMAT.sub("?", sql)
+    )
+    for match in _IN_LIST.finditer(text):
+        column = _COLUMN_END.search(text, max(0, match.start() - 200), match.start())
+        keys = _list_length(match)
+        if column is None or keys < 2:
+            continue
+        name = re.escape(column[0])
+        branches = len(re.findall(rf"\bWHEN[\s(]+{name}\s*=", text, re.IGNORECASE))
+        if re.search(rf"\bCASE\s+{name}\s+WHEN\b", text, re.IGNORECASE):
+            branches = len(re.findall(r"\bWHEN\b", text, re.IGNORECASE))
+        if branches >= keys:
+            return True
+    return False
 
 
 def _writes_several_rows(stmt: StatementEvent) -> bool:
     """Whether one statement carries the values of several rows.
 
-    In its VALUES (_value_rows); in arrays that UNNEST turns into rows (Django's
-    ``bulk_create()`` on PostgreSQL); or in the branches of a CASE, one for each
-    key of the IN list of an UPDATE (``bulk_update()``).
+    In its VALUES (_value_rows), in arrays that UNNEST turns into rows
+    (_unnested_rows) or in the branches of a CASE (_case_per_key). When it is
+    not certain the answer is no: a write loop is then reported.
     """
-    if _value_rows(stmt.sql) > 1:
-        return True
-    sql = _PYFORMAT.sub("?", _WS.sub(" ", strip_quoted(stmt.sql)))
-    if _UNNEST.search(sql):
-        values: object = stmt.parameters
-        if isinstance(values, Mapping):
-            values = values.values()
-        return (
-            isinstance(values, Iterable)
-            and any(isinstance(v, (list, tuple)) and len(v) > 1 for v in values)
-            and _writes_from_table(sql, write_verb(stmt.sql))
-        )
-    branches = len(_WHEN.findall(sql))
-    if branches < 2:
-        return False
-    keys = max((_list_length(m) for m in _IN_LIST.finditer(sql)), default=0)
-    return 2 <= keys <= branches
+    return _value_rows(stmt.sql) > 1 or _unnested_rows(stmt) or _case_per_key(stmt.sql)
 
 
 def _list_length(match: re.Match[str]) -> int:
@@ -872,9 +953,10 @@ def _write_loop_findings(
     """The same write, one row per statement, from one line.
 
     ``executemany`` and statements that carry several rows
-    (_writes_several_rows) are already batched, so they are never counted, nor are the chunks of one list of keys
-    (``DELETE ... WHERE id IN (...)``, see _partitions). The statements of one
-    ORM flush count as one: SQLAlchemy sent them as it had to.
+    (_writes_several_rows) are already batched, so they are never counted, nor
+    are the chunks of one list of keys (``DELETE ... WHERE id IN (...)``, see
+    _partitions). The statements of one ORM flush count as one: SQLAlchemy
+    sent them as it had to.
     """
     groups: dict[tuple[str, object], list[StatementEvent]] = {}
     for stmt in _side(collector.statements, test_code):
@@ -1046,6 +1128,15 @@ _ARRAY_ROLE = "array"
 
 
 @functools.lru_cache(maxsize=512)
+def _bind_key(match: re.Match[str], position: int) -> object:
+    """What finds the value of a parameter (_BIND), ``position`` for ? and %s."""
+    if match.group("pos") is not None:
+        return position
+    if match.group("num") is not None:
+        return int(match.group("num")) - 1
+    return match.group("name") or match.group("colon")
+
+
 def _layout(
     sql: str,
 ) -> tuple[str, tuple[tuple[str, object, int], ...], tuple[int, ...]]:
@@ -1065,17 +1156,10 @@ def _layout(
     slots: list[tuple[str, object, int]] = []
     position = 0
     for m in _BIND.finditer(sql):
-        if m.group("pos") is not None:
-            key: object = position
-            position += 1
-        elif m.group("name") is not None:
-            key = m.group("name")
-        elif m.group("colon") is not None:
-            key = m.group("colon")
-        elif m.group("num") is not None:
-            key = int(m.group("num")) - 1
-        else:
+        key = _bind_key(m, position)
+        if key is None:
             continue  # a string literal or a quoted name
+        position += m.group("pos") is not None
         start = m.start()
         in_list = next((i for i, (a, b) in enumerate(lists) if a <= start < b), -1)
         tail = sql[max(0, start - 40) : start]
@@ -1091,7 +1175,9 @@ def _layout(
             role = _OFFSET_ROLE if comma else _LIMIT_ROLE
         elif _BEFORE_RANGE.search(tail):
             role = _RANGE_ROLE
-        elif _BEFORE_ARRAY.search(tail):
+        elif (array := _BEFORE_ARRAY.search(tail)) and not _NEGATED.search(
+            sql[max(0, start - 200) : start - len(tail) + array.start()]
+        ):
             role = _ARRAY_ROLE
         else:
             role = _PLAIN

@@ -450,6 +450,13 @@ def test_arrays_that_are_no_chunks_are_reported(sql: str) -> None:
     assert len(_repeats(_collector(other_filter))) == 1
 
 
+@pytest.mark.parametrize("operator", ["!=", "<>", ">=", "<=", "<", ">", "~*"])
+def test_an_any_that_is_not_equality_is_reported(operator: str) -> None:
+    sql = f"SELECT id FROM t WHERE kind = %s AND id {operator} ANY(%s)"
+    runs = _array_runs(sql, MIN_CHUNK, MIN_CHUNK)
+    assert len(_repeats(_collector(runs))) == 1
+
+
 def test_an_array_compared_another_way_is_reported() -> None:
     runs = _array_runs(
         "SELECT id FROM t WHERE kind = %s AND tags @> %s", MIN_CHUNK, MIN_CHUNK
@@ -494,3 +501,25 @@ def test_two_lists_of_which_one_is_no_chunk_are_reported() -> None:
         (sql, (*range(i * size, (i + 1) * size), i * 2, i * 2 + 1)) for i in range(6)
     ]
     assert len(_repeats(_collector(runs))) == 1
+
+
+@pytest.mark.parametrize("condition", ["NOT (t.id = ANY(%s))", "NOT id = ANY(%s)"])
+def test_a_negated_any_is_reported(condition: str) -> None:
+    sql = f"SELECT id FROM t WHERE kind = %s AND {condition}"
+    runs = _array_runs(sql, MIN_CHUNK, MIN_CHUNK)
+    assert len(_repeats(_collector(runs))) == 1
+
+
+@pytest.mark.parametrize("note", ["/* what? */", "/* 50%s */", "-- ids: ?\n"])
+def test_a_comment_with_a_placeholder_hides_no_loop(note: str) -> None:
+    sql = f"SELECT id {note} FROM t WHERE kind = ?"
+    runs: list[tuple[str, object]] = [(sql, (i,)) for i in range(6)]
+    assert len(_repeats(_collector(runs))) == 1
+
+
+def test_a_comment_in_the_text_leaves_chunks_alone() -> None:
+    runs = [
+        (sql.replace("SELECT", "SELECT /* report */"), params)
+        for sql, params in _chunks(range(MIN_CHUNK * 6), MIN_CHUNK)
+    ]
+    assert _repeats(_collector(runs)) == []

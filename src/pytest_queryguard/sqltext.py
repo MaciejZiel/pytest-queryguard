@@ -76,7 +76,16 @@ def is_write(sql: str) -> bool:
 _PREFIX_STARTS = frozenset("-/(")
 
 
-_QUOTED = re.compile(QUOTED, re.VERBOSE | re.DOTALL)
+# Also MySQL's `name` and SQL Server's [name], which may hold -- or a quote; not
+# the values of an ARRAY[?, ?].
+_QUOTED = re.compile(
+    QUOTED
+    + r"""
+    | `[^`]*`
+    | \[[A-Za-z_][^\]?%:$()]*\]
+    """,
+    re.VERBOSE | re.DOTALL,
+)
 # A word, a name in backticks or brackets, a parenthesis or another character.
 _SQL_WORD = re.compile(r"[A-Za-z_]\w*|`[^`]*`|\[[^\]]*\]|\S")
 _ALL_WRITE_VERBS = _WRITE_VERBS | {"REPLACE", "MERGE"}
@@ -89,7 +98,7 @@ _NAME_FOLLOWS = frozenset(
 
 def strip_quoted(sql: str, name: str = " ") -> str:
     """The statement without comments, and with ``name`` for each string and
-    each name in double quotes."""
+    each quoted name."""
 
     def blank(match: re.Match[str]) -> str:
         return " " if match[0].startswith(("--", "/*")) else name
