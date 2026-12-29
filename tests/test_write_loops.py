@@ -715,3 +715,13 @@ def test_an_update_with_a_simple_case_per_key_is_already_batched(cast: str) -> N
 def test_a_name_in_backticks_may_hold_comment_marks() -> None:
     assert _value_rows("INSERT INTO `a--b` (x) VALUES (?), (?)") == 2
     assert _value_rows("INSERT INTO `it's` (x) VALUES (?), (?)") == 2
+
+
+def test_the_rows_of_a_values_row_are_counted() -> None:
+    # MySQL 8
+    assert _value_rows("INSERT INTO t (a, b) VALUES ROW(?, ?), ROW(?, ?)") == 2
+    assert _value_rows("INSERT INTO t (a, b) VALUES ROW(?, ?)") == 1
+    table = "INSERT INTO t SELECT * FROM (VALUES ROW (?, ?), ROW (?, ?)) AS v"
+    assert _value_rows(table) == 2
+    # one row that holds composite values (PostgreSQL)
+    assert _value_rows("INSERT INTO t (a, b) VALUES (ROW(?, ?), ROW(?, ?))") == 1

@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `by_verb` in the `--queryguard-json` file counts a `WITH` whose table expression
   is named like a verb (`WITH ..., delete AS (...) SELECT`) by its own verb, and
   a `MERGE` behind a `WITH` as `other`, as a plain `MERGE` is.
+- The `write-loop` rule counts the rows of MySQL's `VALUES ROW(...), ROW(...)`.
 
 ## [1.5.0] - 2026-12-25
 

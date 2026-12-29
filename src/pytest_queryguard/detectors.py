@@ -735,6 +735,7 @@ def _instance_key(load: ColumnLoadEvent) -> object:
 _VALUES_LIST = re.compile(
     r"(?P<before>\bIN\s*\(\s*|\(\s*|=\s*)?\bVALUES\s*(?=\()", re.IGNORECASE
 )
+_ROW_WORD = re.compile(r"\bROW\s*\(", re.IGNORECASE)  # MySQL's VALUES ROW(...), ...
 _PYFORMAT = re.compile(r"%\(\w+\)s")
 _HAS_BIND = re.compile(r"\?|%s|(?<!:):\w+|\$\d+")
 # WHERE id = and a value; a string is a blank there (strip_quoted).
@@ -758,6 +759,7 @@ def _value_rows(sql: str) -> int:
     table for something else writes one row.
     """
     text = _PYFORMAT.sub("?", strip_quoted(sql))  # its parentheses are no group
+    text = _ROW_WORD.sub("(", text)
     own: list[int] = []
     tables: list[int] = []  # where the list of each table of values starts
     for match in _VALUES_LIST.finditer(text):
