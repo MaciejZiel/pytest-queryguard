@@ -343,9 +343,15 @@ ADVICE: dict[str, tuple[str, tuple[object, ...], str | None]] = {
     "is_null": ("a IS NULL", (), "advice (a)"),
     "xor": ("a = %s XOR b = %s", (7, 7), None),
     "or_like": ("a = %s OR name LIKE %s", (7, "%x"), None),
+    "or_sign": ("a = %s || name LIKE %s", (7, "%x"), None),
+    "and_sign": ("a = %s && b = %s", (7, 7), "advice (a, b)"),
     "or_value": ("a = %s OR %s", (7, 1), None),
     "or_same": ("a = %s OR (a = %s)", (7, 8), "advice (a)"),
     "or_null": ("a IS NULL OR a > %s", (1990,), "advice (a)"),
+    # an index for each side
+    "or_indexed": ("a = %s OR id = %s", (7, 8), "advice (a)"),
+    "or_indexed_and": ("b = %s AND (a = %s OR id = %s)", (7, 7, 8), "advice (b, a)"),
+    "or_indexed_like": ("a = %s OR id = %s OR name LIKE %s", (7, 8, "%x"), None),
     "or_other": ("a = %s OR b = %s", (7, 8), None),
     "or_each": ("(a = %s AND b = 1) OR a = %s", (7, 8), "advice (a)"),
     "or_inside": (

@@ -78,8 +78,11 @@ def tokenize(sql: str) -> list[reader.Token]:
     return tokens
 
 
+_SAME_AS = {"STRAIGHT_JOIN": "JOIN", "||": "OR", "&&": "AND"}
+
+
 def _strip_hints(tokens: list[reader.Token]) -> list[reader.Token]:
-    """Without index hints (``FORCE INDEX (...)``); STRAIGHT_JOIN read as JOIN."""
+    """Without index hints (``FORCE INDEX (...)``), and with the usual words."""
     out: list[reader.Token] = []
     i, n = 0, len(tokens)
     while i < n:
@@ -94,8 +97,8 @@ def _strip_hints(tokens: list[reader.Token]) -> list[reader.Token]:
                 j += 1  # FOR JOIN, FOR ORDER BY, FOR GROUP BY
             i = reader._skip_group(tokens, j) if j < n else n
             continue
-        if token.upper == "STRAIGHT_JOIN":
-            token = token._replace(kind="word", text="JOIN")
+        if token.kind in ("word", "op") and (word := _SAME_AS.get(token.text.upper())):
+            token = token._replace(kind="word", text=word)
         out.append(token)
         i += 1
     return out
@@ -334,96 +337,6 @@ def _advice(
 
 # ---------------------------------------------------------------- the columns
 
-_CLAUSE_ENDS = frozenset(
-    ["WHERE", "ON", "SELECT", "FROM", "GROUP", "ORDER", "LIMIT", "HAVING", "SET"]
-    + ["JOIN", "INNER", "CROSS", "NATURAL", "UNION", "INTERSECT", "EXCEPT"]
-    + ["WINDOW", "RETURNING", "VALUES", "USING", "FOR", "LOCK"]
-)
-
-
-def _required(
-    tokens: Sequence[reader.Token], atoms: Sequence[reader.Atom]
-) -> list[reader.Atom]:
-    """The comparisons that every row the statement wants must pass.
-
-    An index serves only these: not one side of an OR (unless every side has
-    the column), nor what stands inside NOT, XOR, CASE or another expression.
-    """
-    starts: dict[int, list[reader.Atom]] = {}
-    for atom in atoms:
-        starts.setdefault(atom.span[0], []).append(atom)
-    found: list[reader.Atom] = []
-    for i, token in enumerate(tokens):
-        if token.upper in ("WHERE", "ON"):
-            end = i + 1
-            while end < len(tokens) and not _ends_clause(tokens, end):
-                end = _next(tokens, end)
-            found += _conjuncts(tokens, i + 1, end, starts)
-    return found
-
-
-def _ends_clause(tokens: Sequence[reader.Token], i: int) -> bool:
-    token = tokens[i]
-    if token.upper in ("LEFT", "RIGHT"):  # the join, not the function
-        return not (i + 1 < len(tokens) and reader._punct(tokens[i + 1], "("))
-    return token.upper in _CLAUSE_ENDS or (
-        token.kind == "punct" and token.text in (")", ";")
-    )
-
-
-def _next(tokens: Sequence[reader.Token], i: int) -> int:
-    """The token after this one, or after the group it opens."""
-    return reader._skip_group(tokens, i) if reader._punct(tokens[i], "(") else i + 1
-
-
-def _conjuncts(
-    tokens: Sequence[reader.Token],
-    lo: int,
-    hi: int,
-    starts: Mapping[int, list[reader.Atom]],
-) -> list[reader.Atom]:
-    """``_required`` for the condition in ``tokens[lo:hi]``."""
-    while lo < hi and _next(tokens, lo) == hi and reader._punct(tokens[lo], "("):
-        lo, hi = lo + 1, hi - 1
-    if lo >= hi:
-        return []
-    ors, ands = [lo - 1], [lo - 1]
-    between = False
-    i = lo
-    while i < hi:
-        word = tokens[i].upper
-        if word in ("XOR", "CASE"):
-            return []
-        if word == "OR" or tokens[i].text == "||":
-            ors.append(i)
-        elif word == "BETWEEN":
-            between = True
-        elif word == "AND" or tokens[i].text == "&&":
-            if not between:
-                ands.append(i)
-            between = False
-        i = _next(tokens, i)
-    if len(ors) > 1:
-        sides = [
-            _conjuncts(tokens, start + 1, end, starts)
-            for start, end in zip(ors, [*ors[1:], hi], strict=True)
-        ]
-        names = [{a.column.lower() for a in side} for side in sides]
-        shared = set.intersection(*names)
-        return [a for side in sides for a in side if a.column.lower() in shared]
-    if len(ands) > 1:
-        return [
-            atom
-            for start, end in zip(ands, [*ands[1:], hi], strict=True)
-            for atom in _conjuncts(tokens, start + 1, end, starts)
-        ]
-    if any(token.upper == "IS" for token in tokens[lo : hi - 1]) and (
-        tokens[hi - 1].upper != "NULL"
-    ):
-        return []  # x IS TRUE is computed for every row
-    return starts.get(lo, [])
-
-
 # no index without a prefix length or an expression
 _NOT_INDEXED = re.compile(
     r"(?:tiny|medium|long)?(?:text|blob)|json|vector|geom\w*"
@@ -657,7 +570,7 @@ def _issue(
     index_columns: list[str] | None = None
     instead = None
     if plain and not unclear:
-        required = [a for a in _required(tokens, own) if a in plain]
+        required = [a for a in reader._required(tokens, own, leading) if a in plain]
         served = [a for a in required if a not in converted]
         eq = reader._distinct(a.column for a in served if a.op == "eq")
         rng = _fitting([a.column for a in served if a.op == "range"], types) or []

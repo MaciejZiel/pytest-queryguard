@@ -174,7 +174,10 @@ def _uses(cursor: Any, create: str, sql: str, params: tuple[object, ...]) -> boo
         rows = [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
     finally:
         cursor.execute(f"DROP INDEX {name} ON {table}")
-    return any(r["key"] == name and r["type"] not in ("ALL", "index") for r in rows)
+    return any(
+        name in (r["key"] or "").split(",") and r["type"] not in ("ALL", "index")
+        for r in rows
+    )
 
 
 @pytest.mark.parametrize("name", sorted(mysql_cases.ADVICE))

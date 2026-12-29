@@ -1041,7 +1041,7 @@ def test_the_key_is_known_behind_a_cast_written_by_hand(bind: str) -> None:
 
 
 def test_the_cast_written_by_hand_runs_and_names_the_key(orders: Session) -> None:
-    query = text("SELECT id FROM orders WHERE user_id = CAST(:u AS INTEGER)")
+    query = text("SELECT id FROM orders WHERE user_id = CAST(:u AS DECIMAL)")
     single = []
     with record_queries() as log:
         for key in range(1, 4):

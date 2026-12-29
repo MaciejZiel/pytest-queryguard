@@ -602,3 +602,37 @@ def test_check_does_not_change_in_transaction_or_data(
         return out.getvalue()
 
     assert run(True) == run(False)
+
+
+@pytest.mark.parametrize(
+    ("condition", "parameters", "columns"),
+    [
+        ("a = ? OR name LIKE ?", (7, "%x"), None),
+        ("a = ? OR (a = ?)", (7, 8), "a"),
+        ("NOT (a = ?)", (7,), None),
+        ("NOT (a = ?) AND b = ?", (3, 7), "b"),
+        ("(a = ?) = 0", (7,), None),
+        ("a IS TRUE", (), None),
+        ("name = ? || 'x'", ("n",), "name"),  # joins two texts, unlike in MySQL
+        ("a IS ?", (7,), "a"),
+        ("b = ? AND (a = ? OR name = ?)", (7, 7, "x"), "b"),
+    ],
+)
+def test_only_an_index_sqlite_can_use_is_suggested(
+    condition: str, parameters: tuple[object, ...], columns: str | None
+) -> None:
+    connection = sqlite3.connect(":memory:")
+    connection.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, a INT, b INT, name)")
+    connection.executemany(
+        "INSERT INTO t (a, b, name) VALUES (?, ?, ?)",
+        [(n, n % 500, f"n{n}") for n in range(2000)],
+    )
+    connection.execute("ANALYZE")
+    sql = f"SELECT * FROM t WHERE {condition}"
+    (issue,) = sqlite_index.explain(connection, sql, parameters)
+    assert issue.column == columns
+    if issue.advice is not None:
+        connection.execute(issue.advice.create_sql)
+        plan = connection.execute(f"EXPLAIN QUERY PLAN {sql}", parameters).fetchall()
+        assert any(row[3].startswith("SEARCH t USING INDEX") for row in plan)
+    connection.close()

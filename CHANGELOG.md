@@ -95,6 +95,7 @@ The fix that a finding suggests:
   bytes), and reads `OR`, `NOT` and `XOR`: no index on `a` for `a = 1 OR name LIKE
   '%x'`, and still one on `b` for `b = 1 AND (a = 2 OR c = 3)`. A text column
   compared with a number gets the advice to compare it with its own type.
+- The SQLite index check reads `OR`, `NOT` and `IS TRUE` in the same way.
 - `session.refresh(obj, ["tags"])` in a loop: the loader option for that
   relationship, not a reload of the instances. `session.refresh(obj)`: the model's
   own primary key, not always `id`.
