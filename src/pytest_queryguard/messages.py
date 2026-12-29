@@ -6,6 +6,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
+from . import keys
 from .detectors import (
     ColumnLoadFinding,
     Detection,
@@ -160,14 +161,15 @@ def _repeat_fix(
     through: str | None = None,
     lookup: tuple[str, str] | None = None,
     same: bool = False,
+    constant: bool = False,
 ) -> list[str]:
     if same:
         return list(_SAME_FIX)
     if _IN_LIST in sql:
         return list(_BATCHED_FIX)
     if _aggregate(sql):
-        # a parameter anywhere (JOIN ... ON, HAVING) makes each run another question
-        if " WHERE " not in sql.upper() and not re.search(_BIND, sql):
+        # other parameters (JOIN ... ON, HAVING) make each run another question
+        if " WHERE " not in sql.upper() and (constant or not re.search(_BIND, sql)):
             return list(_AGGREGATE_ONCE_FIX)
         if _RANGE_COUNT.fullmatch(sql):
             return list(_RANGE_FIX_DJANGO if django else _RANGE_FIX)
@@ -177,7 +179,12 @@ def _repeat_fix(
     column = _key_column(sql)
     first = _FIRST_ROWS.search(sql)
     # ordered by the key itself (filter(pk=...).first()): a lookup of one row
-    if column and first and first.group(1).replace('"', "") != column:
+    if (
+        column
+        and first
+        and first.group(1).replace('"', "") != column
+        and keys.repeats(sql, column, django)
+    ):
         return [
             *(_FIRST_ROWS_FIX_DJANGO if django else _FIRST_ROWS_FIX),
             f"       (here the key is {column}; needs window functions, as in",
@@ -551,6 +558,7 @@ def _block(finding: Detection, stack: Stack, cwd: Path | None) -> list[str]:
         finding.through,
         finding.through_lookup,
         finding.same,
+        finding.constant,
     )
     return [
         f"  the same statement ran {finding.count} times{how}{where}",

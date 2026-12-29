@@ -61,12 +61,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   relationship, gets the loader option as its fix
   (`select(Product).options(selectinload(Product.tags))`), not a reload of the
   instances.
-- An aggregate without a `WHERE` but with a parameter elsewhere (`JOIN ... ON`,
-  `HAVING`) is no longer said to be the same every time, with the advice to run it
+- An aggregate without a `WHERE` whose parameters differ (`JOIN ... ON`, `HAVING`)
+  is no longer said to be the same every time, with the advice to run it
   once and reuse the result.
 - A query for the first rows of one key per item (`WHERE user_id = ? ORDER BY day
-  DESC LIMIT 1`) gets a fix with `row_number()`. `WHERE user_id IN (...)`, which was
-  suggested, fetches every row of every key.
+  DESC LIMIT 1`) gets a fix with `row_number()`, when the models show that the
+  column is not unique. `WHERE user_id IN (...)`, which was suggested, fetches every
+  row of every key.
 - The Alembic snippet of the index advisor keeps the quotes of a column with a sort
   order (`sa.text('"createdAt" DESC')`). The migration failed for a name in mixed
   case or a reserved word.
@@ -77,13 +78,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `id`, and the one for an `UPDATE` in a loop no longer shows a key named `'id'`.
 - The fix for a relationship of a subclass read after a query of its base class
   (`Engineer.tools` after `select(Worker)`) adds `selectin_polymorphic()`. The loader
-  option alone changed nothing there.
+  option alone changed nothing there. Strict mode gives the same fix.
 - Django: the fix for a deferred field names the field without code that does not
   run (`only(..., "body")`), and `bulk_create()` is said not to work for a model with
   multi-table inheritance.
-- `--queryguard-write-patch` adds no `joinedload()` to a query with `text()` or
-  `literal_column()`: a column named there (`text("id > 3")`) became ambiguous, and
-  the patched query failed.
+- `--queryguard-write-patch` adds no `joinedload()` to a query with raw SQL, or with
+  an argument that may hold some (a condition in a variable, the result of a
+  helper): a column named there (`text("id > 3")`) became ambiguous, and the patched
+  query failed.
 
 ## [1.5.0] - 2026-12-25
 

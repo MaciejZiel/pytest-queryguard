@@ -199,6 +199,7 @@ class RepeatFinding:
     # Every run had the same text and parameters, and no function or clock that
     # answers anew: nothing to fetch with IN (...).
     same: bool = False
+    constant: bool = False  # the same text and parameters, whatever they call
 
 
 @dataclass(frozen=True, slots=True)
@@ -1588,6 +1589,7 @@ def _repeat_findings(
                 _through(best),
                 _through_lookup(best),
                 _same_question(best),
+                _constant(best),
             )
         )
     return sorted(found, key=lambda f: -f.count), hidden

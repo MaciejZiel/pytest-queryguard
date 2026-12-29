@@ -16,7 +16,7 @@ from pytest_queryguard.detectors import RelationshipFinding
 from pytest_queryguard.messages import make_finding
 
 from .helpers import detections, measure
-from .library.models import Restaurant
+from .library.models import Author, AuthorProfile, Book, Restaurant
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.allow_nplusone]
 
@@ -203,13 +203,13 @@ def test_the_counts_of_ranges_run(tables: dict[str, Any]) -> None:
     assert eval(snippet, {"Model": model, "Count": Count, "Q": Q}) == {"a": 10, "b": 0}
 
 
-def test_the_first_row_of_each_key_is_numbered(tables: dict[str, Any]) -> None:
-    model = tables["Post"]
-    topics = [topic.pk for topic in tables["Topic"].objects.all()]
+@pytest.mark.usefixtures("seeded")
+def test_the_first_row_of_each_key_is_numbered() -> None:
+    authors = [author.pk for author in Author.objects.all()]
     with measure() as collector:
         wanted = {
-            key: model.objects.filter(topic_id=key).order_by("-pk").first()
-            for key in topics
+            key: Book.objects.filter(author_id=key).order_by("-pk").first()
+            for key in authors
         }
     (finding,) = detections(collector)
     message = make_finding(finding).message
@@ -218,11 +218,11 @@ def test_the_first_row_of_each_key_is_numbered(tables: dict[str, Any]) -> None:
         message.index("Model.objects.annotate") : message.index("\n       (")
     ]
     code = "".join(line.strip() for line in code.splitlines())
-    code = code.replace('"key"', '"topic_id"').replace('"-day"', '"-pk"')
-    scope = {"Model": model, "Window": Window, "RowNumber": RowNumber, "keys": topics}
-    rows = eval(code.replace("key__in", "topic_id__in"), scope)
-    assert {row.topic_id: row for row in rows} == wanted
-    assert len(rows) == len(topics)
+    code = code.replace('"key"', '"author_id"').replace('"-day"', '"-pk"')
+    scope = {"Model": Book, "Window": Window, "RowNumber": RowNumber, "keys": authors}
+    rows = eval(code.replace("key__in", "author_id__in"), scope)
+    assert {row.author_id: row for row in rows} == wanted
+    assert len(rows) == len(authors)
 
 
 def test_the_suggested_prefetch_of_a_sliced_queryset_runs(
@@ -297,3 +297,28 @@ def test_bulk_create_is_not_promised_for_multi_table_inheritance() -> None:
     for finding in detections(collector, write_loop_threshold=5):
         message = make_finding(finding).message
         assert "not for a model with multi-table inheritance" in message
+
+
+@pytest.mark.usefixtures("seeded")
+@pytest.mark.parametrize("name", ["pk", "one-to-one", "constraint", "unknown"])
+def test_a_lookup_of_one_row_with_an_order_is_no_first_row_of_a_key(
+    tables: dict[str, Any], name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Meta.ordering and .filter(pk=pk).first()
+    if name == "constraint":
+        unique = models.UniqueConstraint(fields=["author"], name="one_book")
+        monkeypatch.setattr(Book._meta, "constraints", [unique])
+    rows = {
+        "pk": Book.objects.order_by("title"),
+        "one-to-one": AuthorProfile.objects.order_by("bio"),
+        "constraint": Book.objects.order_by("title"),
+        "unknown": tables["Post"].objects.order_by("views"),  # not in the registry
+    }[name]
+    column = {"pk": "pk", "unknown": "topic"}.get(name, "author")
+    with measure() as collector:
+        for value in range(1, 7):
+            rows.filter(**{column: value}).first()
+    (finding,) = detections(collector)
+    message = make_finding(finding).message
+    assert "RowNumber" not in message
+    assert "in_bulk(ids)" in message

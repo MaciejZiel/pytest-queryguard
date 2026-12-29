@@ -7,7 +7,18 @@ from collections.abc import Iterator
 from typing import Any, ClassVar
 
 import pytest
-from sqlalchemy import ForeignKey, and_, case, create_engine, func, select, update
+from sqlalchemy import (
+    ForeignKey,
+    Index,
+    UniqueConstraint,
+    and_,
+    case,
+    create_engine,
+    func,
+    select,
+    text,
+    update,
+)
 from sqlalchemy.orm import (
     DeclarativeBase,
     Mapped,
@@ -78,6 +89,22 @@ class Seat(Base):
 
     row: Mapped[int] = mapped_column(primary_key=True)
     number: Mapped[int] = mapped_column(primary_key=True)
+
+
+class Page(Base):
+    __tablename__ = "page"
+    __table_args__ = (
+        UniqueConstraint("path"),
+        Index("page_code", "code", unique=True, sqlite_where=text("code > 0")),
+        UniqueConstraint("site", "number"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    slug: Mapped[str] = mapped_column(unique=True)
+    path: Mapped[str]
+    code: Mapped[int]
+    site: Mapped[int]
+    number: Mapped[int]
 
 
 class Desk(Base):
@@ -457,11 +484,75 @@ def test_other_lookups_keep_the_general_fix(sql: str) -> None:
     ],
 )
 def test_the_first_rows_are_known_by_every_spelling_of_a_limit(end: str) -> None:
-    sql = f"SELECT id FROM t WHERE t.a = ? ORDER BY t.b DESC {end}"
+    sql = f"SELECT id FROM orders WHERE user_id = ? ORDER BY created DESC {end}"
     params: list[object] = [(i, 1, 0)[: sql.count("?")] for i in range(6)]
     message = _message(sql, params)
     assert "row_number()" in message
-    assert "here the key is t.a" in message
+    assert "here the key is user_id" in message
+
+
+@pytest.mark.parametrize(
+    ("column", "rows"),
+    [
+        ("page.id", False),
+        ("page.slug", False),
+        ("page.path", False),
+        ("page.code", False),
+        ("page.site", True),  # unique only together with the number
+        ("seat.row", True),
+        ("other.site", False),  # no model: unknown
+        ("page.other", False),
+    ],
+)
+def test_only_a_key_of_several_rows_has_its_rows_numbered(
+    column: str, rows: bool
+) -> None:
+    table = column.partition(".")[0]
+    sql = f"SELECT x FROM {table} WHERE {column} = ? ORDER BY {table}.number LIMIT ?"
+    message = _message(sql, [(i, 1) for i in range(6)])
+    assert ("row_number()" in message) is rows
+    assert (f"WHERE {column} IN (...)" in message) is not rows
+
+
+def test_a_table_of_that_name_without_the_column_is_another_one() -> None:
+    class Other(DeclarativeBase):
+        pass
+
+    class Elsewhere(Other):  # another database
+        __tablename__ = "seat"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+
+    sql = "SELECT x FROM seat WHERE seat.row = ? ORDER BY seat.number LIMIT ?"
+    assert "row_number()" in _message(sql, [(i, 1) for i in range(6)])
+    assert Elsewhere.__table__.name == "seat"
+
+
+@pytest.mark.parametrize("function", ["coalesce(sum(orders.id), ?)", "sum(orders.id)"])
+def test_a_constant_does_not_make_another_question(function: str) -> None:
+    # Core writes the 0 of coalesce(total, 0) as a parameter, the same each time
+    params: tuple[object, ...] = (0,) if "?" in function else ()
+    for sql in (
+        f"SELECT count(*) + {function} FROM orders",
+        "SELECT sum(coalesce(orders.id, ?)) FROM orders"
+        if params
+        else "SELECT sum(orders.id)::numeric FROM orders",
+    ):
+        message = _message(sql, [params] * 6)
+        assert "run it once" in message
+        assert "parent_id" not in message
+
+
+def test_an_aggregate_with_other_literals_is_another_question() -> None:
+    collector = QueryCollector()
+    collector.statements.extend(
+        StatementEvent(
+            f"SELECT count(*) FROM o JOIN u ON u.id = {i}", SITE, None, parameters=()
+        )
+        for i in range(6)
+    )
+    (found,) = detect(collector, relationship_threshold=2, repeat_threshold=5)
+    assert "run it once" not in make_finding(found).message
 
 
 def test_a_refresh_is_fixed_by_the_real_primary_key() -> None:

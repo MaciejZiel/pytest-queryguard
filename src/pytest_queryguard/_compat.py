@@ -26,6 +26,7 @@ so a release that moves it fails at import, as SQLAlchemy's own imports do.
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 import sqlalchemy.orm.session as _orm_session
@@ -219,3 +220,23 @@ def option_engine_parent(engine: Any) -> Any:
 # ``unbuffered_active`` is True while an SSCursor has rows to fetch.
 ADAPTED_CURSOR = "_cursor"
 PYMYSQL_RESULT = "_result"
+
+
+# --- the mapped tables (keys.repeats) -------------------------------------
+
+
+def mapped_tables(name: str) -> set[Any]:
+    """The tables of that name that a mapped class of the process selects from.
+
+    orm.mapper._all_registries(), every registry with a mapped class: 2.0.13+.
+    Without it none, and a fix hint stays general.
+    """
+    module = sys.modules.get("sqlalchemy.orm.mapper")
+    registries: Any = getattr(module, "_all_registries", set)()
+    return {
+        table
+        for registry in list(registries)
+        for mapper in list(registry.mappers)
+        for table in mapper.tables
+        if getattr(table, "name", None) == name and hasattr(table, "constraints")
+    }
