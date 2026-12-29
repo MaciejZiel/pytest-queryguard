@@ -232,6 +232,7 @@ class ColumnLoadFinding:
     driven: bool = False  # see RelationshipFinding
     # What every session.refresh(obj, [names]) named (ColumnLoadEvent)
     relationships: tuple[tuple[str, bool], ...] = ()
+    primary_key: str | None = None  # ColumnLoadEvent.primary_key
 
     @property
     def label(self) -> str:
@@ -738,6 +739,7 @@ def _column_load_findings(
                 best[0].relationships
                 if len({load.relationships for load in best}) == 1
                 else (),
+                best[0].primary_key,
             )
         )
     return sorted(found, key=lambda f: -f.count)

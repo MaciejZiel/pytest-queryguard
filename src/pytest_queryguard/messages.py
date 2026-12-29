@@ -556,8 +556,8 @@ _WRITE_FIX = {
     ],
     "UPDATE": [
         "  fix: update the rows together, as a bulk UPDATE by primary key:",
-        "       session.execute(update(Model), [{'id': 1, ...}, {'id': 2, ...}])",
-        "       or with one UPDATE ... WHERE id IN (...)",
+        "       session.execute(update(Model), rows), each row a dict with the primary key",
+        "       and the new values, or with one UPDATE ... WHERE id IN (...)",
     ],
     "DELETE": [
         "  fix: delete the rows together: one DELETE ... WHERE id IN (...)",
@@ -656,11 +656,17 @@ def _column_block(
             "       the query that loads the instances, e.g.",
             f"       select({owner}).options({options})",
         ]
-        if not options:
+        key = finding.primary_key
+        if not options and key is None:
+            fix = [
+                "  fix: reload them with one query of all their rows, with",
+                "       .execution_options(populate_existing=True)",
+            ]
+        elif not options:
             fix = [
                 "  fix: reload them with one query, e.g.",
                 (
-                    f"       select({owner}).where({owner}.id.in_(ids))"
+                    f"       select({owner}).where({owner}.{key}.in_(ids))"
                     ".execution_options(populate_existing=True)"
                 ),
             ]

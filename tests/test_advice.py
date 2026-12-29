@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from typing import Any, ClassVar
 
 import pytest
-from sqlalchemy import ForeignKey, and_, case, create_engine, func, select
+from sqlalchemy import ForeignKey, and_, case, create_engine, func, select, update
 from sqlalchemy.orm import (
     DeclarativeBase,
     Mapped,
@@ -63,6 +64,68 @@ class Node(Base):
     children: Mapped[list[Node]] = relationship(back_populates="parent")
 
 
+class Badge(Base):
+    __tablename__ = "badge"
+
+    code: Mapped[int] = mapped_column(primary_key=True)
+    text: Mapped[str] = mapped_column(default="old")
+
+
+class Seat(Base):
+    __tablename__ = "seat"
+
+    row: Mapped[int] = mapped_column(primary_key=True)
+    number: Mapped[int] = mapped_column(primary_key=True)
+
+
+class Desk(Base):
+    __tablename__ = "desk"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+
+class Worker(Base):
+    __tablename__ = "worker"
+    __mapper_args__: ClassVar[dict[str, Any]] = {
+        "polymorphic_on": "type",
+        "polymorphic_identity": "worker",
+    }
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    type: Mapped[str]
+
+
+class Engineer(Worker):  # a table of its own
+    __tablename__ = "engineer"
+    __mapper_args__: ClassVar[dict[str, Any]] = {"polymorphic_identity": "engineer"}
+
+    id: Mapped[int] = mapped_column(ForeignKey("worker.id"), primary_key=True)
+    desk_id: Mapped[int | None] = mapped_column(ForeignKey("desk.id"))
+    desk: Mapped[Desk | None] = relationship()
+    tools: Mapped[list[Tool]] = relationship(foreign_keys="Tool.engineer_id")
+
+
+class Lead(Engineer):
+    __mapper_args__: ClassVar[dict[str, Any]] = {"polymorphic_identity": "lead"}
+
+
+class Clerk(Worker):  # in the table of Worker
+    __mapper_args__: ClassVar[dict[str, Any]] = {"polymorphic_identity": "clerk"}
+
+    clerk_desk_id: Mapped[int | None] = mapped_column(ForeignKey("desk.id"))
+    desk: Mapped[Desk | None] = relationship()
+    tools: Mapped[list[Tool]] = relationship(foreign_keys="Tool.clerk_id")
+
+
+class Tool(Base):
+    __tablename__ = "tool"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    engineer_id: Mapped[int | None] = mapped_column(ForeignKey("engineer.id"))
+    clerk_id: Mapped[int | None] = mapped_column(ForeignKey("worker.id"))
+
+
+NO_SYNC = {"synchronize_session": False}
 MODELS = {"Order": Order, "Node": Node}
 
 
@@ -397,3 +460,65 @@ def test_the_first_rows_are_known_by_every_spelling_of_a_limit(end: str) -> None
     message = _message(sql, params)
     assert "row_number()" in message
     assert "here the key is t.a" in message
+
+
+def test_a_refresh_is_fixed_by_the_real_primary_key() -> None:
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add_all(Badge(code=code) for code in range(1, 7))
+        session.commit()
+        badges = session.scalars(select(Badge)).all()
+        with record_queries() as log:
+            for badge in badges:
+                session.refresh(badge)
+        (snippet,) = re.findall(r"select\(Badge\).*", _loop_message(log))
+        ids = [badge.code for badge in badges]
+        session.execute(update(Badge).values(text="new"), execution_options=NO_SYNC)
+        assert {badge.text for badge in badges} == {"old"}
+        scope = {"select": select, "Badge": Badge, "ids": ids}
+        assert len(session.scalars(eval(snippet, scope)).all()) == 6
+        assert {badge.text for badge in badges} == {"new"}
+
+
+def test_a_refresh_by_a_composite_key_names_no_column() -> None:
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session, record_queries() as log:
+        session.add_all(Seat(row=row, number=1) for row in range(1, 7))
+        session.commit()
+        for seat in session.scalars(select(Seat)).all():
+            session.refresh(seat)
+    message = _loop_message(log)
+    assert ".in_(" not in message
+    assert "populate_existing=True" in message
+
+
+def test_the_suggested_bulk_update_takes_any_primary_key() -> None:
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add_all(Badge(code=code) for code in range(1, 7))
+        session.commit()
+        with record_queries() as log:
+            for badge in session.scalars(select(Badge)).all():
+                badge.text = f"t{badge.code}"
+                session.flush()
+            session.rollback()
+        (found,) = detect(
+            log._collector,
+            relationship_threshold=2,
+            repeat_threshold=5,
+            column_load_threshold=99,
+            write_loop_threshold=5,
+        )
+        message = make_finding(found).message
+        assert "with the primary key" in message
+        (snippet,) = re.findall(r"session\.execute\(update\(Model\), rows\)", message)
+        rows = [{"code": code, "text": f"t{code}"} for code in range(1, 7)]
+        eval(
+            snippet,
+            {"session": session, "update": update, "Model": Badge, "rows": rows},
+        )
+        texts = session.execute(select(Badge.code, Badge.text)).all()
+        assert [tuple(row) for row in texts] == [(n, f"t{n}") for n in range(1, 7)]

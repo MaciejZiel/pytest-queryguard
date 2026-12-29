@@ -237,6 +237,7 @@ class ColumnLoadEvent:
     # CAUSE_REFRESH: the relationships session.refresh(obj, [names]) named, as
     # (label, scalar), when it named nothing else
     relationships: tuple[tuple[str, bool], ...] = ()
+    primary_key: str | None = None  # CAUSE_REFRESH: its attribute, when it is one
 
 
 @dataclass(frozen=True, slots=True)

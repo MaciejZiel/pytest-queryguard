@@ -650,8 +650,16 @@ def column_load_of(
         relationships=_refreshed_relationships(instance.mapper, only)
         if user_refresh and only
         else (),
+        primary_key=_primary_key(instance.mapper) if cause == CAUSE_REFRESH else None,
     )
     return instance, load
+
+
+def _primary_key(mapper: Any) -> str | None:
+    """The attribute of a primary key of one column."""
+    if len(mapper.primary_key) != 1:
+        return None
+    return str(mapper.get_property_by_column(mapper.primary_key[0]).key)
 
 
 def _refreshed_relationships(

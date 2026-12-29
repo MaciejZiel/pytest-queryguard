@@ -73,6 +73,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Django's reverse one-to-one with a `related_query_name` of its own gets
   `prefetch_related()` as its fix. The suggested `select_related()` raised a
   `FieldError`.
+- The fix for `session.refresh()` in a loop names the model's own primary key, not
+  `id`, and the one for an `UPDATE` in a loop no longer shows a key named `'id'`.
 
 ## [1.5.0] - 2026-12-25
 
