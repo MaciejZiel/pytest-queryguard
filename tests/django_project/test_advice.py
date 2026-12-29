@@ -8,7 +8,8 @@ from typing import Any
 
 import pytest
 from django.db import connection, models
-from django.db.models import Avg, Count, Max, Min, Q, Sum
+from django.db.models import Avg, Count, Max, Min, Prefetch, Q, Sum, Window
+from django.db.models.functions import RowNumber
 from django.test.utils import isolate_apps
 
 from pytest_queryguard.detectors import RelationshipFinding
@@ -188,3 +189,43 @@ def test_the_counts_of_ranges_run(tables: dict[str, Any]) -> None:
     snippet = snippet.replace("Q(...)", "Q(views__gte=1, views__lt=2)", 1)
     snippet = snippet.replace("Q(...)", "Q(views__gte=2, views__lt=3)", 1)
     assert eval(snippet, {"Model": model, "Count": Count, "Q": Q}) == {"a": 10, "b": 0}
+
+
+def test_the_first_row_of_each_key_is_numbered(tables: dict[str, Any]) -> None:
+    model = tables["Post"]
+    topics = [topic.pk for topic in tables["Topic"].objects.all()]
+    with measure() as collector:
+        wanted = {
+            key: model.objects.filter(topic_id=key).order_by("-pk").first()
+            for key in topics
+        }
+    (finding,) = detections(collector)
+    message = make_finding(finding).message
+    assert "in_bulk" not in message
+    code = message[
+        message.index("Model.objects.annotate") : message.index("\n       (")
+    ]
+    code = "".join(line.strip() for line in code.splitlines())
+    code = code.replace('"key"', '"topic_id"').replace('"-day"', '"-pk"')
+    scope = {"Model": model, "Window": Window, "RowNumber": RowNumber, "keys": topics}
+    rows = eval(code.replace("key__in", "topic_id__in"), scope)
+    assert {row.topic_id: row for row in rows} == wanted
+    assert len(rows) == len(topics)
+
+
+def test_the_suggested_prefetch_of_a_sliced_queryset_runs(
+    tables: dict[str, Any],
+) -> None:
+    with measure() as collector:
+        wanted = {
+            topic.pk: [topic.posts.order_by("-pk").first()]
+            for topic in tables["Topic"].objects.all()
+        }
+    (finding,) = detections(collector)
+    message = make_finding(finding).message
+    code = message[message.index("Topic.objects.") : message.index(", or query")]
+    code = "".join(line.strip() for line in code.splitlines())
+    code = code.replace("queryset=...", "queryset=posts").replace('"..."', '"latest"')
+    posts = tables["Post"].objects.order_by("-pk")[:1]
+    rows = eval(code, {**tables, "Prefetch": Prefetch, "posts": posts})
+    assert {row.pk: row.latest for row in rows} == wanted

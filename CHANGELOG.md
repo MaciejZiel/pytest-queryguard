@@ -64,6 +64,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An aggregate without a `WHERE` but with a parameter elsewhere (`JOIN ... ON`,
   `HAVING`) is no longer said to be the same every time, with the advice to run it
   once and reuse the result.
+- A query for the first rows of one key per item (`WHERE user_id = ? ORDER BY day
+  DESC LIMIT 1`) gets a fix with `row_number()`. `WHERE user_id IN (...)`, which was
+  suggested, fetches every row of every key.
 
 ## [1.5.0] - 2026-12-25
 

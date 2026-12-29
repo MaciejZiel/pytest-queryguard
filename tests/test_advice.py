@@ -308,7 +308,7 @@ def test_an_aggregate_with_a_parameter_in_a_join_is_not_run_once(
     )
     snippet = snippet.replace("Child.parent_id", "Order.user_id")
     rows = orders.execute(eval(snippet, {"select": select, "func": func, **MODELS}))
-    assert dict(rows.tuples().all()) == wanted
+    assert {user: count for user, count in rows} == wanted
 
 
 @pytest.mark.parametrize(
@@ -326,3 +326,74 @@ def test_an_aggregate_with_a_parameter_is_not_the_whole_table(sql: str) -> None:
 def test_an_aggregate_of_the_whole_table_is_run_once() -> None:
     message = _message("SELECT count(*) AS count_1 FROM orders", [None] * 6)
     assert "same aggregate over the whole table: run it once" in message
+
+
+def test_the_first_rows_of_each_key_are_numbered_not_fetched_with_in(
+    orders: Session,
+) -> None:
+    keys = range(1, 7)
+    with record_queries() as log:
+        wanted = {
+            key: orders.scalars(
+                select(Order)
+                .where(Order.user_id == key)
+                .order_by(Order.created.desc())
+                .limit(2)
+            ).all()
+            for key in keys
+        }
+    message = _loop_message(log)
+    assert "IN (...)" not in message
+    code = message[message.index("n = func") : message.index("\n       (here the key")]
+    code = "\n".join(line.strip() for line in code.splitlines())
+    code = code.replace("Model.key", "Order.user_id").replace(
+        "Model.day", "Order.created"
+    )
+    scope = {
+        "func": func,
+        "select": lambda *a: select(*a),
+        "aliased": aliased,
+        "Model": Order,
+        "keys": keys,
+        "Order": Order,
+        "session": orders,
+    }
+    exec(code.replace("== 1", "<= 2"), scope)  # noqa: S102  # the code under test
+    orders.expunge_all()
+    found: dict[int, list[int]] = {}
+    for order in scope["rows"]:
+        found.setdefault(order.user_id, []).append(order.created)
+    assert found == {key: [o.created for o in rows] for key, rows in wanted.items()}
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT id FROM t WHERE t.a = ? LIMIT ?",  # any row of the key
+        "SELECT id FROM t WHERE t.a = ? ORDER BY t.b",  # all of them
+        "SELECT id FROM t WHERE t.a > ? ORDER BY t.b LIMIT ?",  # not of a key
+        'SELECT id FROM t WHERE "t"."id" = ? ORDER BY "t"."id" ASC LIMIT ?',  # its row
+        "SELECT id FROM t WHERE t.a = ? AND t.b = ? ORDER BY t.b LIMIT ?",
+    ],
+)
+def test_other_lookups_keep_the_general_fix(sql: str) -> None:
+    params: list[object] = [(i, 1, 1)[: sql.count("?")] for i in range(6)]
+    message = _message(sql, params)
+    assert "WHERE id IN (...)" in message
+    assert "row_number" not in message
+
+
+@pytest.mark.parametrize(
+    "end",
+    [
+        "LIMIT ? OFFSET ?",
+        "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+        "FETCH FIRST ? ROW ONLY",
+    ],
+)
+def test_the_first_rows_are_known_by_every_spelling_of_a_limit(end: str) -> None:
+    sql = f"SELECT id FROM t WHERE t.a = ? ORDER BY t.b DESC {end}"
+    params: list[object] = [(i, 1, 0)[: sql.count("?")] for i in range(6)]
+    message = _message(sql, params)
+    assert "row_number()" in message
+    assert "here the key is t.a" in message

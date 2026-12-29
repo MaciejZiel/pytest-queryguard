@@ -60,6 +60,22 @@ _REPEAT_FIX_DJANGO = [
     "  fix: fetch all rows in one query instead of in a loop, e.g.",
     "       Model.objects.in_bulk(ids) or Model.objects.filter(pk__in=ids)",
 ]
+# the latest row of each key: IN (...) would fetch all the rows of every key
+_FIRST_ROWS_FIX = [
+    "  fix: each run reads the first rows of one key: number the rows of every key",
+    "       in one query and keep the first, e.g.",
+    "       n = func.row_number().over(",
+    "           partition_by=Model.key, order_by=Model.day.desc()).label('n')",
+    "       ranked = select(Model, n).where(Model.key.in_(keys)).subquery()",
+    "       first = aliased(Model, ranked)",
+    "       rows = session.scalars(select(first).where(ranked.c.n == 1))",
+]
+_FIRST_ROWS_FIX_DJANGO = [
+    "  fix: each run reads the first rows of one key: number the rows of every key",
+    "       in one query and keep the first, e.g.",
+    '       Model.objects.annotate(n=Window(RowNumber(), partition_by="key",',
+    '           order_by="-day")).filter(key__in=keys, n=1)',
+]
 # an aggregate run once per item (obj.reviews.count() in a loop): fetching
 # rows with IN (...) is not the fix, one grouped query is
 _AGGREGATE_FIX = [
@@ -118,6 +134,7 @@ _ONE_KEY = re.compile(
 )
 
 
+_FIRST_ROWS = re.compile(r"\bORDER BY ([\w.\"]*).*\b(?:LIMIT|FETCH)\b", re.IGNORECASE)
 # SELECT count(*) FROM ... WHERE a >= ? AND a < ?, and nothing else: no other
 # parameter and no other condition, so each run counts one range of a column.
 _BIND = r"(?:\?|%s|%\(\w+\)s|:\w+|\$\d+)(?:::\w+(?: WITH(?:OUT)? TIME ZONE)?)?"
@@ -158,6 +175,14 @@ def _repeat_fix(
     if django and through:
         return _through_fix(through, lookup)
     column = _key_column(sql)
+    first = _FIRST_ROWS.search(sql)
+    # ordered by the key itself (filter(pk=...).first()): a lookup of one row
+    if column and first and first.group(1).replace('"', "") != column:
+        return [
+            *(_FIRST_ROWS_FIX_DJANGO if django else _FIRST_ROWS_FIX),
+            f"       (here the key is {column}; needs window functions, as in",
+            "       PostgreSQL, SQLite 3.25, MySQL 8 and newer)",
+        ]
     if django:
         return [
             *_REPEAT_FIX_DJANGO,
