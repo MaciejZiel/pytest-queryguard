@@ -229,6 +229,8 @@ class ColumnLoadFinding:
     single_table: bool = False  # CAUSE_POLYMORPHIC: the columns are in its table
     orm: str = ORM_SQLALCHEMY
     driven: bool = False  # see RelationshipFinding
+    # What every session.refresh(obj, [names]) named (ColumnLoadEvent)
+    relationships: tuple[tuple[str, bool], ...] = ()
 
     @property
     def label(self) -> str:
@@ -729,6 +731,9 @@ def _column_load_findings(
                 single_table,
                 best[0].orm,
                 is_driven,
+                best[0].relationships
+                if len({load.relationships for load in best}) == 1
+                else (),
             )
         )
     return sorted(found, key=lambda f: -f.count)

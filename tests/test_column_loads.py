@@ -643,3 +643,47 @@ def test_the_event_cap_is_noted_for_column_loads(project: pytest.Pytester) -> No
     result = project.runpytest()
     result.assert_outcomes(failed=1)
     result.stdout.fnmatch_lines(["*only the first 2 statements*"])
+
+
+@pytest.mark.parametrize(
+    ("names", "fix"),
+    [
+        (["author"], "select(Book).options(joinedload(Book.author))"),
+        (["title", "author"], "populate_existing=True"),
+        (["title"], "populate_existing=True"),
+        (None, "populate_existing=True"),
+    ],
+)
+def test_a_refresh_of_relationships_suggests_the_loader_option(
+    session: Session, names: list[str] | None, fix: str
+) -> None:
+    # await session.refresh(book, ["author"]): async code cannot lazy-load
+    def work(s: Session) -> None:
+        for book in s.scalars(select(Book)).all():
+            s.refresh(book, names)
+
+    report = _report(session, work)
+    assert "Book was reloaded with session.refresh() 6 times" in report
+    assert "label: Book (refresh)" in report
+    assert fix in report
+    assert report.count("fix:") == 1
+    assert (").options(" in report) is (names == ["author"])
+
+
+def test_a_refresh_of_a_collection_suggests_selectinload(session: Session) -> None:
+    def work(s: Session) -> None:
+        for author in s.scalars(select(Author)).all():
+            s.refresh(author, ["books"])
+
+    session.add_all(Author(name=f"more {i}") for i in range(ROWS))
+    session.commit()
+    report = _report(session, work)
+    assert "select(Author).options(selectinload(Author.books))" in report
+
+
+def test_refreshes_of_different_names_keep_the_general_fix(session: Session) -> None:
+    def work(s: Session) -> None:
+        for i, book in enumerate(s.scalars(select(Book)).all()):
+            s.refresh(book, ["author"] if i % 2 else ["title"])
+
+    assert "populate_existing=True" in _report(session, work)

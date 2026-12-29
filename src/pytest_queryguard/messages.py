@@ -614,13 +614,22 @@ def _column_block(
             ]
     elif finding.cause == CAUSE_REFRESH:
         head = f"  {owner} was reloaded with session.refresh() {count}"
+        options = ", ".join(
+            f"{_loader(scalar)}({label})" for label, scalar in finding.relationships
+        )
         fix = [
-            "  fix: reload them with one query, e.g.",
-            (
-                f"       select({owner}).where({owner}.id.in_(ids))"
-                ".execution_options(populate_existing=True)"
-            ),
+            "  fix: it loads relationships of one instance at a time: load them with",
+            "       the query that loads the instances, e.g.",
+            f"       select({owner}).options({options})",
         ]
+        if not options:
+            fix = [
+                "  fix: reload them with one query, e.g.",
+                (
+                    f"       select({owner}).where({owner}.id.in_(ids))"
+                    ".execution_options(populate_existing=True)"
+                ),
+            ]
     elif finding.cause == CAUSE_UNLOADED:
         head = (
             f"  {owner} loaded columns on their own {count} (deferred or expired: "

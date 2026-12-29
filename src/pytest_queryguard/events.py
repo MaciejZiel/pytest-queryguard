@@ -201,7 +201,7 @@ CAUSE_EXPIRED = "expired"  # the whole instance: commit(), expire(obj) or expire
 # not have them (from_statement(), an aliased subquery). SQLAlchemy marks both
 # the same way, so the plugin does not tell them apart.
 CAUSE_UNLOADED = "deferred or expired"
-CAUSE_REFRESH = "refresh"  # session.refresh() without attribute names
+CAUSE_REFRESH = "refresh"  # session.refresh(), with or without attribute names
 # columns of a subclass that a query of its base class did not select
 # (joined- or single-table inheritance without with_polymorphic)
 CAUSE_POLYMORPHIC = "polymorphic"
@@ -231,6 +231,9 @@ class ColumnLoadEvent:
     path: tuple[tuple[str, int, int, bool], ...] | None = field(
         default=None, compare=False
     )
+    # CAUSE_REFRESH: the relationships session.refresh(obj, [names]) named, as
+    # (label, scalar), when it named nothing else
+    relationships: tuple[tuple[str, bool], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

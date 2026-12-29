@@ -56,6 +56,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   how to leave it out; a walk through a tree says that one loader option covers
   one level; and Django's `aggregate(Sum(...))` per parent suggests `annotate()`
   with that function.
+- `session.refresh(obj, ["tags"])` in a loop, which async code uses to load a
+  relationship, gets the loader option as its fix
+  (`select(Product).options(selectinload(Product.tags))`), not a reload of the
+  instances.
 
 ## [1.5.0] - 2026-12-25
 
