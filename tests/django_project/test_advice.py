@@ -236,6 +236,52 @@ def test_the_counts_of_ranges_run(tables: dict[str, Any]) -> None:
     assert eval(snippet, {"Model": model, "Count": Count, "Q": Q}) == {"a": 10, "b": 0}
 
 
+@pytest.mark.parametrize("name", ["Count", "Sum"])
+@pytest.mark.parametrize("distinct", [True, False])
+def test_the_aggregates_of_ranges_run(
+    tables: dict[str, Any], name: str, distinct: bool
+) -> None:
+    model, function = tables["Post"], AGGREGATES[name]
+    with measure() as collector:
+        wanted = [
+            model.objects.filter(pk__gt=i).aggregate(
+                n=function("views", distinct=distinct)
+            )["n"]
+            for i in range(6)
+        ]
+    (finding,) = detections(collector)
+    message = make_finding(finding).message
+    (snippet,) = re.findall(r"Model\.objects\.aggregate\(.*\)\)", message, re.DOTALL)
+    snippet = snippet.replace('"value"', '"views"')
+    for i in range(2):
+        snippet = snippet.replace("Q(...)", f"Q(pk__gt={i})", 1)
+    row = eval(snippet, {"Model": model, **AGGREGATES, "Q": Q})
+    assert [row["a"], row["b"]] == wanted[:2]
+
+
+def test_an_annotated_queryset_of_a_relation_is_prefetched(
+    tables: dict[str, Any],
+) -> None:
+    def counted(marks: Any) -> Any:
+        return marks.annotate(n=Count("post__mark")).order_by("pk")
+
+    topics = tables["Topic"].objects
+    with measure() as collector:
+        wanted = {
+            topic.pk: [(mark.pk, mark.n) for mark in counted(topic.mark_set)]
+            for topic in topics.all()
+        }
+    (finding,) = detections(collector)
+    message = make_finding(finding).message
+    code = message[message.index("Topic.objects.") : message.index(", or query")]
+    code = "".join(line.strip() for line in code.splitlines())
+    code = code.replace("queryset=...", "queryset=marks").replace('"..."', '"counted"')
+    scope = {**tables, "Prefetch": Prefetch, "marks": counted(tables["Mark"].objects)}
+    rows = eval(code, scope)
+    assert {r.pk: [(m.pk, m.n) for m in r.counted] for r in rows} == wanted
+    assert any(wanted.values())
+
+
 @pytest.mark.usefixtures("seeded")
 def test_the_first_row_of_each_key_is_numbered() -> None:
     authors = [author.pk for author in Author.objects.all()]

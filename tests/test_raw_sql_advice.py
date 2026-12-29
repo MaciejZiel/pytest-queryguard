@@ -4,6 +4,7 @@ server when one is configured."""
 
 from __future__ import annotations
 
+import itertools
 import os
 import re
 from collections.abc import Iterator
@@ -19,10 +20,16 @@ from sqlalchemy import (
     select,
     text,
 )
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.pool import StaticPool
 
-from pytest_queryguard import keys, record_queries
+from pytest_queryguard import (
+    QueryBudgetExceeded,
+    assert_queries_do_not_grow,
+    keys,
+    record_queries,
+)
 from pytest_queryguard.detectors import detect
 from pytest_queryguard.messages import make_finding
 
@@ -64,6 +71,7 @@ def db(request: pytest.FixtureRequest) -> Iterator[Connection]:
         for statement in (
             f"CREATE TEMPORARY TABLE raw_post ({columns}, status VARCHAR(9))",
             "CREATE TEMPORARY TABLE raw_stat (author_id INT PRIMARY KEY, total INT)",
+            "CREATE TEMPORARY TABLE raw_mapped (id INT PRIMARY KEY, author_id INT)",
         ):
             connection.execute(text(statement))
         rows = [
@@ -80,6 +88,10 @@ def db(request: pytest.FixtureRequest) -> Iterator[Connection]:
         connection.execute(
             text("INSERT INTO raw_post VALUES (:id, :a, :t, :d, :s, :st)"), rows
         )
+        connection.execute(
+            text("INSERT INTO raw_mapped VALUES (:v, :a)"),
+            [{"v": key, "a": key % 3 + 1} for key in KEYS],
+        )
         yield connection
         connection.rollback()
     engine.dispose()
@@ -90,7 +102,8 @@ def _advice(connection: Connection, sql: str) -> tuple[str, dict[int, list[Any]]
     found = {}
     with record_queries() as log:
         for key in KEYS:
-            result = connection.execute(text(sql), {"v": key})
+            values = {"v": key, "w": key + 9} if ":w" in sql else {"v": key}
+            result = connection.execute(text(sql), values)
             found[key] = [tuple(r) for r in result] if result.returns_rows else []
     (finding,) = detect(
         log._collector,
@@ -254,7 +267,7 @@ def _advice_on_sqlite(sql: str) -> tuple[str, dict[int, list[Any]]]:
     [
         ("status, COUNT(*)", "GROUP BY status"),
         ("SUM(score)", "GROUP BY status"),
-        ("day, SUM(score)", "GROUP BY day HAVING SUM(score) > 3"),
+        ("day, SUM(score)", "GROUP BY day ORDER BY SUM(score) DESC"),
         ("status, COUNT(*)", "GROUP BY status ORDER BY COUNT(*) DESC, status LIMIT 1"),
     ],
 )
@@ -279,6 +292,16 @@ def test_a_group_of_each_key(db: Connection, columns: str, end: str) -> None:
         "SELECT author_id, COUNT(*) FROM raw_post WHERE author_id = :v GROUP BY author_id",
         "SELECT status, COUNT(*) FROM raw_post WHERE author_id > :v GROUP BY status",
         "SELECT author_id FROM raw_post GROUP BY author_id HAVING COUNT(*) > :v",
+        "SELECT author_id, COUNT(*) FROM raw_post WHERE author_id = :v GROUP BY 1",
+        # what differs between the runs is not the column of the equality
+        (
+            "SELECT author_id, COUNT(*) FROM raw_post WHERE status = 'live' "
+            "AND day > :v GROUP BY author_id"
+        ),
+        (
+            "SELECT author_id, COUNT(*) FROM raw_post WHERE status = 'live' "
+            "GROUP BY author_id HAVING COUNT(*) > :v"
+        ),
     ],
 )
 def test_no_column_to_add_to_the_groups(db: Connection, sql: str) -> None:
@@ -421,3 +444,181 @@ def test_a_count_of_zero_has_no_group(db: Connection) -> None:
     # a sum of nothing is NULL, not 0
     fix, _ = _advice(db, sql.replace("COUNT(*)", "SUM(score)"))
     assert "its count is 0" not in fix
+
+
+def test_the_group_of_another_table_is_another_column(db: Connection) -> None:
+    sql = (
+        "SELECT p.id, COUNT(*) FROM raw_mapped m JOIN raw_post p "
+        "ON p.author_id = m.author_id WHERE m.id {} GROUP BY p.id"
+    )
+    fix, wanted = _advice(db, sql.format("= :v"))
+    assert "add that column to the SELECT list and to GROUP BY" in fix
+    sql = sql.format("IN (1,2,3,4,5,6)").replace("SELECT ", "SELECT m.id, ")
+    found = _by_key(db.execute(text(f"{sql}, m.id")))
+    assert {k: sorted(v) for k, v in found.items()} == {
+        k: sorted(v) for k, v in wanted.items()
+    }
+
+
+@pytest.mark.parametrize(
+    "columns",
+    [
+        "COUNT(*), MAX(score)",
+        "SUM(score), COUNT(DISTINCT score)",
+        # the snippet has no 0 for an empty range
+        "COALESCE(SUM(score), 0)",
+        "ROUND(AVG(score), 1)",
+        "CAST(SUM(score) AS CHAR)",
+        "MAX(score) - MIN(score)",
+        "SUM(score * 2)",
+    ],
+)
+def test_no_range_snippet_that_leaves_something_out(
+    db: Connection, columns: str
+) -> None:
+    fix, _ = _ranges(db, f"SELECT {columns} FROM raw_post WHERE day > :v")
+    assert "for condition in ranges" not in fix
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_a_unique_key_with_a_join_has_several_rows(db: Connection, known: bool) -> None:
+    # raw_mapped.id is unique in the models, raw_stat.author_id only in the database
+    table, key = ("raw_mapped", "m.id") if known else ("raw_stat", "m.author_id")
+    if not known:
+        rows = [{"v": value} for value in KEYS]
+        db.execute(text("INSERT INTO raw_stat VALUES (:v, 1)"), rows)
+    tables = f"{table} m JOIN raw_post p ON p.author_id = {key}"
+    fix, wanted = _advice(
+        db,
+        f"SELECT p.title, p.day FROM {tables} WHERE {key} = :v ORDER BY p.day LIMIT 1",
+    )
+    assert "is enough" not in fix
+    sql = _numbered(fix, f"{key}, p.title, p.day", tables, "rn <= 1")
+    assert _by_key(db.execute(text(sql))) == wanted
+
+
+@pytest.mark.parametrize(
+    "order",
+    ["k.offset", "k.'offset' DESC", "k.'limit', k.'fetch' DESC", "'limit' DESC"],
+)
+def test_an_order_by_a_column_named_as_a_keyword(db: Connection, order: str) -> None:
+    quote = "`" if db.dialect.name == "mysql" else '"'
+    order = order.replace("'", quote)
+    names = [f"{quote}{name}{quote}" for name in ("offset", "limit", "fetch")]
+    columns = " INT, ".join(["author_id", "id", *names])
+    db.execute(text(f"CREATE TEMPORARY TABLE raw_word ({columns} INT)"))
+    rows = [
+        {"a": n % 6 + 1, "n": n, "o": n * 7 % 31, "l": n * 5 % 19, "f": n * 3 % 17}
+        for n in range(1, 30)
+    ]
+    db.execute(text("INSERT INTO raw_word VALUES (:a, :n, :o, :l, :f)"), rows)
+    fix, wanted = _advice(
+        db,
+        f"SELECT k.id FROM raw_word k WHERE k.author_id = :v ORDER BY {order} LIMIT 1",
+    )
+    assert f"ORDER BY {order}) AS rn" in fix
+    assert "rn > offset" not in fix
+    sql = _numbered(fix, "k.author_id, k.id", "raw_word k", "rn <= 1")
+    assert _by_key(db.execute(text(sql))) == wanted
+
+
+def test_a_bare_column_named_offset_is_no_offset() -> None:
+    from tests.test_advice import _message
+
+    sql = "SELECT id FROM word WHERE author_id = ? ORDER BY offset DESC LIMIT ?"
+    message = _message(sql, [(i, 1) for i in range(6)])
+    assert "ORDER BY offset DESC) AS rn" in message
+    assert "rn > offset" not in message
+
+
+def test_a_name_given_behind_a_from_in_the_select_list(db: Connection) -> None:
+    if db.dialect.name == "sqlite":
+        pytest.skip("no SUBSTRING(... FROM ...)")
+    fix, _ = _advice(
+        db,
+        "SELECT SUBSTRING(p.title FROM 2) AS part FROM raw_post p "
+        "WHERE p.author_id = :v ORDER BY part LIMIT 1",
+    )
+    assert "ORDER BY ...) AS rn" in fix
+
+
+@pytest.mark.parametrize(
+    "columns",
+    [
+        ":w + 0, SUM(score) FROM raw_post WHERE author_id = :v",  # one total
+        "id, :w + 0 FROM raw_post WHERE id = :v",  # a value of each run
+        "id, score FROM raw_post WHERE id = :v AND day < :w",
+        "MAX(id), 7 FROM raw_post WHERE author_id = :v",
+        "MIN(id), SUM(score) FROM raw_post WHERE author_id = :v",
+    ],
+)
+def test_an_insert_from_a_select_that_no_in_list_can_carry(
+    db: Connection, columns: str
+) -> None:
+    sql = f"INSERT INTO raw_stat (author_id, total) SELECT {columns}"
+    fix, _ = _advice(db, sql)
+    wanted = _stats(db)
+    assert "IN (...)" not in fix
+    (snippet,) = re.findall(r"session\.execute\(statement, \[.*\]\)", fix)
+    rows = [{"v": key, "w": key + 9} for key in KEYS]
+    snippet = snippet.replace("[{...}, {...}]", "rows")
+    eval(snippet, {"session": db, "statement": text(sql), "rows": rows})
+    assert _stats(db) == wanted
+    assert wanted
+
+
+def test_an_insert_of_the_rows_of_one_key_takes_an_in_list(db: Connection) -> None:
+    sql = "INSERT INTO raw_stat (author_id, total) SELECT id, day FROM raw_post WHERE author_id {}"
+    fix, _ = _advice(db, sql.format("= :v"))
+    wanted = _stats(db)
+    assert "WHERE column IN (...) in its" in fix
+    db.execute(text(sql.format("IN (1,2,3,4,5,6)")))
+    assert _stats(db) == wanted
+
+
+def test_an_upsert_that_returns_rows_is_one_statement(db: Connection) -> None:
+    if db.dialect.name == "mysql":
+        pytest.skip("no RETURNING")
+    sql = (
+        "INSERT INTO raw_stat (author_id, total) VALUES (:v, 1) ON CONFLICT (author_id) "
+        "DO UPDATE SET total = raw_stat.total + 1 RETURNING author_id"
+    )
+    fix, wanted = _advice(db, sql)
+    assert "does not give the rows of RETURNING" in fix
+    assert "in one statement, VALUES (...), (...)" in fix
+    try:
+        result = db.execute(text(sql), [{"v": key} for key in KEYS])
+        assert len(result.all() if result.returns_rows else []) < len(KEYS)
+    except DBAPIError:
+        pass  # sqlite3 refuses it
+    rows = db.execute(
+        text(sql.replace("(:v, 1)", "(1,1),(2,1),(3,1),(4,1),(5,1),(6,1)"))
+    )
+    assert {row[0] for row in rows} == set(wanted)
+
+
+@pytest.mark.parametrize(
+    ("rest", "expected"),
+    [
+        ("VALUES (:v, 1) {upsert}", "with a list of"),
+        (
+            "SELECT id, day FROM raw_post WHERE id = :v",
+            "one INSERT ... SELECT for all the values",
+        ),
+    ],
+)
+def test_the_growth_check_gives_the_same_fix(
+    db: Connection, rest: str, expected: str
+) -> None:
+    end = UPSERTS.get(db.dialect.name, UPSERTS["other"])
+    sql = f"INSERT INTO raw_stat (author_id, total) {rest.format(upsert=end)}"
+    first = itertools.count(1)
+
+    def write(size: int) -> None:
+        for _ in range(size):
+            db.execute(text(sql), {"v": next(first)})
+
+    with pytest.raises(QueryBudgetExceeded) as failure:
+        assert_queries_do_not_grow(write, sizes=(1, 3))
+    assert expected in str(failure.value)
+    assert "add_all" not in str(failure.value)
