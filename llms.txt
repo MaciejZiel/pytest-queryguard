@@ -195,6 +195,7 @@ Ini options, read from `[tool.pytest.ini_options]`, pytest 9's `[tool.pytest]`, 
 | `queryguard_queryset_len` | `off`, `warn`, `fail`: Django querysets loaded by `len()` or `bool()` whose rows are never read (kind `queryset-len`) | `off` |
 | `queryguard_cartesian_load` | `off`, `warn`, `fail`: one SELECT that joins two collections side by side (kind `cartesian-load`) | `warn` |
 | `queryguard_empty_growth` | since 1.3.0; `off`, `warn`, `fail`: what `assert_queries_do_not_grow()` does when no statement ran at any size and the call passes no `allow_empty` | `warn` |
+| `queryguard_time_budgets` | since 1.6.0; `off`, `warn`, `fail`: what `max_db_time` and `max_statement_time`, as markers and as context managers, do when the time is over the limit, whatever `queryguard_mode` is; `max_queries` always fails | `fail` |
 | `queryguard_sync_in_async` | `off`, `warn`, `fail`: sync SQLAlchemy statements run inside a running event loop (kind `sync-in-async`) | `off` |
 | `queryguard_strict` | `true`, `false`: raise `NPlusOneDetected` at the lazy load that makes the N+1 | `false` |
 | `queryguard_fail_on` | finding kinds (`fnmatch`) per line; other kinds only warn | empty (every kind fails, except `cartesian-load`, `sync-in-async`, `unused-eager-load`, `unused-columns` and `queryset-len` unless their own option is `fail`) |

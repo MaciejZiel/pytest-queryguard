@@ -155,7 +155,7 @@ follows them too:
   `queryguard_unused_eager_load`, `queryguard_unused_columns`,
   `queryguard_queryset_len`, `queryguard_sync_in_async`,
   `queryguard_fixtures`,
-  `queryguard_empty_growth`);
+  `queryguard_empty_growth`, `queryguard_time_budgets`);
   `queryguard_hypopg` takes `auto`, `on` or `off`.
 - Finding kinds are lowercase words joined by hyphens (`relationship-load`).
   They are part of a finding's identity (baseline, SARIF fingerprint,

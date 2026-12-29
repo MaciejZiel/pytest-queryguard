@@ -138,6 +138,7 @@ EXPECTED_INI = {
     "queryguard_queryset_len": "off",
     "queryguard_cartesian_load": "warn",
     "queryguard_empty_growth": "warn",
+    "queryguard_time_budgets": "fail",
     "queryguard_sync_in_async": "off",
     "queryguard_test_code": "off",
     "queryguard_fixtures": "off",

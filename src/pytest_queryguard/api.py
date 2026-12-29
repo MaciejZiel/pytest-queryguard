@@ -20,7 +20,14 @@ from .messages import (
     make_findings,
 )
 from .sqltext import fingerprint, is_transaction_control
-from .warnings import QueryGuardInternalWarning, default, renamed, warn_internal
+from .warnings import (
+    QueryGuardInternalWarning,
+    QueryGuardWarning,
+    default,
+    renamed,
+    warn_at_caller,
+    warn_internal,
+)
 
 
 class QueryBudgetExceeded(AssertionError):
@@ -38,6 +45,18 @@ class QueryBudgetExceeded(AssertionError):
 
 class NPlusOneDetected(AssertionError):
     """Raised by ``QueryLog.assert_no_nplusone()`` when it finds N+1 queries."""
+
+
+# What a time budget that was gone over does: queryguard_time_budgets, which the
+# plugin sets for its session; off, warn or fail.
+_time_mode = "fail"
+
+
+def swap_time_mode(mode: str) -> str:
+    """Set what a time budget gone over does; return the previous mode."""
+    global _time_mode
+    old, _time_mode = _time_mode, mode
+    return old
 
 
 @contextmanager
@@ -108,8 +127,12 @@ def _measure(
         too_few=error is None,
         statement_limit=statement_limit,
     )
-    if text is not None:
-        raise QueryBudgetExceeded(text)
+    if text is None:
+        return
+    if limit is None and _time_mode == "warn":
+        warn_at_caller(QueryGuardWarning(text))
+        return
+    raise QueryBudgetExceeded(text)
 
 
 def _budget_failure(
@@ -138,6 +161,8 @@ def _budget_failure(
             db_time=db_time,
             exact=exact,
         )
+    if _time_mode == "off":
+        return None
     if time_limit is not None and db_time > time_limit:
         return format_time_budget(
             time_limit,
@@ -190,7 +215,8 @@ def max_db_time(seconds: float) -> AbstractContextManager[QueryLog]:
     The time is what the database and the driver took for each statement,
     measured around the cursor call; it does not include the time the code in
     the block spends outside the database. The failure lists the slowest
-    statements.
+    statements. Under pytest, ``queryguard_time_budgets = warn`` makes it a
+    ``QueryGuardWarning``.
     """
     _check_seconds(seconds)
     return _measure(None, float(seconds))
@@ -205,7 +231,8 @@ def max_statement_time(seconds: float) -> AbstractContextManager[QueryLog]:
     loaded machine makes it longer; pick a limit well above the usual time.
     A statement that raised, or was still running in another thread when the
     block ended, has no duration and is not judged. The failure lists the
-    statements over the limit, slowest first.
+    statements over the limit, slowest first. ``queryguard_time_budgets``
+    applies as for ``max_db_time()``.
     """
     _check_seconds(seconds)
     return _measure(None, None, statement_limit=float(seconds))

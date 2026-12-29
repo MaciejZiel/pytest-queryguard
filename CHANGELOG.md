@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `queryguard_time_budgets = warn` makes `max_db_time` and `max_statement_time`,
+  as markers and as context managers, issue a `QueryGuardWarning` instead of
+  failing the test, for machines whose speed varies; `off` does not judge them.
+  The default, `fail`, is as before, and `max_queries` always fails
+  ([#508](https://github.com/MaciejZiel/pytest-queryguard/issues/508)).
+
 ### Fixed
 
 - A write that does not start with `INSERT`, `UPDATE` or `DELETE` is no longer
