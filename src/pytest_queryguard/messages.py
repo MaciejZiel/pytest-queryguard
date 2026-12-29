@@ -11,6 +11,7 @@ from .detectors import (
     ColumnLoadFinding,
     Detection,
     RelationshipFinding,
+    RepeatFinding,
     WriteLoopFinding,
     normalize,
 )
@@ -47,7 +48,7 @@ from .findings import (
     docs_url,
 )
 from .indexes import table_label
-from .sqltext import skip_prefix, write_verb
+from .sqltext import PARAMETER, skip_prefix, write_verb
 
 _SQL_LIMIT = 200
 _REPEAT_FIX = [
@@ -135,8 +136,8 @@ def _aggregate(sql: str, wrapped: bool = False) -> str | None:
 # a parameter, with the cast SQLAlchemy writes for some PostgreSQL drivers
 # ($1::INTEGER, NUMERIC(?, ?), app.mood, TIMESTAMP(?) WITH TIME ZONE), normalized
 _BIND = (
-    r"(?:\?|%s|%\(\w+\)s|:\w+|\$\d+)"
-    r"(?:::(?:\"?\w+\"?\.)?\"?\w+\"?(?: PRECISION| VARYING)?(?: ?\([?, ]+\))?"
+    PARAMETER
+    + r"(?:::(?:\"?\w+\"?\.)?\"?\w+\"?(?: PRECISION| VARYING)?(?: ?\([?, ]+\))?"
     r"(?: WITH(?:OUT)? TIME ZONE)?(?:\[\])*)?"
 )
 # a statement whose only filter is one column against one parameter, as
@@ -168,27 +169,22 @@ def _key_column(sql: str) -> str | None:
 
 
 def _repeat_fix(
-    sql: str,
-    django: bool,
-    through: str | None = None,
-    lookup: tuple[str, str] | None = None,
-    same: bool = False,
-    constant: bool = False,
+    sql: str, source: RepeatFinding | StatementEvent, constant: bool = False
 ) -> list[str]:
-    if same:
-        return list(_SAME_FIX)
+    """``sql``: the normalized statement of ``source``."""
+    django = source.orm == ORM_DJANGO
     sql = sql.replace("`", '"')  # MySQL's quotes; string literals are "?" by now
     if _IN_LIST in sql:
-        return list(_BATCHED_FIX)
+        return _BATCHED_FIX
     if _aggregate(sql, wrapped=True):
         # other parameters (JOIN ... ON, HAVING) make each run another question
         if " WHERE " not in sql.upper() and (constant or not re.search(_BIND, sql)):
-            return list(_AGGREGATE_ONCE_FIX)
+            return _AGGREGATE_ONCE_FIX
         if _RANGE_COUNT.fullmatch(sql):
-            return list(_RANGE_FIX_DJANGO if django else _RANGE_FIX)
-        return list(_AGGREGATE_FIX_DJANGO if django else _AGGREGATE_FIX)
-    if django and through:
-        return _through_fix(through, lookup)
+            return _RANGE_FIX_DJANGO if django else _RANGE_FIX
+        return _AGGREGATE_FIX_DJANGO if django else _AGGREGATE_FIX
+    if django and source.through:
+        return _through_fix(source.through, source.through_lookup)
     column = _key_column(sql)
     first = _FIRST_ROWS.search(sql)
     # ordered by the key itself (filter(pk=...).first()): a lookup of one row
@@ -209,7 +205,7 @@ def _repeat_fix(
             *([] if column is None else [f"       here the key is {column}"]),
         ]
     if column is None:
-        return list(_REPEAT_FIX)
+        return _REPEAT_FIX
     return [
         *_REPEAT_FIX,
         f"       here: WHERE {column} IN (...) with every value, then match",
@@ -232,32 +228,26 @@ def _through_fix(through: str, lookup: tuple[str, str] | None) -> list[str]:
     ]
 
 
-def _across(finding: Detection, noun: str) -> str:
-    """ " across N different <noun>" when a per-test count spans several scopes."""
-    scopes = getattr(finding, "scopes", 1)
-    return f" across {scopes} different {noun}" if scopes > 1 else ""
-
-
-def _in_one(finding: Detection, noun: str) -> str:
-    return f" in one {noun}" if getattr(finding, "scoped", False) else ""
-
-
 def _django(finding: Detection) -> bool:
-    return getattr(finding, "orm", None) == ORM_DJANGO
+    return finding.orm == ORM_DJANGO
 
 
-def _units(finding: Detection, sqlalchemy: str) -> str:
-    """What one scope is called in the text: for Django, a request or connection."""
-    return "requests or database connections" if _django(finding) else sqlalchemy
+def _scopes(finding: Detection, *names: str) -> str:
+    """ " across 3 different Sessions" for a count of a whole test that spans
+    several scopes, " in one Session" for the count of one, else nothing.
 
-
-def _unit(finding: Detection, sqlalchemy: str) -> str:
-    return "request or database connection" if _django(finding) else sqlalchemy
+    ``names``: what one scope is for SQLAlchemy."""
+    if _django(finding):
+        names = ("request", "database connection")
+    if finding.scopes > 1:
+        plural = " or ".join(f"{name}s" for name in names)
+        return f" across {finding.scopes} different {plural}"
+    return f" in one {' or '.join(names)}" if finding.scoped else ""
 
 
 def _scope_hint(finding: Detection) -> list[str]:
     """The note for a count that adds up several Sessions, which may be requests."""
-    if getattr(finding, "scopes", 1) <= 1:
+    if finding.scopes <= 1:
         return []
     if _django(finding):
         return [
@@ -388,9 +378,8 @@ def loader_steps(finding: RelationshipFinding) -> list[tuple[str, str]]:
     Through the chain that loaded the parents when it is known, else the
     relationship alone.
     """
-    steps = [(_loader(scalar), label) for label, scalar in finding.parent_path]
-    if finding.parent_root is None:
-        steps = []
+    path = finding.parent_path if finding.parent_root else ()
+    steps = [(_loader(scalar), label) for label, scalar in path]
     return [*steps, (_loader(finding.scalar), finding.relationship)]
 
 
@@ -399,24 +388,18 @@ def loader_option(finding: RelationshipFinding) -> str:
     return ".".join(f"{loader}({label})" for loader, label in loader_steps(finding))
 
 
-def _parent_query(finding: RelationshipFinding) -> str:
+def _parent_query_lines(finding: RelationshipFinding) -> list[str]:
     """The parent query with the loader, through the chain that loaded the parents.
 
     Without a known chain, the query of the relationship's own class.
     """
-    root = finding.parent_root
-    if root is None:
-        root = finding.relationship.split(".", 1)[0]
-    return f"select({root}).options({loader_option(finding)})"
-
-
-def _parent_query_lines(finding: RelationshipFinding) -> list[str]:
+    owner = finding.relationship.partition(".")[0]
     base = finding.parent_base
     if base is None:
-        return [f"       {_parent_query(finding)}"]
+        root = finding.parent_root or owner
+        return [f"       select({root}).options({loader_option(finding)})"]
     # an option for a relationship of a subclass does nothing on a query of the
     # base class, unless that query loads the subclass
-    owner = finding.relationship.partition(".")[0]
     return [
         f"       select({base}).options(selectin_polymorphic({base}, [{owner}]),",
         f"           {loader_option(finding)})",
@@ -430,16 +413,10 @@ def django_lookup(finding: RelationshipFinding) -> tuple[str, str, str]:
     else ``prefetch_related``; the lookup joins the steps with ``__``.
     """
     owner, _, name = finding.relationship.partition(".")
-    root = finding.parent_root
-    steps: list[tuple[str, bool]] = []
-    if root is not None:
-        steps = [
-            (label.partition(".")[2], scalar) for label, scalar in finding.parent_path
-        ]
-    else:
-        root = owner
+    path = finding.parent_path if finding.parent_root else ()
+    steps = [(label.partition(".")[2], scalar) for label, scalar in path]
     steps.append((name, finding.scalar))
-    return root, *_django_method_lookup(steps)
+    return finding.parent_root or owner, *_django_method_lookup(steps)
 
 
 def _django_method_lookup(steps: Sequence[tuple[str, bool]]) -> tuple[str, str]:
@@ -483,7 +460,7 @@ def _django_relationship_fix(finding: RelationshipFinding) -> list[str]:
         )
     elif finding.sample_sql is not None and finding.query_name:
         # obj.children.count() per item: one COUNT ... GROUP BY with the parents
-        function = _aggregate(finding.sample_sql)
+        function = aggregate = _aggregate(finding.sample_sql)
         text = finding.sample_sql.upper()
         # COUNT(column) leaves NULLs out, DISTINCT repeated values: other numbers
         if "DISTINCT" in text or (function == "count" and "COUNT(*)" not in text):
@@ -502,11 +479,9 @@ def _django_relationship_fix(finding: RelationshipFinding) -> list[str]:
                     f'n={function.capitalize()}("{finding.query_name}__<field>"))'
                 ),
             ]
-        elif _aggregate(finding.sample_sql) is None and _aggregate(
-            finding.sample_sql, wrapped=True
-        ):
+        elif aggregate is None and _aggregate(finding.sample_sql, wrapped=True):
             # aggregate(Coalesce(Sum("views"), 0)): the default is not in the hint
-            return list(_AGGREGATE_FIX_DJANGO)
+            return _AGGREGATE_FIX_DJANGO
     if finding.nested:
         lines += [
             "       that loads one level, and these are the levels of a tree: name each",
@@ -531,8 +506,7 @@ def _relationship_block(
     lines = [
         (
             f"  {finding.relationship} was lazy-loaded {finding.count} times"
-            f"{_across(finding, _units(finding, 'Sessions'))}"
-            f"{_in_one(finding, _unit(finding, 'Session'))}"
+            f"{_scopes(finding, 'Session')}"
         ),
         *_first_at(finding.first, stack, cwd),
     ]
@@ -567,17 +541,10 @@ def _block(finding: Detection, stack: Stack, cwd: Path | None) -> list[str]:
     how = " with different parameters" if finding.varying else ""
     if finding.same:
         how = " with the same parameters"
-    where = _across(
-        finding, _units(finding, "Sessions or connection checkouts")
-    ) + _in_one(finding, _unit(finding, "Session or connection checkout"))
-    fix = _repeat_fix(
-        finding.sql,
-        _django(finding),
-        finding.through,
-        finding.through_lookup,
-        finding.same,
-        finding.constant,
-    )
+    where = _scopes(finding, "Session", "connection checkout")
+    fix = _SAME_FIX
+    if not finding.same:
+        fix = _repeat_fix(finding.sql, finding, finding.constant)
     return [
         f"  the same statement ran {finding.count} times{how}{where}",
         *_first_at(finding.first, stack, cwd),
@@ -626,8 +593,7 @@ def _write_block(
     return [
         (
             f"  the same {finding.verb} ran {finding.count} times, one row at a "
-            f"time{_across(finding, _units(finding, 'Sessions or connection checkouts'))}"
-            f"{_in_one(finding, _unit(finding, 'Session or connection checkout'))}"
+            f"time{_scopes(finding, 'Session', 'connection checkout')}"
         ),
         *_first_at(finding.first, stack, cwd),
         _statement_line(finding),
@@ -643,11 +609,10 @@ def _column_block(
     owner = finding.owner
     count = (
         f"{finding.count} times for {finding.instances} instances"
-        f"{_across(finding, _units(finding, 'Sessions'))}"
-        f"{_in_one(finding, _unit(finding, 'Session'))}"
+        f"{_scopes(finding, 'Session')}"
     )
+    names = ", ".join(finding.attributes)
     if finding.cause == CAUSE_DEFERRED and _django(finding):
-        names = ", ".join(finding.attributes)
         head = f"  {owner}.{names} was loaded on its own {count} (deferred field)"
         quoted = ", ".join(f'"{name}"' for name in finding.attributes)
         fix = [
@@ -655,7 +620,6 @@ def _column_block(
             "       it to .only()",
         ]
     elif finding.cause == CAUSE_DEFERRED:
-        names = ", ".join(finding.attributes)
         head = f"  {owner}.{names} was loaded on its own {count} (deferred column)"
         undefer = ", ".join(f"undefer({owner}.{name})" for name in finding.attributes)
         fix = [
@@ -691,18 +655,19 @@ def _column_block(
         options = ", ".join(
             f"{_loader(scalar)}({label})" for label, scalar in finding.relationships
         )
-        fix = [
-            "  fix: it loads relationships of one instance at a time: load them with",
-            "       the query that loads the instances, e.g.",
-            f"       select({owner}).options({options})",
-        ]
         key = finding.primary_key
-        if not options and key is None:
+        if options:
+            fix = [
+                "  fix: it loads relationships of one instance at a time: load them with",
+                "       the query that loads the instances, e.g.",
+                f"       select({owner}).options({options})",
+            ]
+        elif key is None:
             fix = [
                 "  fix: reload them with one query of all their rows, with",
                 "       .execution_options(populate_existing=True)",
             ]
-        elif not options:
+        else:
             fix = [
                 "  fix: reload them with one query, e.g.",
                 (
@@ -1126,10 +1091,8 @@ def _growth_fix(event: StatementEvent, fix: str) -> list[str]:
     if fix == "write":
         verb = write_verb(event.sql) or "INSERT"
         fixes = _WRITE_FIX_DJANGO if django else _WRITE_FIX
-        return list(fixes.get(verb, fixes["INSERT"]))
-    return _repeat_fix(
-        normalize(event.sql), django, event.through, event.through_lookup
-    )
+        return fixes.get(verb, fixes["INSERT"])
+    return _repeat_fix(normalize(event.sql), event)
 
 
 def format_growth(

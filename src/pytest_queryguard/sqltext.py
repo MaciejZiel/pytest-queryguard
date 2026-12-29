@@ -31,6 +31,12 @@ MINUS_SIGN = (
 )
 
 
+# A bound parameter in any paramstyle a driver writes: ?, %s, %(name)s, :name, $1.
+PARAMETER = r"(?:\?|%s|%\(\w+\)s|:\w+|\$\d+)"
+# A name in the type of a PostgreSQL cast: INTEGER, "Mood".
+TYPE_NAME = r'(?:"(?:[^"]|"")+"|[A-Za-z_]\w*)'
+
+
 def skip_prefix(sql: str, start: int = 0) -> int | None:
     """Index after leading whitespace, parentheses and comments, in linear time.
 
@@ -239,9 +245,7 @@ def is_schema_change(sql: str) -> bool:
     Leading comments and whitespace are skipped. ``CREATE TABLE ... AS
     SELECT`` is one too.
     """
-    start = skip_prefix(sql)
-    word = None if start is None else _WORD.match(sql, start)
-    return word is not None and word[0].upper() in _SCHEMA_VERBS
+    return first_word(sql) in _SCHEMA_VERBS
 
 
 # --- Statement shapes for snapshots (QueryLog.snapshot()) ---------------------

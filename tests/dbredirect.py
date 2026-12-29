@@ -200,7 +200,14 @@ def _drop_all() -> None:
     raw = _admin.raw_connection()
     try:
         with raw.cursor() as cursor:
-            # a connection the tests left open may hold a lock on a table
+            # a connection the tests left open may hold a lock on a table, which
+            # each DROP would wait for: end those on the databases of this run
+            cursor.execute("SELECT id, db FROM information_schema.processlist")
+            for number, database in cursor.fetchall():
+                if database in _created:
+                    # it may be gone by now
+                    with contextlib.suppress(Exception):
+                        cursor.execute(f"KILL {number}")
             cursor.execute("SET SESSION lock_wait_timeout = 5")
             for name in _created:
                 try:
