@@ -14,7 +14,7 @@ must not be made, or may be made. Every patch made must:
   is not imported yet, its import;
 - agree with its insertions (what SARIF carries).
 
-``make()`` must never raise. Standard library only: the seed is fixed, so a
+``make()`` must never raise. No library for it: the seed is fixed, so a
 failure reproduces exactly; QUERYGUARD_FUZZ=1 runs many more rounds.
 """
 
@@ -32,8 +32,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
+from sqlalchemy import ForeignKey
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm import relationship as orm_relationship
 
-from pytest_queryguard import fixpatch
+from pytest_queryguard import _compat, fixpatch
 from pytest_queryguard.detectors import RelationshipFinding
 from pytest_queryguard.events import CallSite
 from pytest_queryguard.findings import SourceFix
@@ -57,6 +60,39 @@ RELATIONSHIPS = [
     ("Order", "Customer.country", True, (("Order.customer", True),)),
     ("Customer", "Customer.orders", False, ()),
 ]
+
+
+class Base(DeclarativeBase):
+    """The models the generated modules name: ``make()`` looks them up."""
+
+
+class Country(Base):
+    __tablename__ = "fuzz_country"
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+
+class Customer(Base):
+    __tablename__ = "fuzz_customer"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    country_id: Mapped[int] = mapped_column(ForeignKey("fuzz_country.id"))
+    country: Mapped[Country] = orm_relationship()
+    orders: Mapped[list[Order]] = orm_relationship(back_populates="customer")
+
+
+class Order(Base):
+    __tablename__ = "fuzz_order"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    customer_id: Mapped[int] = mapped_column(ForeignKey("fuzz_customer.id"))
+    customer: Mapped[Customer] = orm_relationship(back_populates="orders")
+
+
+Base.registry.configure()
+
+
+@pytest.fixture(autouse=True)
+def _only_these_models(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Not the Order of another test file that ran in this process."""
+    monkeypatch.setattr(_compat, "_mappers", lambda: list(Base.registry.mappers))
 
 
 @dataclass
@@ -273,19 +309,17 @@ def _body_noise(rng: random.Random, case: Case) -> list[str]:
 
 def _chain(rng: random.Random, case: Case, style: str, multiline: bool) -> list[str]:
     """Methods after the query call, one string each."""
-    entity = case.entity
+    entity, ref = case.entity, case.ref
     filters = [
-        f".where({entity}.id > 0)"
-        if style == "select"
-        else f".filter({entity}.id > 0)",
+        f".where({ref}.id > 0)" if style == "select" else f".filter({ref}.id > 0)",
         ".limit(3)",
-        f".order_by({entity}.id)",
+        f".order_by({ref}.id)",
     ]
     parts = [rng.choice(filters) for _ in range(rng.randint(0, 2))]
     if _pick(rng, 0.08):
         # FOR UPDATE, GROUP BY and DISTINCT take a selectinload, not a joinedload
         parts.append(
-            rng.choice([".with_for_update()", f".group_by({entity}.id)", ".distinct()"])
+            rng.choice([".with_for_update()", f".group_by({ref}.id)", ".distinct()"])
         )
         if "joinedload" in _loaders(case):
             case.negative.append("joined-load-of-a-locked-or-grouped-query")

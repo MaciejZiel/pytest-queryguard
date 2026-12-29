@@ -875,15 +875,15 @@ class _Arguments:
         return found
 
     def _mapped(self, node: ast.Name | ast.Attribute) -> bool:
-        """``Order``, ``Order.id``, ``models.Order``, ``models.Order.id``."""
+        """``Order``, ``Order.id``, ``models.Order``, ``app.models.Order.id``."""
         from ._compat import mapped, plain_attribute  # imports SQLAlchemy
 
         path = ast.unparse(node).split(".")
         origin = self.names.get(path[0], "")
         if not origin or path[0] in self.local:
             return False
-        if origin != "class" and not mapped(path[0]):
-            del path[0]  # the module of models.Order
+        while origin != "class" and len(path) > 1 and not mapped(path[0]):
+            del path[0]  # the module of models.Order or app.models.Order
         if len(path) == 2:
             return plain_attribute(*path)
         return len(path) == 1 and bool(mapped(path[0]))
