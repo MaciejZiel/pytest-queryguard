@@ -67,6 +67,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A query for the first rows of one key per item (`WHERE user_id = ? ORDER BY day
   DESC LIMIT 1`) gets a fix with `row_number()`. `WHERE user_id IN (...)`, which was
   suggested, fetches every row of every key.
+- The Alembic snippet of the index advisor keeps the quotes of a column with a sort
+  order (`sa.text('"createdAt" DESC')`). The migration failed for a name in mixed
+  case or a reserved word.
 
 ## [1.5.0] - 2026-12-25
 

@@ -313,7 +313,7 @@ def alembic_snippet(issue: ScanIssue, candidate: Candidate) -> str:
     columns = []
     for key in candidate.keys:
         if key.suffix:
-            text = predicates.unquote(key.column) + key.suffix
+            text = key.column + key.suffix  # SQL: the name keeps its quotes
             columns.append(f"sa.text({json.dumps(text)})")
         else:
             columns.append(json.dumps(predicates.unquote(key.column)))
