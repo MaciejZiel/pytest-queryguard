@@ -26,7 +26,7 @@ def test_a_field_left_out_by_only_read_in_a_loop() -> None:
     assert all(s.column_load for s in collector.statements[1:])
     text = make_finding(finding).message
     assert "deferred field" in text
-    assert 'Book.objects.only(..., "body")' in text
+    assert 'leave "body" out of .defer()' in text
 
 
 def test_a_deferred_field_read_in_a_loop() -> None:

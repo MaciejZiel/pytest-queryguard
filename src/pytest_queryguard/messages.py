@@ -581,6 +581,7 @@ _WRITE_FIX = {
 _WRITE_FIX_DJANGO = {
     "INSERT": [
         "  fix: write the rows together: Model.objects.bulk_create(rows)",
+        "       (not for a model with multi-table inheritance)",
     ],
     "UPDATE": [
         "  fix: update the rows together: Model.objects.bulk_update(rows, fields),",
@@ -624,8 +625,8 @@ def _column_block(
         head = f"  {owner}.{names} was loaded on its own {count} (deferred field)"
         quoted = ", ".join(f'"{name}"' for name in finding.attributes)
         fix = [
-            "  fix: load it with the query: leave it out of .defer(), or name it",
-            f"       in .only(), e.g. {owner}.objects.only(..., {quoted})",
+            f"  fix: load it with the query: leave {quoted} out of .defer(), or add",
+            "       it to .only()",
         ]
     elif finding.cause == CAUSE_DEFERRED:
         names = ", ".join(finding.attributes)

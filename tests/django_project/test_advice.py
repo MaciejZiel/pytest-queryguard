@@ -16,6 +16,7 @@ from pytest_queryguard.detectors import RelationshipFinding
 from pytest_queryguard.messages import make_finding
 
 from .helpers import detections, measure
+from .library.models import Restaurant
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.allow_nplusone]
 
@@ -264,3 +265,35 @@ def test_a_reverse_one_to_one_with_another_query_name_runs(
         with measure() as collector:
             assert [read(row) for row in eval(snippet, tables)] == wanted
         assert detections(collector) == []
+
+
+@pytest.mark.parametrize(
+    ("queryset", "fixed"),
+    [("defer", ("defer", "topic")), ("only", ("only", "views", "topic"))],
+)
+def test_the_fix_of_a_deferred_field_can_be_followed(
+    tables: dict[str, Any], queryset: str, fixed: tuple[str, ...]
+) -> None:
+    posts = tables["Post"].objects
+    first = {"defer": ("topic", "views"), "only": ("topic",)}[queryset]
+    with measure() as collector:
+        wanted = [post.views for post in getattr(posts, queryset)(*first)]
+    (finding,) = detections(collector)
+    message = " ".join(make_finding(finding).message.split())
+    assert 'leave "views" out of .defer(), or add it to .only()' in message
+    assert "..." not in message
+    method, *names = fixed
+    with measure() as collector:
+        assert [post.views for post in getattr(posts, method)(*names)] == wanted
+    assert detections(collector) == []
+
+
+def test_bulk_create_is_not_promised_for_multi_table_inheritance() -> None:
+    with measure() as collector:
+        for number in range(6):
+            Restaurant.objects.create(name=str(number))
+    with pytest.raises(ValueError, match="multi-table inherited"):
+        Restaurant.objects.bulk_create([Restaurant(name="a"), Restaurant(name="b")])
+    for finding in detections(collector, write_loop_threshold=5):
+        message = make_finding(finding).message
+        assert "not for a model with multi-table inheritance" in message

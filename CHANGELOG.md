@@ -78,6 +78,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The fix for a relationship of a subclass read after a query of its base class
   (`Engineer.tools` after `select(Worker)`) adds `selectin_polymorphic()`. The loader
   option alone changed nothing there.
+- Django: the fix for a deferred field names the field without code that does not
+  run (`only(..., "body")`), and `bulk_create()` is said not to work for a model with
+  multi-table inheritance.
 
 ## [1.5.0] - 2026-12-25
 

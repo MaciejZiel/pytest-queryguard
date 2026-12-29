@@ -213,7 +213,7 @@ def test_the_fix_each_finding_names() -> None:
     messages = {f.label: f.message for f in make_findings(detections(collector))}
     assert 'Book.objects.select_related("author")' in messages["Book.author"]
     assert 'Author.objects.prefetch_related("books")' in messages["Author.books"]
-    assert 'Book.objects.only(..., "body")' in messages["Book.body"]
+    assert 'leave "body" out of .defer()' in messages["Book.body"]
     portable = {portable_sql(label): text for label, text in messages.items()}
     assert portable.keys() == {"Book.author", "Author.books", "Book.body", REPEAT_LABEL}
     assert "Model.objects.in_bulk(ids)" in portable[REPEAT_LABEL]
