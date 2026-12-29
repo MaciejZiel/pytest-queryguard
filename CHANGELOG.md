@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   chunks of one long list were reported as a repeated statement. The label of a
   finding ends in `IN (...)` instead of every pair; baseline entries written
   before still match.
+- Chunks of keys that a statement names twice (`sender IN (...) OR receiver IN
+  (...)`, or both sides of a `UNION`) are left alone, as chunks in one list are.
 - Chunks sent as PostgreSQL arrays (`WHERE id = ANY(%s)` with 500 keys at a time)
   are left alone, as chunks in an `IN` list are.
 - A statement with a negative number in its text (`WHERE id = -4`, from an

@@ -458,3 +458,39 @@ def test_an_array_compared_another_way_is_reported() -> None:
     # an array written as a string, as some drivers want it, cannot be read
     text = [(ANY_SQL[0], ("x", f"{{{i},{i + 1}}}")) for i in range(6)]
     assert len(_repeats(_collector(text))) == 1
+
+
+# The same chunk, or one chunk each, in two lists of a statement
+
+
+TWO_LISTS = "SELECT id FROM msg WHERE sender IN ({0}) OR receiver IN ({0})"
+
+
+def _two_list_runs(
+    size: int, first_step: int, second_step: int, second_start: int = 0
+) -> list[tuple[str, object]]:
+    sql = TWO_LISTS.format(", ".join("?" * size))
+    runs: list[tuple[str, object]] = []
+    for i in range(6):
+        a, b = i * first_step, second_start + i * second_step
+        runs.append((sql, (*range(a, a + size), *range(b, b + size))))
+    return runs
+
+
+def test_chunks_in_two_lists_are_not_reported() -> None:
+    size = MIN_CHUNK
+    assert _repeats(_collector(_two_list_runs(size, size, size))) == []
+    assert _repeats(_collector(_two_list_runs(size, size, size, 9000))) == []
+
+
+def test_two_lists_of_which_one_is_no_chunk_are_reported() -> None:
+    size = MIN_CHUNK
+    assert len(_repeats(_collector(_two_list_runs(3, 3, 3)))) == 1  # short
+    overlapping = _two_list_runs(size, size, size - 1)
+    assert len(_repeats(_collector(overlapping))) == 1
+    short = ", ".join("?" * 2)
+    sql = f"SELECT id FROM msg WHERE a IN ({', '.join('?' * size)}) AND b IN ({short})"
+    runs = [
+        (sql, (*range(i * size, (i + 1) * size), i * 2, i * 2 + 1)) for i in range(6)
+    ]
+    assert len(_repeats(_collector(runs))) == 1
