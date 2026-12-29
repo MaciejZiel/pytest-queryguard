@@ -162,6 +162,11 @@ An entry is the identity of a finding: kind, label, file and function.
   `SELECT` entry once in the short form (kept, not removed and added), and
   from then on 1.2 and older no longer match those entries, so use 1.3.0 or
   later everywhere the file is read.
+- A list of tuples (`(a, b) IN ((?, ?), (?, ?))`) is `IN (...)` in a label and a
+  negative number is `?`, not `-?` (since 1.6.0). An entry or a
+  `queryguard_ignore` pattern with the older text still matches. A write behind
+  a `WITH`, a `REPLACE` and a `MERGE` are a `write-loop` since 1.6.0; an entry of
+  1.5.0, which has them as `repeated-statement`, does not match and is stale.
 - The report, `--queryguard-json`, SARIF and the `queryguard_ignore` option
   and marker keep the label as the finding has it; only the baseline uses the
   form above.

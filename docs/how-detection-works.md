@@ -213,12 +213,13 @@ below). The label is the normalized statement. This rule sees Core and
 
 The fix it prints depends on the statement. A plain `SELECT` per item is
 fetched with `WHERE id IN (...)` (Django: `in_bulk(ids)`). Since 1.2.0, a
-statement whose first column is `COUNT`, `SUM`, `AVG`, `MIN` or `MAX`
+statement whose first column is `COUNT`, `SUM`, `AVG`, `MIN` or `MAX`, also
+inside `COALESCE`, `CAST` or `ROUND`
 (`obj.children.count()` or `session.scalar(select(func.count())...)` per item)
 is computed for every item in one grouped query instead: `GROUP BY` the column
 it filters on, a `column_property`, or Django's `annotate(n=Count(...))`.
-The same aggregate over the whole table (no `WHERE`, the same
-parameters each time) is run once before the loop.
+The same aggregate over the whole table (no `WHERE`, the same parameters each
+time) is run once before the loop.
 A query for the first rows of one key (`WHERE user_id = ? ORDER BY day DESC
 LIMIT 1`) is replaced by one that numbers the rows of every key (`row_number()`),
 when the models show that the column is not unique.
@@ -313,9 +314,9 @@ What these rules cannot see, and so still report: a polling loop and a
 loop-invariant query, which both repeat one statement with the same
 parameters (the first is fine, the second is a bug, and the statements are the
 same); composite keyset conditions such as `a < ? OR (a = ? AND b < ?)`, where
-the bound is also a plain value; keyset walks on a string or date column; `IN` lists
-written as literals; and two chunked loads of the same keys in one test (the
-lists overlap). A parameter that cannot be read (an unknown placeholder
+the bound is also a plain value; keyset walks on a string or date column; `IN`
+lists written as literals; and two chunked loads of the same keys in one test
+(the lists overlap). A parameter that cannot be read (an unknown placeholder
 style, values that do not compare) means the statements are reported as
 before.
 
@@ -331,8 +332,10 @@ columns marked expired while the rest of the instance is loaded, where the
 label says `deferred or expired` because SQLAlchemy marks the two cases the
 same way: a `session.expire(obj, ["name"])`, or a query whose rows did not
 have the columns (`from_statement()` with fewer columns, an entity aliased to
-a subquery of some of them), and the hint names both fixes; and the columns of a subclass that a query of its base
-class left out (joined- or single-table inheritance: `select(Employee)` does
+a subquery of some of them), and the hint names both fixes (a column that the
+database sets in each `UPDATE`, `onupdate=func.now()`, is expired by the flush,
+and the hint is `eager_defaults`); and the columns of a subclass that a query of
+its base class left out (joined- or single-table inheritance: `select(Employee)` does
 not select `Engineer.language`), where the hint is `selectin_polymorphic` or
 `polymorphic_load="selectin"` for a table of their own, and `with_polymorphic`
 or `polymorphic_load="inline"` for single-table inheritance. SQLAlchemy marks

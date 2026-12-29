@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from django.db import connection, models
 from django.db.models import Avg, Count, Max, Min, Prefetch, Q, Sum, Window
-from django.db.models.functions import Lower, RowNumber
+from django.db.models.functions import Coalesce, Lower, RowNumber
 from django.test.utils import isolate_apps
 
 from pytest_queryguard.detectors import RelationshipFinding
@@ -130,6 +130,39 @@ def test_other_numbers_get_no_snippet_with_another_answer(
             topic.posts.aggregate(n=aggregate)
     (finding,) = detections(collector)
     assert _suggested(make_finding(finding).message) == []
+
+
+def test_an_aggregate_with_a_default_is_not_prefetched(tables: dict[str, Any]) -> None:
+    # aggregate() runs a query also after prefetch_related()
+    with measure() as collector:
+        for topic in tables["Topic"].objects.prefetch_related("posts"):
+            topic.posts.aggregate(n=Coalesce(Sum("views"), 0))
+    (finding,) = detections(collector)
+    message = make_finding(finding).message
+    assert "prefetch_related" not in message
+    assert "annotate the query that" in message
+
+
+@pytest.mark.parametrize("total", [Sum("pk"), Coalesce(Sum("pk"), 0)])
+def test_an_aggregate_per_node_of_a_tree_is_not_prefetched(
+    tables: dict[str, Any], total: Any
+) -> None:
+    def walk(topic: Any) -> None:
+        topic.topic_set.aggregate(n=total)
+        for child in topic.topic_set.all():
+            walk(child)
+
+    with measure() as collector:
+        walk(tables["Topic"].objects.get(parent=None))
+    messages = [
+        make_finding(finding).message
+        for finding in detections(collector)
+        if "SUM(" in (getattr(finding, "sample_sql", None) or "").upper()
+    ]
+    assert messages
+    for message in messages:
+        assert "prefetch_related" not in message
+        assert "annotate" in message
 
 
 def test_a_sum_below_another_relation_is_annotated_on_its_own_model(

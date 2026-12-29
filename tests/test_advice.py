@@ -541,6 +541,19 @@ def test_the_table_of_an_alias_is_found(tables: str, column: str, rows: bool) ->
     assert ("row_number()" in _message(sql, [(i, 1) for i in range(6)])) is rows
 
 
+@pytest.mark.parametrize(
+    "bind",
+    ["$1::INTEGER", "%s::VARCHAR", "%(a_1)s::TIMESTAMP WITH TIME ZONE", "%(a_1)s"],
+)
+def test_the_key_is_known_behind_a_cast_of_the_parameter(bind: str) -> None:
+    # SQLAlchemy writes the cast for asyncpg, psycopg and pg8000
+    sql = f"SELECT x FROM page WHERE page.{{}} = {bind} ORDER BY day LIMIT 1"
+    params = [(i,) for i in range(6)]
+    assert "row_number()" in _message(sql.format("site"), params)
+    lookup = _message(sql.format("slug").partition(" ORDER")[0], params)
+    assert "WHERE page.slug IN (...) with every value" in lookup
+
+
 def test_the_first_row_of_a_key_is_numbered_for_an_aliased_class(
     orders: Session,
 ) -> None:
@@ -730,3 +743,143 @@ def test_a_subclass_query_keeps_the_usual_option() -> None:
     message = _relationship(log._collector)
     assert "select(Engineer).options(selectinload(Engineer.tools))" in message
     assert "polymorphic" not in message
+
+
+@pytest.mark.parametrize(
+    "column",
+    [
+        "coalesce(sum(orders.total), ?)",
+        "COALESCE(SUM(orders.total), 0)",
+        "CAST(coalesce(sum(orders.total), ?) AS INTEGER)",
+        "round(avg(orders.total), ?)",
+    ],
+)
+def test_an_aggregate_with_a_default_is_grouped_not_fetched_with_in(
+    column: str,
+) -> None:
+    # one total for all the keys is what WHERE user_id IN (...) would give
+    sql = f"SELECT {column} AS t FROM orders WHERE orders.user_id = ?"
+    params = [(i,) if "?" not in column else (0, i) for i in range(6)]
+    assert ".group_by(" in _message(sql, params)
+    assert "annotate(" in _message(sql, params, ORM_DJANGO)
+
+
+@pytest.mark.parametrize(
+    "column",
+    ["coalesce(orders.total, ?)", "lower(orders.name)", "f(sum(orders.total))"],
+)
+def test_a_function_of_a_column_is_no_aggregate(column: str) -> None:
+    sql = f"SELECT {column} AS t FROM orders WHERE orders.user_id = ?"
+    message = _message(sql, [(i,) * sql.count("?") for i in range(6)])
+    assert ".group_by(" not in message
+
+
+def _touched(eager: bool, python: bool = False, update: bool = True) -> QueryLog:
+    """Items changed and flushed one by one, whose ``updated`` is read after it."""
+
+    class Local(DeclarativeBase):
+        pass
+
+    class Item(Local):
+        # the models of the other calls may still be mapped
+        __tablename__ = f"touched_{eager}_{python}_{update}".lower()
+        __mapper_args__: ClassVar[dict[str, Any]] = {"eager_defaults": eager}
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        price: Mapped[int]
+        updated: Mapped[str] = mapped_column(
+            default="", onupdate=(lambda: "now") if python else func.current_timestamp()
+        )
+
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Local.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add_all(Item(price=i) for i in range(6))
+        session.commit()
+        items = session.scalars(select(Item)).all()
+        with record_queries() as log:
+            for item in items:
+                if update:
+                    item.price += 1
+                    session.flush()
+                else:
+                    session.expire(item, ["updated"])
+                assert item.updated is not None
+    return log
+
+
+def test_a_column_the_update_sets_is_returned_by_the_update() -> None:
+    message = _loop_message(_touched(eager=False))
+    assert 'eager_defaults": True} on Item' in message
+    assert "updated" in message.partition("fix:")[2]
+
+
+@pytest.mark.sqlite_only("MySQL has no UPDATE ... RETURNING")
+def test_eager_defaults_saves_the_reads() -> None:
+    log = _touched(eager=True)
+    assert not [q for q in log.queries if q.sql.startswith("SELECT")]
+
+
+def test_a_value_set_in_python_saves_the_reads() -> None:
+    log = _touched(eager=False, python=True)
+    assert not [q for q in log.queries if q.sql.startswith("SELECT")]
+
+
+def test_a_column_read_without_an_update_keeps_the_general_fix() -> None:
+    message = _loop_message(_touched(eager=False, update=False))
+    assert "do not expire() them" in message
+    assert "if each row was updated first" in message
+
+
+@pytest.mark.sqlite_only("MySQL has no UPDATE ... RETURNING")
+@pytest.mark.parametrize("on_base", [True, False])
+def test_eager_defaults_is_suggested_on_the_base_class(on_base: bool) -> None:
+    class Local(DeclarativeBase):
+        pass
+
+    class Vehicle(Local):
+        __tablename__ = "touched_vehicle"
+        __mapper_args__: ClassVar[dict[str, Any]] = {
+            "polymorphic_on": "kind",
+            "eager_defaults": on_base,
+        }
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        kind: Mapped[str]
+        price: Mapped[int]
+        updated: Mapped[str] = mapped_column(
+            default="", onupdate=func.current_timestamp()
+        )
+
+    class Car(Vehicle):
+        __mapper_args__: ClassVar[dict[str, Any]] = {
+            "polymorphic_identity": "car",
+            "eager_defaults": True,
+        }
+
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Local.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add_all(Car(price=i) for i in range(6))
+        session.commit()
+        cars = session.scalars(select(Car)).all()
+        with record_queries() as log:
+            for car in cars:
+                car.price += 1
+                session.flush()
+                assert car.updated
+    if on_base:
+        assert not [q for q in log.queries if q.sql.startswith("SELECT")]
+    else:  # on the subclass alone it changes nothing
+        assert 'eager_defaults": True} on Vehicle' in _loop_message(log)
+
+
+def test_an_expired_column_keeps_the_general_fix(orders: Session) -> None:
+    found = orders.scalars(select(Order)).all()
+    with record_queries() as log:
+        for order in found:
+            orders.expire(order, ["created"])
+            assert order.created is not None
+    message = _loop_message(log)
+    assert "do not expire() them" in message
+    assert "eager_defaults" not in message

@@ -15,80 +15,95 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The default, `fail`, is as before, and `max_queries` always fails
   ([#508](https://github.com/MaciejZiel/pytest-queryguard/issues/508)).
 
+### Changed
+
+Upgrading from 1.5.0 changes these findings; nothing in the configuration has to
+change. Run once with `--queryguard-update-baseline` afterwards.
+
+- **New findings.** A loop is now found when it sends `IN` lists of tuples of
+  different lengths (a composite key), or negative and positive numbers written
+  into the SQL. 1.5.0 counted these as different statements.
+- **Findings that are gone.** Chunks of a long list of keys, when the keys are
+  tuples, a PostgreSQL array or named twice in the statement. With
+  `queryguard_write_loop_threshold`: a `DELETE` in chunks, Django's
+  `bulk_update()` and `bulk_create()` per chunk, and two forms of a multi-row
+  `INSERT`. Their baseline entries and ignores are listed as stale.
+- **Another kind.** A write behind a `WITH`, a `REPLACE` and a `MERGE` were a
+  `repeated-statement` and are a `write-loop`, which is off by default. With the
+  threshold set, the old baseline entry or ignore does not cover them: the
+  finding is reported as new.
+- **Another label.** A list of tuples is `IN (...)` in a label, and a negative
+  number is `?`, not `-?`. Baseline entries and ignores with the old label still
+  match. The SARIF and GitLab fingerprints of these findings change, so code
+  scanning closes the old alert and opens a new one, and a comparison with a
+  `--queryguard-json` file of 1.5.0 shows them as fixed and new.
+
 ### Fixed
 
-- A write that does not start with `INSERT`, `UPDATE` or `DELETE` is no longer
-  reported as a repeated query with the advice to fetch the rows with `WHERE id
-  IN (...)`: `WITH c AS (...) UPDATE ...` (an update or a delete with a CTE),
-  PostgreSQL's `WITH new AS (INSERT ... RETURNING id) SELECT ...`, `REPLACE` and
-  `MERGE`. In a loop they are a `write-loop`, which is off by default. A baseline
-  entry for such a finding now matches nothing and is listed as stale.
-- The same query with a plain function of its rows, such as `coalesce(sum(total),
-  0)`, `CAST` or `lower`, run again and again with the same parameters gets the
-  advice to run it once, not to fetch the rows with `WHERE id IN (...)`.
-- The `write-loop` rule leaves the chunks of one long list of keys alone:
-  `DELETE ... WHERE id IN (...)` for 500 keys at a time was reported as run "one
-  row at a time", with the advice to do what it did.
-- The `write-loop` rule counts the rows of a multi-row `INSERT` into a table with
-  a column named `values`. It took the column for the `VALUES` list, so
-  statements of 100 rows each were reported as written "one row at a time".
-- The `write-loop` rule no longer reports code that calls Django's
-  `bulk_update()` once per chunk, or `bulk_create()` on PostgreSQL (Django 5.2
-  and newer send the rows as arrays), as writing "one row at a time".
-- `IN` lists of tuples (`tuple_(T.a, T.b).in_(pairs)`, a composite key) are read
-  as `IN` lists of plain values are. Statements with lists of different lengths
-  counted as different statements, so a loop over them was not found; and the
-  chunks of one long list were reported as a repeated statement. The label of a
-  finding ends in `IN (...)` instead of every pair; baseline entries and
-  ignores written before still match.
-- Chunks of keys that a statement names twice (`sender IN (...) OR receiver IN
-  (...)`, or both sides of a `UNION`) are left alone, as chunks in one list are.
-- Chunks sent as PostgreSQL arrays (`WHERE id = ANY(%s)` with 500 keys at a time)
-  are left alone, as chunks in an `IN` list are.
+What is reported:
+
+- `IN` lists of tuples (`tuple_(T.a, T.b).in_(pairs)`) are read as `IN` lists of
+  plain values are: a loop over lists of different lengths is found, and the
+  chunks of one long list are left alone.
 - A statement with a negative number in its text (`WHERE id = -4`, from an
   f-string or `literal_execute=True`) has the shape of the same statement with a
-  positive one. They counted apart, so a loop over both could stay below the
-  threshold. Baseline entries and ignores written before still match.
-- `by_verb` in the `--queryguard-json` file counts a `WITH` whose table expression
-  is named like a verb (`WITH ..., delete AS (...) SELECT`) by its own verb, and
-  a `MERGE` behind a `WITH` as `other`, as a plain `MERGE` is.
-- The `write-loop` rule counts the rows of MySQL's `VALUES ROW(...), ROW(...)`.
-- The fix that a finding suggests fits more loops. The same statement with the same
-  parameters says to run it once, not to use `IN (...)`; a count per day says to
-  count all the ranges in one query; a walk through a tree says that one loader
-  option covers one level; and Django's `aggregate(Sum(...))` per parent suggests
-  `annotate()` with that function.
-- Django's suggested `annotate(n=Count(...))` names a reverse relation as a lookup
-  does (`Count("book")`, not `Count("book_set")`, which Django rejects).
-- `session.refresh(obj, ["tags"])` in a loop, which async code uses to load a
-  relationship, gets the loader option as its fix
-  (`select(Product).options(selectinload(Product.tags))`), not a reload of the
-  instances.
-- An aggregate without a `WHERE` whose parameters differ (`JOIN ... ON`, `HAVING`)
-  is no longer said to be the same every time, with the advice to run it
-  once and reuse the result.
-- A query for the first rows of one key per item (`WHERE user_id = ? ORDER BY day
-  DESC LIMIT 1`) gets a fix with `row_number()`, when the models show that the
-  column is not unique. `WHERE user_id IN (...)`, which was suggested, fetches every
-  row of every key.
-- The Alembic snippet of the index advisor keeps the quotes of a column with a sort
-  order (`sa.text('"createdAt" DESC')`). The migration failed for a name in mixed
-  case or a reserved word.
-- Django's reverse one-to-one with a `related_query_name` of its own gets
-  `prefetch_related()` as its fix. The suggested `select_related()` raised a
-  `FieldError`.
-- The fix for `session.refresh()` in a loop names the model's own primary key, not
-  `id`, and the one for an `UPDATE` in a loop no longer shows a key named `'id'`.
-- The fix for a relationship of a subclass read after a query of its base class
-  (`Engineer.tools` after `select(Worker)`) adds `selectin_polymorphic()`. The loader
-  option alone changed nothing there. Strict mode gives the same fix.
-- Django: the fix for a deferred field names the field without code that does not
-  run (`only(..., "body")`), and `bulk_create()` is said not to work for a model with
-  multi-table inheritance.
+  positive one. A loop over both could stay below the threshold.
+- Chunks of keys sent as PostgreSQL arrays (`WHERE id = ANY(%s)`), or named twice
+  in a statement (`sender IN (...) OR receiver IN (...)`, both sides of a
+  `UNION`), are left alone, as chunks in one `IN` list are.
+- `WITH c AS (...) UPDATE ...`, PostgreSQL's `WITH new AS (INSERT ... RETURNING
+  id) SELECT ...`, `REPLACE` and `MERGE` are writes. They were reported as a
+  repeated query, with the advice to fetch the rows with `WHERE id IN (...)`.
+- The `write-loop` rule no longer says "one row at a time" of statements that
+  write many rows: `DELETE ... WHERE id IN (...)` for a chunk of keys, Django's
+  `bulk_update()`, its `bulk_create()` on PostgreSQL (Django 5.2 and newer send
+  arrays), MySQL's `VALUES ROW(...), ROW(...)`, and a multi-row `INSERT` into a
+  table with a column named `values`.
+- `by_verb` in the `--queryguard-json` file: a `WITH` with a table expression named
+  like a verb (`WITH ..., delete AS (...) SELECT`) counts by its own verb, and a
+  `MERGE` behind a `WITH` as `other`, as a plain `MERGE` does.
+
+The fix that a finding suggests:
+
+- The same query with the same parameters: run it once and reuse the result. An
+  aggregate whose parameters differ (in `JOIN ... ON` or `HAVING`) no longer gets
+  that advice.
+- The first rows of one key per item (`WHERE user_id = ? ORDER BY day DESC LIMIT
+  1`): `row_number()`, when the models show that the column is not unique. `WHERE
+  user_id IN (...)`, suggested before, fetches every row of every key.
+- An aggregate with a default per item (`coalesce(sum(total), 0)`, also in `CAST` or
+  `round()`): one grouped query, as for a plain `sum()`. `WHERE user_id IN (...)`,
+  suggested before, gives one total for all the items.
+- A column with `onupdate=func.now()` read after each flush: `eager_defaults` is
+  named too, with which the `UPDATE` returns it. The report blamed only the query
+  or an `expire()`.
+- A count per day or other range: count all the ranges in one query. A walk
+  through a tree: a note that one loader option covers one level.
+- The key column is named (`here the key is ...`) for Django too, and with
+  asyncpg, psycopg and pg8000, for which SQLAlchemy writes a cast after the
+  parameter (`$1::INTEGER`).
+- `session.refresh(obj, ["tags"])` in a loop: the loader option for that
+  relationship, not a reload of the instances. `session.refresh(obj)`: the model's
+  own primary key, not always `id`.
+- A relationship of a subclass read after a query of its base class
+  (`Engineer.tools` after `select(Worker)`): `selectin_polymorphic()` with the
+  loader option, which alone changed nothing. Strict mode says the same.
+- Django: `aggregate(Sum(...))` per parent gets `annotate()` with that function,
+  and `annotate(n=Count(...))` names a reverse relation as a lookup does
+  (`Count("book")`; Django rejects `Count("book_set")`). For the
+  nodes of a tree it is no longer followed by the advice to prefetch each level.
+- Django: a reverse one-to-one with its own `related_query_name` gets
+  `prefetch_related()`; `select_related()` raised a `FieldError`.
+- Django: the fix for a deferred field no longer shows code that does not run
+  (`only(..., "body")`), and the one for an `INSERT` loop says that `bulk_create()`
+  does not work with multi-table inheritance.
+- The index advisor's Alembic snippet keeps the quotes of a column with a sort order
+  (`sa.text('"createdAt" DESC')`). The migration failed for a name in mixed case or
+  a reserved word.
 - `--queryguard-write-patch` adds no `joinedload()` to a query with raw SQL, or with
   an argument that may hold some (a condition in a variable, an imported name, the
-  result of a helper, a hybrid property): a column named there (`text("id > 3")`) became ambiguous, and the patched
-  query failed.
+  result of a helper, a hybrid property). A column named there (`text("id > 3")`)
+  became ambiguous, and the patched query failed.
 
 ## [1.5.0] - 2026-12-25
 

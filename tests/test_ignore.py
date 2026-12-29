@@ -786,3 +786,63 @@ def test_a_label_as_1_5_0_wrote_it_still_matches(old: str, label: str) -> None:
 
 def test_a_subtraction_in_a_pattern_is_kept() -> None:
     assert not label_matches("*WHERE a - ? = b", "SELECT a FROM t WHERE a ? = b")
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "IN (VALUES (?, ?), (?, ?), (?, *",
+        "IN ((%(p_1)s, %(p_2)s), (%(p_*",
+        "IN ((CAST(? AS INTEGER), CAST(? AS INTE*",
+        "IN (-?, -?, *",
+        "IN (VALUES (?, ?), (?, ?)) AND a.d = ? ORD*",
+    ],
+)
+def test_a_shortened_label_as_1_5_0_printed_it_still_matches(tail: str) -> None:
+    # the report cuts a long label and ends it with "*", so that it is a pattern
+    label = "SELECT a.b FROM a WHERE (a.b, a.c) IN (...) AND a.d = ? ORDER BY a.b"
+    assert label_matches(f"SELECT a.b FROM a WHERE (a.b, a.c) {tail}", label)
+    assert not label_matches(f"SELECT a.b FROM z WHERE (a.b, a.c) {tail}", label)
+
+
+@pytest.mark.parametrize("tail", ["(SELECT ? FROM c*", "(? + a.c) AND a.d = ?*"])
+def test_a_shortened_label_with_another_bracket_is_no_list(tail: str) -> None:
+    pattern = f"SELECT a.b FROM a WHERE a.b IN {tail}"
+    assert not label_matches(pattern, "SELECT a.b FROM a WHERE a.b IN (...)")
+
+
+@pytest.mark.parametrize(
+    "listed",
+    [
+        "(VALUES (?, ?), (-?, ?), (?, ?))",
+        "((%(p_1_1)s, %(p_1_2)s), (%(p_2_1)s, %(p_2_2)s))",
+        "((%(a)s::INTEGER, %(b)s::NUMERIC(?, ?)), (%(c)s::INTEGER, %(d)s::VARCHAR))",
+        "((CAST(? AS INTEGER), CAST(? AS NUMERIC(?, ?))), (CAST(? AS INTEGER), ?))",
+        "((?), (?), (?))",
+        "((:a_1, :b_1), (:a_2, :b_2))",
+        "(-?, ?, -?)",
+    ],
+)
+def test_a_1_5_0_label_cut_anywhere_in_a_list_still_matches(listed: str) -> None:
+    label = "SELECT a.b FROM a WHERE a.b IN (...) AND a.d = ?"
+    first = 4 if "VALUES" in listed else 2  # "(*" alone may be any bracket
+    for end in range(first, len(listed) + 1):
+        tail = f"a.b IN {listed[:end]}*"
+        if tail.endswith(("(V*", "(VA*", "(VAL*", "(VALU*", "(VALUE*")):
+            continue  # a word that may be anything
+        assert label_matches(f"SELECT a.b FROM a WHERE {tail}", label), tail
+        assert not label_matches(f"SELECT a.b FROM z WHERE {tail}", label), tail
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "IN (?, lower(?)) AND b = ?*",
+        "IN (?, b) AND c = ?*",
+        "IN ((?, lower(?))) AND b = ?*",
+        "IN (CAST(? AS INTEGER) + ?) AND b = ?*",
+    ],
+)
+def test_a_pattern_keeps_the_conditions_after_its_list(tail: str) -> None:
+    label = "SELECT a FROM t WHERE a IN (...) AND zzz = ?"
+    assert not label_matches(f"SELECT a FROM t WHERE a {tail}", label)
