@@ -541,6 +541,19 @@ def test_the_table_of_an_alias_is_found(tables: str, column: str, rows: bool) ->
     assert ("row_number()" in _message(sql, [(i, 1) for i in range(6)])) is rows
 
 
+@pytest.mark.parametrize(
+    "bind",
+    ["$1::INTEGER", "%s::VARCHAR", "%(a_1)s::TIMESTAMP WITH TIME ZONE", "%(a_1)s"],
+)
+def test_the_key_is_known_behind_a_cast_of_the_parameter(bind: str) -> None:
+    # SQLAlchemy writes the cast for asyncpg, psycopg and pg8000
+    sql = f"SELECT x FROM page WHERE page.{{}} = {bind} ORDER BY day LIMIT 1"
+    params = [(i,) for i in range(6)]
+    assert "row_number()" in _message(sql.format("site"), params)
+    lookup = _message(sql.format("slug").partition(" ORDER")[0], params)
+    assert "WHERE page.slug IN (...) with every value" in lookup
+
+
 def test_the_first_row_of_a_key_is_numbered_for_an_aliased_class(
     orders: Session,
 ) -> None:

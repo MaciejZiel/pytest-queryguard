@@ -126,11 +126,13 @@ def _aggregate(sql: str) -> str | None:
     return name if paren and name in _AGGREGATES else None
 
 
+# a parameter, with the cast SQLAlchemy writes for some PostgreSQL drivers
+_BIND = r"(?:\?|%s|%\(\w+\)s|:\w+|\$\d+)(?:::\w+(?: WITH(?:OUT)? TIME ZONE)?)?"
 # a statement whose only filter is one column against one parameter, as
 # session.get() or a hand-written lookup in a loop runs: the fix can name it
 _ONE_KEY = re.compile(
-    r"\bWHERE\s+((?:\"?\w+\"?\.)?\"?\w+\"?)\s*=\s*(?:\?|%s|%\(\w+\)s|:\w+|\$\d+)"
-    r"\s*(?:$|ORDER\s|LIMIT\s|OFFSET\s|FOR\s)",
+    r"\bWHERE\s+((?:\"?\w+\"?\.)?\"?\w+\"?)\s*="
+    rf"\s*{_BIND}\s*(?:$|ORDER\s|LIMIT\s|OFFSET\s|FOR\s)",
     re.IGNORECASE,
 )
 
@@ -138,7 +140,6 @@ _ONE_KEY = re.compile(
 _FIRST_ROWS = re.compile(r"\bORDER BY ([\w.\"]*).*\b(?:LIMIT|FETCH)\b", re.IGNORECASE)
 # SELECT count(*) FROM ... WHERE a >= ? AND a < ?, and nothing else: no other
 # parameter and no other condition, so each run counts one range of a column.
-_BIND = r"(?:\?|%s|%\(\w+\)s|:\w+|\$\d+)(?:::\w+(?: WITH(?:OUT)? TIME ZONE)?)?"
 _RANGE_COUNT = re.compile(
     r"SELECT COUNT\(\*\)(?: AS \S+)? FROM (?:(?! WHERE )[^()?%:$])+ WHERE "
     rf"\(?([\w.\"`]+) >=? {_BIND} AND \1 <=? {_BIND}\)?",
