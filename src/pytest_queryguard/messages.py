@@ -46,7 +46,7 @@ from .findings import (
     docs_url,
 )
 from .indexes import table_label
-from .sqltext import skip_prefix
+from .sqltext import skip_prefix, write_verb
 
 _SQL_LIMIT = 200
 _REPEAT_FIX = [
@@ -960,8 +960,7 @@ def _growth_fix(event: StatementEvent, fix: str) -> list[str]:
             f"       .options(selectinload({name})) for a collection",
         ]
     if fix == "write":
-        start = skip_prefix(event.sql) or 0
-        verb = event.sql[start : start + 6].upper()
+        verb = write_verb(event.sql) or "INSERT"
         fixes = _WRITE_FIX_DJANGO if django else _WRITE_FIX
         return list(fixes.get(verb, fixes["INSERT"]))
     return _repeat_fix(

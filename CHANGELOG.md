@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A write that does not start with `INSERT`, `UPDATE` or `DELETE` is no longer
+  reported as a repeated query with the advice to fetch the rows with `WHERE id
+  IN (...)`: `WITH c AS (...) UPDATE ...` (an update or a delete with a CTE),
+  PostgreSQL's `WITH new AS (INSERT ... RETURNING id) SELECT ...`, `REPLACE` and
+  `MERGE`. In a loop they are a `write-loop`, which is off by default. A baseline
+  entry for such a finding now matches nothing and is listed as stale.
+- The `write-loop` rule leaves the chunks of one long list of keys alone:
+  `DELETE ... WHERE id IN (...)` for 500 keys at a time was reported as run "one
+  row at a time", with the advice to do what it did.
+
 ## [1.5.0] - 2026-12-25
 
 The set-up of unittest test cases is no longer part of the measured test, and

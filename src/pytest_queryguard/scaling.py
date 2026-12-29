@@ -20,7 +20,7 @@ from .detectors import normalize
 from .errors import stopped_recording
 from .events import StatementEvent
 from .messages import display_root, format_empty_growth, format_growth
-from .sqltext import is_transaction_control, is_write
+from .sqltext import is_transaction_control, write_verb
 from .warnings import QueryGuardWarning, warn_at_caller
 
 __all__ = ["assert_queries_do_not_grow", "assert_queries_do_not_grow_async"]
@@ -156,7 +156,7 @@ def _grown(
         if any(counts[size] > counts[sizes[0]] for size in sizes[1:]):
             if event.relationship is not None and event.lazy_load:
                 fix = "relationship"
-            elif is_write(event.sql):
+            elif write_verb(event.sql):
                 fix = "write"
             else:
                 fix = "repeat"

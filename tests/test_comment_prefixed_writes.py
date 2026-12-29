@@ -49,3 +49,34 @@ def test_is_write_skips_leading_comments(prefix: str, verb: str) -> None:
 )
 def test_is_write_rejects_other_statements(sql: str) -> None:
     assert not sqltext.is_write(sql)
+
+
+@pytest.mark.parametrize(
+    ("sql", "verb"),
+    [
+        ("update t set a = 1", "UPDATE"),
+        ("/* tag */ DELETE FROM t", "DELETE"),
+        ("REPLACE INTO t VALUES (1)", "REPLACE"),
+        ("MERGE INTO t USING u ON t.a = u.a", "MERGE"),
+        ("WITH c AS (SELECT 1) INSERT INTO t SELECT * FROM c", "INSERT"),
+        ("WITH c AS (SELECT 1) REPLACE INTO t SELECT * FROM c", "REPLACE"),
+        ("WITH c AS (SELECT 1), d AS (SELECT 2) UPDATE t SET a = 1", "UPDATE"),
+        (
+            "WITH c AS NOT MATERIALIZED (DELETE FROM t RETURNING a) SELECT * FROM c",
+            "DELETE",
+        ),
+        # reads, some with a write verb somewhere
+        ("SELECT 1", None),
+        ("WITH c AS (SELECT 1) SELECT * FROM c FOR UPDATE", None),
+        ("WITH c AS (SELECT * FROM t FOR UPDATE) SELECT * FROM c", None),
+        ("WITH c AS (SELECT replace(a, 'x', 'y') FROM t) SELECT * FROM c", None),
+        ("WITH c AS (SELECT 'a) DELETE FROM t') SELECT * FROM c", None),
+        ('WITH "delete" AS (SELECT 1) SELECT * FROM "delete"', None),
+        ("WITH merge AS (SELECT 1) SELECT * FROM merge", None),
+        ("WITH c AS (SELECT 1 /* ( */) SELECT id FROM c", None),
+        ("/* open", None),
+        ("", None),
+    ],
+)
+def test_write_verb(sql: str, verb: str | None) -> None:
+    assert sqltext.write_verb(sql) == verb

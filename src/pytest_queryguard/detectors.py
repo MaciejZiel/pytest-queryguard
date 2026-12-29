@@ -30,8 +30,7 @@ from .findings import (
 from .sqltext import (
     is_schema_change,
     is_transaction_control,
-    is_write,
-    skip_prefix,
+    write_verb,
 )
 
 _STRING = re.compile(r"'(?:[^']|'')*'")
@@ -180,10 +179,10 @@ class RepeatFinding:
 
 @dataclass(frozen=True, slots=True)
 class WriteLoopFinding:
-    """One INSERT, UPDATE or DELETE shape run row by row from one line."""
+    """One shape of write (an INSERT, an UPDATE, ...) run row by row from one line."""
 
     sql: str
-    verb: str  # "INSERT", "UPDATE" or "DELETE"
+    verb: str  # see sqltext.write_verb
     count: int
     first: CallSite | None
     scopes: int = 1
@@ -755,12 +754,13 @@ def _write_loop_findings(
     """The same write, one row per statement, from one line.
 
     ``executemany`` and multi-row ``VALUES`` statements are already batched,
-    so they are never counted, and the statements of one ORM flush count as
-    one: SQLAlchemy sent them as it had to.
+    so they are never counted, nor are the chunks of one list of keys
+    (``DELETE ... WHERE id IN (...)``, see _partitions). The statements of one
+    ORM flush count as one: SQLAlchemy sent them as it had to.
     """
     groups: dict[tuple[str, object], list[StatementEvent]] = {}
     for stmt in _side(collector.statements, test_code):
-        if stmt.executemany or not is_write(stmt.sql):
+        if stmt.executemany or write_verb(stmt.sql) is None:
             continue
         if _value_rows(_WS.sub(" ", stmt.sql)) > 1:
             continue
@@ -781,7 +781,7 @@ def _write_loop_findings(
             # further.
             flushes = {s.flush for s in stmts if s.flush is not None}
             count = len(flushes) + sum(1 for s in stmts if s.flush is None)
-            if count < threshold:
+            if count < threshold or _batching(stmts):
                 continue
             if drive and _driven(stmts, _write_key):
                 if (driven is None or count > driven[1]) and not _hidden(
@@ -799,9 +799,8 @@ def _write_loop_findings(
         if best is None:
             _note_hidden(sieve, held)
             continue
-        first = best[0].sql
-        start = skip_prefix(first) or 0
-        verb = first[start : start + 6].upper()  # every write verb has 6 letters
+        verb = write_verb(best[0].sql)
+        assert verb is not None
         found.append(
             WriteLoopFinding(
                 sql,
@@ -1223,7 +1222,7 @@ def _repeat_groups(
     for stmt in _side(collector.statements, test_code):
         if stmt.relationship is not None or stmt.column_load:
             continue
-        if is_write(stmt.sql) or is_transaction_control(stmt.sql):
+        if write_verb(stmt.sql) or is_transaction_control(stmt.sql):
             continue
         groups.setdefault(normalize(stmt.sql), []).append(stmt)
     return {
