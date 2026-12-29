@@ -171,6 +171,10 @@ class RelationshipFinding:
     # Test code drives the repetition (see _driven): it belongs with the test
     # code's findings (queryguard_test_code).
     driven: bool = False
+    # A parent was itself loaded through this relationship, which therefore leads
+    # to its own model: a walk through a tree, more than one level.
+    nested: bool = False
+    query_name: str | None = None  # RelationshipLoadEvent.query_name
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,6 +195,8 @@ class RepeatFinding:
     through: str | None = None
     # (query class, lookup) for its Prefetch (StatementEvent.through_lookup)
     through_lookup: tuple[str, str] | None = None
+    # Every run had the same text and parameters: nothing to fetch with IN (...).
+    same: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,6 +230,8 @@ class ColumnLoadFinding:
     single_table: bool = False  # CAUSE_POLYMORPHIC: the columns are in its table
     orm: str = ORM_SQLALCHEMY
     driven: bool = False  # see RelationshipFinding
+    # What every session.refresh(obj, [names]) named (ColumnLoadEvent)
+    relationships: tuple[tuple[str, bool], ...] = ()
 
     @property
     def label(self) -> str:
@@ -639,6 +647,13 @@ def _relationship_findings(
                 *_parents(best),
                 best[-1].orm,
                 is_driven,
+                any(
+                    load.parent is not None
+                    and load.parent.path
+                    and load.parent.path[-1][0] == name
+                    for load in best
+                ),
+                best[-1].query_name,
             )
         )
     return sorted(found, key=lambda f: -f.count)
@@ -720,6 +735,9 @@ def _column_load_findings(
                 single_table,
                 best[0].orm,
                 is_driven,
+                best[0].relationships
+                if len({load.relationships for load in best}) == 1
+                else (),
             )
         )
     return sorted(found, key=lambda f: -f.count)
@@ -1141,6 +1159,15 @@ _MISSING = object()
 def _value(parameters: object, key: object) -> object:
     if isinstance(key, _Literal):
         return key.value
+    # The exact types first: a check against an ABC costs more than the rest,
+    # and an IN list of 500 keys asks 500 times.
+    kind = type(parameters)
+    if kind is dict:
+        return parameters.get(key, _MISSING)  # type: ignore[attr-defined]
+    if (kind is tuple or kind is list) and type(key) is int:
+        if 0 <= key < len(parameters):  # type: ignore[arg-type]
+            return parameters[key]  # type: ignore[index]
+        return _MISSING
     if isinstance(parameters, Mapping):
         return parameters.get(key, _MISSING)
     if (
@@ -1528,9 +1555,38 @@ def _repeat_findings(
                 is_driven,
                 _through(best),
                 _through_lookup(best),
+                _same_question(best),
             )
         )
     return sorted(found, key=lambda f: -f.count), hidden
+
+
+# What may answer anew every time, with the same parameters: a function (only the
+# words that take a bracket without being one, and the aggregates, are known not
+# to), a sequence, a clock, a server variable; and FOR UPDATE, which takes rows
+# from a queue.
+_ANEW = re.compile(
+    r"""(?<![\w"])(?!(?:SELECT|FROM|JOIN|ON|USING|WHERE|AND|OR|NOT|IN|EXISTS|AS|BY
+        |HAVING|UNION|ALL|DISTINCT|COUNT|SUM|AVG|MIN|MAX)\b)["\w]+\s*\(
+    | \b(?:FOR|NEXTVAL|CURRVAL|CURRENT_\w+|LOCALTIME\w*|SYSDATE|SYSTIMESTAMP)\b
+    | @@""",
+    re.IGNORECASE | re.VERBOSE,
+)
+
+
+def _same_question(stmts: Sequence[StatementEvent]) -> bool:
+    """Whether every run had the same text and the same known parameters, and
+    its answer depends on the rows alone."""
+    first = stmts[0]
+    if first.parameters is None or any(s.sql != first.sql for s in stmts):
+        return False
+    if _ANEW.search(_STRING.sub("?", first.sql)):
+        return False
+    try:
+        parameters = repr(first.parameters)
+        return all(repr(s.parameters) == parameters for s in stmts)
+    except Exception:  # noqa: BLE001  # a parameter without a repr: unknown
+        return False
 
 
 def detect(

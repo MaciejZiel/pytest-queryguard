@@ -546,3 +546,124 @@ def test_own_failure_wins_over_exceeded_budget(project: pytest.Pytester) -> None
     result.assert_outcomes(failed=1)
     result.stdout.fnmatch_lines(["*assert False*"])
     result.stdout.no_fnmatch_line("*expected at most*")
+
+
+TIME_BUDGETS = """
+import pytest
+from sqlalchemy import create_engine, text
+from pytest_queryguard import max_db_time, max_queries, max_statement_time
+
+
+def run():
+    with create_engine("sqlite://").connect() as conn:
+        conn.execute(text("SELECT 1"))
+
+
+@pytest.mark.max_db_time(0)
+def test_marker():
+    run()
+
+
+@pytest.mark.queryguard_max_statement_time(0)
+def test_statement_marker():
+    run()
+
+
+def test_block():
+    with max_db_time(0):
+        run()
+
+
+def test_statement_block():
+    with max_statement_time(0):
+        run()
+
+
+@max_db_time(0)
+def test_decorated():
+    run()
+
+
+def test_within():
+    with max_db_time(60), max_statement_time(60):
+        run()
+"""
+COUNT_BUDGETS = """
+
+@pytest.mark.max_queries(0)
+@pytest.mark.max_db_time(0)
+def test_queries_marker():
+    run()
+
+
+def test_queries_block():
+    with max_queries(0):
+        run()
+"""
+
+
+@pytest.mark.parametrize("mode", ["fail", "warn", "off"])
+def test_the_default_of_queryguard_time_budgets_is_to_fail(
+    pytester: pytest.Pytester, mode: str
+) -> None:
+    pytester.makepyfile(test_a=TIME_BUDGETS)
+    result = pytester.runpytest("-p", "no:randomly", f"--queryguard-mode={mode}")
+    result.assert_outcomes(failed=5, passed=1)
+
+
+def test_time_budgets_may_warn(pytester: pytest.Pytester) -> None:
+    pytester.makeini("[pytest]\nqueryguard_time_budgets = warn\n")
+    pytester.makepyfile(test_a=TIME_BUDGETS)
+    # An unclosed SQLite connection may be collected at any moment.
+    result = pytester.runpytest(
+        "-p", "no:randomly", "-W", "always", "-W", "ignore::ResourceWarning"
+    )
+    result.assert_outcomes(passed=6, warnings=5)
+    result.stdout.fnmatch_lines(
+        [
+            "*test_a.py:11: QueryGuardWarning: queryguard: database time * exceeded*",
+            "*test_a.py:16: QueryGuardWarning: queryguard: *",
+            "*test_a.py:22: QueryGuardWarning: queryguard: database time *",
+        ]
+    )
+    result.stdout.no_fnmatch_line("*contextlib*")
+
+
+@pytest.mark.parametrize("mode", ["warn", "off"])
+def test_query_budgets_fail_whatever_queryguard_time_budgets_is(
+    pytester: pytest.Pytester, mode: str
+) -> None:
+    pytester.makeini(f"[pytest]\nqueryguard_time_budgets = {mode}\n")
+    pytester.makepyfile(test_a=TIME_BUDGETS + COUNT_BUDGETS)
+    result = pytester.runpytest("-p", "no:randomly", "-k", "queries")
+    result.assert_outcomes(failed=2, deselected=6)
+    # the failing test shows what only warns below what fails it
+    shown = "exceeded the budget" in result.stdout.str()
+    assert shown is (mode == "warn")
+
+
+def test_time_budgets_may_be_off(pytester: pytest.Pytester) -> None:
+    pytester.makeini("[pytest]\nqueryguard_time_budgets = Off\n")
+    pytester.makepyfile(test_a=TIME_BUDGETS)
+    result = pytester.runpytest("-p", "no:randomly")
+    result.assert_outcomes(passed=6)
+
+
+def test_a_time_budget_warning_may_be_an_error(pytester: pytest.Pytester) -> None:
+    pytester.makeini("[pytest]\nqueryguard_time_budgets = warn\n")
+    pytester.makepyfile(test_a=TIME_BUDGETS)
+    result = pytester.runpytest(
+        "-p", "no:randomly", "-W", "error::pytest_queryguard.QueryGuardWarning"
+    )
+    result.assert_outcomes(failed=5, passed=1)
+    result.stdout.no_fnmatch_line("*api.py*")
+
+
+def test_queryguard_time_budgets_rejects_a_bad_value(pytester: pytest.Pytester) -> None:
+    pytester.makeini("[pytest]\nqueryguard_time_budgets = maybe\n")
+    pytester.makepyfile("def test_nothing():\n    pass\n")
+    result = pytester.runpytest("-p", "no:randomly")
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    result.stderr.fnmatch_lines(
+        ["*queryguard_time_budgets must be one of off, warn, fail, got 'maybe'*"]
+    )

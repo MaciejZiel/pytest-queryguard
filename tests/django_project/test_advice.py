@@ -1,0 +1,190 @@
+"""The code that a finding suggests runs, on models without a related_name."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+from django.db import connection, models
+from django.db.models import Avg, Count, Max, Min, Q, Sum
+from django.test.utils import isolate_apps
+
+from pytest_queryguard.detectors import RelationshipFinding
+from pytest_queryguard.messages import make_finding
+
+from .helpers import detections, measure
+
+pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.allow_nplusone]
+
+
+@pytest.fixture
+def tables() -> Iterator[dict[str, Any]]:
+    """Topic (a tree), Post (its reverse name is not its accessor) and Mark."""
+    with isolate_apps("tests.django_project.library"):
+
+        class Topic(models.Model):
+            parent = models.ForeignKey("self", models.CASCADE, null=True)
+
+            class Meta:
+                app_label = "library"
+
+        class Post(models.Model):
+            topic = models.ForeignKey(
+                Topic, models.CASCADE, related_name="posts", related_query_name="entry"
+            )
+            views = models.IntegerField(default=1)
+
+            class Meta:
+                app_label = "library"
+
+        class Mark(models.Model):
+            post = models.ForeignKey(Post, models.CASCADE)
+            topics = models.ManyToManyField(Topic)
+            stars = models.IntegerField(default=2)
+
+            class Meta:
+                app_label = "library"
+
+        made = [Topic, Post, Mark]
+        with connection.schema_editor() as editor:
+            for model in made:
+                editor.create_model(model)
+        try:
+            parent = None
+            for _ in range(5):
+                parent = Topic.objects.create(parent=parent)
+                for _ in range(2):
+                    post = Post.objects.create(topic=parent)
+                    Mark.objects.create(post=post).topics.add(parent)
+            yield {model.__name__: model for model in made}
+        finally:
+            with connection.schema_editor() as editor:
+                for model in reversed(made):
+                    editor.delete_model(model)
+
+
+AGGREGATES = {"Count": Count, "Sum": Sum, "Avg": Avg, "Min": Min, "Max": Max}
+
+
+def _suggested(message: str) -> list[str]:
+    return re.findall(r"\w+\.objects\.annotate\(.*\)", message)
+
+
+@pytest.mark.parametrize("name", ["post_mark", "topic_posts", "topic_marks", "m2m"])
+def test_the_suggested_count_runs(tables: dict[str, Any], name: str) -> None:
+    owner, accessor = {
+        "post_mark": ("Post", "mark_set"),
+        "topic_posts": ("Topic", "posts"),
+        "topic_marks": ("Topic", "mark_set"),
+        "m2m": ("Mark", "topics"),
+    }[name]
+    model = tables[owner]
+    with measure() as collector:
+        counts = {o.pk: getattr(o, accessor).count() for o in model.objects.all()}
+    (finding,) = detections(collector)
+    (snippet,) = _suggested(make_finding(finding).message)
+    rows = eval(snippet, {**tables, **AGGREGATES})
+    assert {row.pk: row.n for row in rows} == counts
+
+
+@pytest.mark.parametrize("function", ["Sum", "Avg", "Min", "Max"])
+def test_the_suggested_aggregate_runs(tables: dict[str, Any], function: str) -> None:
+    aggregate = AGGREGATES[function]
+    with measure() as collector:
+        wanted = {
+            topic.pk: topic.posts.aggregate(n=aggregate("views"))["n"]
+            for topic in tables["Topic"].objects.all()
+        }
+    (finding,) = detections(collector)
+    message = make_finding(finding).message
+    (snippet,) = _suggested(message)
+    assert "prefetch_related" not in message
+    rows = eval(snippet.replace("<field>", "views"), {**tables, **AGGREGATES})
+    assert {row.pk: row.n for row in rows} == wanted
+
+
+@pytest.mark.parametrize(
+    "aggregate",
+    [Count("views", distinct=True), Count("views"), Sum("views", distinct=True)],
+)
+def test_other_numbers_get_no_snippet_with_another_answer(
+    tables: dict[str, Any], aggregate: Any
+) -> None:
+    with measure() as collector:
+        for topic in tables["Topic"].objects.all():
+            topic.posts.aggregate(n=aggregate)
+    (finding,) = detections(collector)
+    assert _suggested(make_finding(finding).message) == []
+
+
+def test_a_sum_below_another_relation_is_annotated_on_its_own_model(
+    tables: dict[str, Any],
+) -> None:
+    with measure() as collector:
+        wanted = {
+            post.pk: post.mark_set.aggregate(n=Sum("stars"))["n"]
+            for topic in tables["Topic"].objects.prefetch_related("posts")
+            for post in topic.posts.all()
+        }
+    (finding,) = detections(collector)
+    (snippet,) = _suggested(make_finding(finding).message)
+    rows = eval(snippet.replace("<field>", "stars"), {**tables, "Sum": Sum})
+    assert {row.pk: row.n for row in rows} == wanted
+
+
+def test_a_count_below_another_relation_is_not_annotated_on_the_first_model(
+    tables: dict[str, Any],
+) -> None:
+    # Topic.objects.annotate(n=Count("entry__mark")) counts per topic, not post
+    with measure() as collector:
+        for topic in tables["Topic"].objects.all():
+            for post in topic.posts.all():
+                post.mark_set.count()
+    (finding,) = [f for f in detections(collector) if "mark_set" in str(f)]
+    message = make_finding(finding).message
+    assert _suggested(message) == []
+    assert 'Topic.objects.prefetch_related("posts__mark_set")' in message
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        '/* f(x) */ SELECT SUM("p"."views") FROM "p" WHERE "p"."topic_id" = %s',
+        '(SELECT SUM("p"."views") FROM "p" WHERE "p"."topic_id" = %s)',
+    ],
+)
+def test_the_aggregate_is_read_behind_a_comment_or_a_bracket(sql: str) -> None:
+    finding = RelationshipFinding(
+        "Topic.posts", 6, None, sql, orm="django", query_name="entry"
+    )
+    message = make_finding(finding).message
+    assert 'Topic.objects.annotate(n=Sum("entry__<field>"))' in message
+
+
+def test_the_levels_of_a_tree_run(tables: dict[str, Any]) -> None:
+    topic_class = tables["Topic"]
+
+    def walk(topic: Any) -> int:
+        return 1 + sum(walk(child) for child in topic.topic_set.all())
+
+    with measure() as collector:
+        assert walk(topic_class.objects.get(parent=None)) == 5
+    (finding,) = detections(collector)
+    message = make_finding(finding).message
+    (snippet,) = re.findall(r'Topic\.objects\.\w+\("\w+__\w+"\)', message)
+    assert len(eval(snippet, tables)) == 5
+
+
+def test_the_counts_of_ranges_run(tables: dict[str, Any]) -> None:
+    model = tables["Post"]
+    with measure() as collector:
+        for i in range(6):
+            model.objects.filter(views__gte=i, views__lt=i + 1).count()
+    (finding,) = detections(collector)
+    message = make_finding(finding).message
+    (snippet,) = re.findall(r"Model\.objects\.aggregate\(.*\)\)", message, re.DOTALL)
+    snippet = snippet.replace("Q(...)", "Q(views__gte=1, views__lt=2)", 1)
+    snippet = snippet.replace("Q(...)", "Q(views__gte=2, views__lt=3)", 1)
+    assert eval(snippet, {"Model": model, "Count": Count, "Q": Q}) == {"a": 10, "b": 0}

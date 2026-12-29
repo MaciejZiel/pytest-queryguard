@@ -77,21 +77,36 @@ _AGGREGATE_ONCE_FIX = [
     "  fix: the same aggregate over the whole table: run it once, before the",
     "       loop, and reuse the result",
 ]
+# the same count per day, per week, per price band
+_RANGE_FIX = [
+    "  fix: count all the ranges in one query, one column for each, e.g.",
+    "       select(*(func.count(case((condition, 1))) for condition in ranges)),",
+    "       or group by the day when every range is a day",
+]
+_RANGE_FIX_DJANGO = [
+    "  fix: count all the ranges in one query, e.g. Model.objects.aggregate(",
+    '       a=Count("pk", filter=Q(...)), b=Count("pk", filter=Q(...))),',
+    "       or group by the day when every range is a day",
+]
+_SAME_FIX = [
+    "  fix: every run asked for the same rows: run it once, before the loop, and",
+    "       reuse the result. If the rows change in between, read all of them",
+    "       first and write the changes together (a queue read in batches on",
+    "       purpose is a case for pytest_queryguard.ignore())",
+]
 _AGGREGATES = ("count", "sum", "avg", "min", "max")
 _IN_LIST = "IN (...)"
 
 
-def _is_aggregate(sql: str) -> bool:
-    """Whether the statement is a SELECT whose first column is an aggregate
-    (COUNT(*), SUM(x), ...), as obj.children.count() runs."""
+def _aggregate(sql: str) -> str | None:
+    """The aggregate that is the first column of a SELECT ("count" for
+    COUNT(*)), as obj.children.count() runs; None for any other statement."""
     start = skip_prefix(sql)
     if start is None or sql[start : start + 6].upper() != "SELECT":
-        return False
-    rest = sql[start + 6 :].lstrip()
-    if rest[:9].upper() == "DISTINCT ":
-        return False
-    name, paren, _ = rest.partition("(")
-    return bool(paren) and name.strip().lower() in _AGGREGATES
+        return None
+    name, paren, _ = sql[start + 6 :].lstrip().partition("(")
+    name = name.strip().lower()
+    return name if paren and name in _AGGREGATES else None
 
 
 # a statement whose only filter is one column against one parameter, as
@@ -99,6 +114,16 @@ def _is_aggregate(sql: str) -> bool:
 _ONE_KEY = re.compile(
     r"\bWHERE\s+((?:\"?\w+\"?\.)?\"?\w+\"?)\s*=\s*(?:\?|%s|%\(\w+\)s|:\w+|\$\d+)"
     r"\s*(?:$|ORDER\s|LIMIT\s|OFFSET\s|FOR\s)",
+    re.IGNORECASE,
+)
+
+
+# SELECT count(*) FROM ... WHERE a >= ? AND a < ?, and nothing else: no other
+# parameter and no other condition, so each run counts one range of a column.
+_BIND = r"(?:\?|%s|%\(\w+\)s|:\w+|\$\d+)(?:::\w+(?: WITH(?:OUT)? TIME ZONE)?)?"
+_RANGE_COUNT = re.compile(
+    r"SELECT COUNT\(\*\)(?: AS \S+)? FROM (?:(?! WHERE )[^()?%:$])+ WHERE "
+    rf"\(?([\w.\"`]+) >=? {_BIND} AND \1 <=? {_BIND}\)?",
     re.IGNORECASE,
 )
 
@@ -117,18 +142,26 @@ def _repeat_fix(
     django: bool,
     through: str | None = None,
     lookup: tuple[str, str] | None = None,
+    same: bool = False,
 ) -> list[str]:
+    if same:
+        return list(_SAME_FIX)
     if _IN_LIST in sql:
         return list(_BATCHED_FIX)
-    if _is_aggregate(sql):
+    if _aggregate(sql):
         if " WHERE " not in sql.upper():
             return list(_AGGREGATE_ONCE_FIX)
+        if _RANGE_COUNT.fullmatch(sql):
+            return list(_RANGE_FIX_DJANGO if django else _RANGE_FIX)
         return list(_AGGREGATE_FIX_DJANGO if django else _AGGREGATE_FIX)
     if django and through:
         return _through_fix(through, lookup)
-    if django:
-        return list(_REPEAT_FIX_DJANGO)
     column = _key_column(sql)
+    if django:
+        return [
+            *_REPEAT_FIX_DJANGO,
+            *([] if column is None else [f"       here the key is {column}"]),
+        ]
     if column is None:
         return list(_REPEAT_FIX)
     return [
@@ -380,6 +413,7 @@ def django_loader_query(
 
 def _django_relationship_fix(finding: RelationshipFinding) -> list[str]:
     root, method, lookup = django_lookup(finding)
+    owner, _, name = finding.relationship.partition(".")
     lines = [
         "  fix: load it with the parent query, e.g.",
         f'       {root}.objects.{method}("{lookup}")',
@@ -388,12 +422,43 @@ def _django_relationship_fix(finding: RelationshipFinding) -> list[str]:
         lines.append(
             "       or, on Django 6.1+, .fetch_mode(models.FETCH_PEERS) on that query"
         )
-    elif finding.sample_sql is not None and _is_aggregate(finding.sample_sql):
+    elif finding.sample_sql is not None and finding.query_name:
         # obj.children.count() per item: one COUNT ... GROUP BY with the parents
-        lines.append(
-            f'       or count them with it: {root}.objects.annotate(n=Count("{lookup}"))'
-        )
+        function = _aggregate(finding.sample_sql)
+        text = finding.sample_sql.upper()
+        # COUNT(column) leaves NULLs out, DISTINCT repeated values: other numbers
+        if "DISTINCT" in text or (function == "count" and "COUNT(*)" not in text):
+            function = None
+        if function == "count" and not finding.parent_path:
+            lines.append(
+                f"       or count them with it: {root}.objects.annotate("
+                f'n=Count("{finding.query_name}"))'
+            )
+        elif function is not None and function != "count":
+            # aggregate(Sum("views")): a prefetch does not serve it
+            lines = [
+                "  fix: compute it for every item in one query, e.g.",
+                (
+                    f"       {owner}.objects.annotate("
+                    f'n={function.capitalize()}("{finding.query_name}__<field>"))'
+                ),
+            ]
+    if finding.nested:
+        lines += [
+            "       that loads one level, and these are the levels of a tree: name each",
+            f'       level, e.g. {owner}.objects.{method}("{name}__{name}"),',
+            "       or read the rows of the tree in one query and link them by their",
+            "       parent id",
+        ]
     return lines
+
+
+def _nested_fix(relationship: str) -> list[str]:
+    return [
+        "       that loads one level, and these are the levels of a tree: use",
+        f"       selectinload({relationship}, recursion_depth=-1), one query",
+        "       per level, or read the tree in one query with a recursive cte()",
+    ]
 
 
 def _relationship_block(
@@ -424,6 +489,7 @@ def _relationship_block(
         *_scope_hint(finding),
         "  fix: load it with the parent query, e.g.",
         f"       {_parent_query(finding)}",
+        *(_nested_fix(finding.relationship) if finding.nested else []),
     ]
 
 
@@ -435,11 +501,17 @@ def _block(finding: Detection, stack: Stack, cwd: Path | None) -> list[str]:
     if isinstance(finding, WriteLoopFinding):
         return _write_block(finding, stack, cwd)
     how = " with different parameters" if finding.varying else ""
+    if finding.same:
+        how = " with the same parameters"
     where = _across(
         finding, _units(finding, "Sessions or connection checkouts")
     ) + _in_one(finding, _unit(finding, "Session or connection checkout"))
     fix = _repeat_fix(
-        finding.sql, _django(finding), finding.through, finding.through_lookup
+        finding.sql,
+        _django(finding),
+        finding.through,
+        finding.through_lookup,
+        finding.same,
     )
     return [
         f"  the same statement ran {finding.count} times{how}{where}",
@@ -550,13 +622,22 @@ def _column_block(
             ]
     elif finding.cause == CAUSE_REFRESH:
         head = f"  {owner} was reloaded with session.refresh() {count}"
+        options = ", ".join(
+            f"{_loader(scalar)}({label})" for label, scalar in finding.relationships
+        )
         fix = [
-            "  fix: reload them with one query, e.g.",
-            (
-                f"       select({owner}).where({owner}.id.in_(ids))"
-                ".execution_options(populate_existing=True)"
-            ),
+            "  fix: it loads relationships of one instance at a time: load them with",
+            "       the query that loads the instances, e.g.",
+            f"       select({owner}).options({options})",
         ]
+        if not options:
+            fix = [
+                "  fix: reload them with one query, e.g.",
+                (
+                    f"       select({owner}).where({owner}.id.in_(ids))"
+                    ".execution_options(populate_existing=True)"
+                ),
+            ]
     elif finding.cause == CAUSE_UNLOADED:
         head = (
             f"  {owner} loaded columns on their own {count} (deferred or expired: "

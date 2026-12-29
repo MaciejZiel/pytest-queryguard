@@ -40,7 +40,12 @@ from . import (
 )
 from . import budgets as budget_files
 from . import groups as finding_groups
-from .api import NPlusOneDetected, QueryGuardFixture, add_to_strict_error
+from .api import (
+    NPlusOneDetected,
+    QueryGuardFixture,
+    add_to_strict_error,
+    swap_time_mode,
+)
 from .backends import (
     disable_cartesian,
     disable_strict,
@@ -162,6 +167,7 @@ _outer_no_plpgsql = pytest.StashKey[indexes.EngineSet]()
 _outer_root = pytest.StashKey[Path | None]()
 _outer_stack_depth = pytest.StashKey[int]()
 _outer_empty_growth = pytest.StashKey[str]()
+_outer_time_budgets = pytest.StashKey[str]()
 _outer_test_code = pytest.StashKey[TestCode]()
 _outer_track_calls = pytest.StashKey[bool]()
 _test_code = pytest.StashKey[TestCode]()
@@ -236,6 +242,7 @@ class _Settings:
         self.fixture_setups: FixtureSetups | None = None
         self.unused_columns = "off"  # queryguard_unused_columns
         self.queryset_len = "off"  # queryguard_queryset_len
+        self.time_budgets = "fail"  # queryguard_time_budgets
         self.strict = False  # queryguard_strict
         # queryguard_measure_unittest_setup: measure setUp(), tearDown() and
         # the cleanups of a unittest test with its test method
@@ -628,6 +635,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "What assert_queries_do_not_grow() does when no SQL statement ran at any "
         "size and the call has no allow_empty: warn (default), fail or off",
         default="warn",
+    )
+    parser.addini(
+        "queryguard_time_budgets",
+        "What max_db_time and max_statement_time (markers and context managers) do "
+        "when the time is over the limit: fail (default), warn or off",
+        default="fail",
     )
     parser.addini(
         "queryguard_sync_in_async",
@@ -1254,6 +1267,7 @@ def _read_settings(config: pytest.Config) -> _Settings:
     settings.fixtures = _fixtures_mode(config)
     settings.unused_columns = _unused_columns(config)
     settings.queryset_len = _queryset_len(config)
+    settings.time_budgets = _choice(config, "queryguard_time_budgets", _EAGER_MODES)
     settings.strict = _strict(config)
     settings.measure_unittest_setup = _bool(config, "queryguard_measure_unittest_setup")
     settings.default_budget = _default_budget(config)
@@ -1376,6 +1390,7 @@ def _configure(config: pytest.Config) -> None:
     config.stash[_outer_empty_growth] = swap_empty_mode(
         _choice(config, "queryguard_empty_growth", _EAGER_MODES)
     )
+    config.stash[_outer_time_budgets] = swap_time_mode(settings.time_budgets)
     config.stash[_settings] = settings
     _active.append(settings)
     # every run: the stale lists also need to know (an xdist run goes on)
@@ -1459,6 +1474,7 @@ def pytest_unconfigure(config: pytest.Config) -> None:
         lambda: _restore_test_code(config),
         lambda: _restore_stack_depth(config),
         lambda: _restore_empty_growth(config),
+        lambda: _restore_time_budgets(config),
         catalog.reset,
     )
     for step in steps:
@@ -1492,6 +1508,12 @@ def _restore_empty_growth(config: pytest.Config) -> None:
     if _outer_empty_growth in config.stash:
         swap_empty_mode(config.stash[_outer_empty_growth])
         del config.stash[_outer_empty_growth]
+
+
+def _restore_time_budgets(config: pytest.Config) -> None:
+    if _outer_time_budgets in config.stash:
+        swap_time_mode(config.stash[_outer_time_budgets])
+        del config.stash[_outer_time_budgets]
 
 
 def _disable_cartesian(config: pytest.Config) -> None:
@@ -2369,16 +2391,21 @@ def _budget_texts(
     item: pytest.Item,
     collector: QueryCollector,
     limit: int | None,
-    time_limit: float | None,
     source: str | None,
-    statement_limit: float | None = None,
 ) -> list[str]:
-    """The failure texts of the test's query, database-time and statement budgets."""
+    """The failure text of the test's query budget, if it went over it."""
+    budget = None if limit is None else _budget_report(item, collector, limit, source)
+    return [] if budget is None else [budget]
+
+
+def _time_texts(
+    item: pytest.Item,
+    collector: QueryCollector,
+    time_limit: float | None,
+    statement_limit: float | None,
+) -> list[str]:
+    """The texts of the test's database-time and statement-time budgets."""
     texts: list[str] = []
-    if limit is not None:
-        budget = _budget_report(item, collector, limit, source)
-        if budget is not None:
-            texts.append(budget)
     if time_limit is not None:
         time_budget = _time_budget_report(item, collector, time_limit)
         if time_budget is not None:
@@ -3481,6 +3508,8 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
             limit, source = _other_budget(item, settings)
         time_limit = _time_budget(item)
         statement_limit = _time_budget(item, "max_statement_time")
+        if settings.time_budgets == "off":
+            time_limit = statement_limit = None
         route_budgets = _route_config(item, settings)
     except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
         record_error(exc, "start of the measurement")
@@ -3602,13 +3631,16 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
         # never reads do not apply.
         trackers = _Trackers()
     budget_texts: list[str] = []
+    time_texts: list[str] = []  # with queryguard_time_budgets = warn
     try:
         if other_error is None:
             # a test that fails with its own error has its budgets unjudged,
             # as any failing test
-            budget_texts = _budget_texts(
-                item, collector, limit, time_limit, source, statement_limit
-            )
+            budget_texts = _budget_texts(item, collector, limit, source)
+            time_texts = _time_texts(item, collector, time_limit, statement_limit)
+            if settings.time_budgets == "fail":
+                budget_texts.extend(time_texts)
+                time_texts = []
             budget_texts.extend(route_texts)
         parts, warn_texts = _results(
             item,
@@ -3618,6 +3650,7 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
             budget_texts,
             exempt,
             stopped=stopped,
+            time_texts=time_texts,
         )
     except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
         record_error(exc, "end of the measurement")
@@ -3643,7 +3676,7 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
         # the rest would have run: it goes under the N+1, not lost with the
         # report (one it would have gone over later is unknown).
         try:
-            for text in budget_texts:
+            for text in (*budget_texts, *time_texts):
                 add_to_strict_error(strict_error, text)
         except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
             record_error(exc, "budget of a test stopped by strict mode")
@@ -3941,15 +3974,17 @@ def _results(
     exempt: tuple[str, ...],
     *,
     stopped: bool = False,
+    time_texts: Sequence[str] = (),
 ) -> tuple[list[str], list[str]]:
     """(texts that fail the test, texts that only warn); the first wins when set.
 
-    ``budget_texts`` are the failures of the test's budgets (``_budget_texts``);
+    ``budget_texts`` are the failures of the test's budgets (``_budget_texts``),
+    ``time_texts`` the time budgets that only warn;
     ``stopped``: queryguard_strict stopped the test at a lazy load.
     """
     parts = list(budget_texts)
     fail_texts: list[str] = []
-    warn_texts: list[str] = []
+    warn_texts: list[str] = list(time_texts)
     if settings.mode != "off":
         sieve = blocks.Sieve()
         failing, warning = _analyse(item, collector, settings, trackers, sieve)

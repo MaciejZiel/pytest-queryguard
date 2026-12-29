@@ -19,6 +19,7 @@
 | `queryguard_unused_columns` | `off`, `warn`, `fail` | `off` | Experimental (exempt from the [deprecation policy](stability.md#experimental)). Reports a class whose rows a query loads with at least 8 columns when the test reads at most half of them, and suggests `load_only()` (kind `unused-columns`); `warn` only warns, `fail` fails the test in `fail` mode. See [docs/unused-columns.md](unused-columns.md). |
 | `queryguard_queryset_len` | `off`, `warn`, `fail` | `off` | Experimental (exempt from the [deprecation policy](stability.md#experimental)). Django only. Reports a queryset that `len()` or `bool()` (`if qs:`, `not qs`) in the application loads in full when its rows are never read, and suggests `.count()` or `.exists()` (kind `queryset-len`); `warn` only warns, `fail` fails the test in `fail` mode. See [Django](django.md#queryset-len-experimental). |
 | `queryguard_empty_growth` | `off`, `warn`, `fail` | `warn` | Since 1.3.0. What [`assert_queries_do_not_grow()`](recipes-query-count-scaling.md#when-no-statement-runs) does when no SQL statement ran at any size (a mock, a cache, a connection the plugin does not see) and the call passes no `allow_empty`: `warn` issues a `QueryGuardWarning`, `fail` raises `QueryBudgetExceeded`, `off` passes. `allow_empty=True` or `False` on a call wins over it. |
+| `queryguard_time_budgets` | `off`, `warn`, `fail` | `fail` | Since 1.6.0. What [`max_db_time`](budgets.md#time-budgets-with-max_db_time) and [`max_statement_time`](budgets.md#a-time-budget-per-statement-with-max_statement_time), as markers and as context managers, do when the time is over the limit: `fail` fails the test, `warn` issues a `QueryGuardWarning`, `off` does not judge them. Whatever `queryguard_mode` is; `max_queries` is not affected. |
 | `queryguard_fail_on` | kinds or `fnmatch` patterns, one per line | empty (no limit) | The finding kinds that fail a test in `fail` mode; the other kinds are reported as `QueryGuardWarning` and the test passes. For example `relationship-load` alone. Empty: every kind fails, except `cartesian-load`, `sync-in-async`, `unused-eager-load`, `unused-columns` and `queryset-len`, which fail only when their own option is `fail` (by default `cartesian-load` warns and the other four are off). A kind fails when `queryguard_mode` is `fail`, its own option (if it has one) is `fail`, and `queryguard_fail_on` is empty or matches it. Budgets always fail. |
 | `queryguard_column_load_threshold` | integer ≥ 2 | `5` | Number of different instances of one class that must load deferred or expired columns on their own to count as N+1. |
 | `queryguard_max_events` | integer ≥ 0 | `10000` | Statements (and relationship loads) stored per test for reports. Beyond it they are only counted, and the report says so. `0` stores everything. |
@@ -36,7 +37,7 @@
 
 Any invalid value stops pytest with a usage error.
 
-The options with a fixed set of values (`queryguard_mode`, `queryguard_scope`, `queryguard_test_code`, `queryguard_fixtures`, `queryguard_unused_eager_load`, `queryguard_unused_columns`, `queryguard_queryset_len`, `queryguard_cartesian_load`, `queryguard_sync_in_async`, `queryguard_hypopg`) and `--queryguard-mode` ignore case and surrounding spaces: `WARN`, `Warn` and `warn` mean the same.
+The options with a fixed set of values (`queryguard_mode`, `queryguard_scope`, `queryguard_test_code`, `queryguard_fixtures`, `queryguard_unused_eager_load`, `queryguard_unused_columns`, `queryguard_queryset_len`, `queryguard_cartesian_load`, `queryguard_sync_in_async`, `queryguard_empty_growth`, `queryguard_time_budgets`, `queryguard_hypopg`) and `--queryguard-mode` ignore case and surrounding spaces: `WARN`, `Warn` and `warn` mean the same.
 
 In `pyproject.toml`:
 
@@ -78,7 +79,8 @@ that uses it. Setting `queryguard_scope` and `queryguard_repeat_scope` (or
 
 The warning classes, `pytest_queryguard.QueryGuardWarning` for N+1 and
 missing indexes in `warn` mode (and for an `assert_queries_do_not_grow()`
-that recorded no statement, see `queryguard_empty_growth`),
+that recorded no statement, see `queryguard_empty_growth`, and for a time
+budget with `queryguard_time_budgets = warn`),
 `pytest_queryguard.QueryGuardInternalWarning` for an internal error and
 `pytest_queryguard.QueryGuardDeprecationWarning` for an option or name that a
 later release may remove (a `DeprecationWarning`, not a `QueryGuardWarning`),

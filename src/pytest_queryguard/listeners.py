@@ -4,7 +4,7 @@ import contextlib
 import re
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
@@ -647,8 +647,27 @@ def column_load_of(
         test_code=origin.test_code,
         call=origin.call,
         path=origin.path,
+        relationships=_refreshed_relationships(instance.mapper, only)
+        if user_refresh and only
+        else (),
     )
     return instance, load
+
+
+def _refreshed_relationships(
+    mapper: Any, names: Iterable[str]
+) -> tuple[tuple[str, bool], ...]:
+    """The relationships ``session.refresh(obj, names)`` loads, as (label, scalar);
+    empty when a column is among the names, except the primary key, which
+    SQLAlchemy adds to them."""
+    found = []
+    keys = {mapper.get_property_by_column(column).key for column in mapper.primary_key}
+    for name in sorted(set(names) - keys):
+        prop = mapper.relationships.get(name)
+        if prop is None:
+            return ()
+        found.append((f"{mapper.class_.__name__}.{name}", not prop.uselist))
+    return tuple(found)
 
 
 def _unselected_subclass_base(instance: Any, names: Any) -> tuple[str, bool] | None:

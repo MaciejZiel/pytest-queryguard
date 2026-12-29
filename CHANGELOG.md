@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `queryguard_time_budgets = warn` makes `max_db_time` and `max_statement_time`,
+  as markers and as context managers, issue a `QueryGuardWarning` instead of
+  failing the test, for machines whose speed varies; `off` does not judge them.
+  The default, `fail`, is as before, and `max_queries` always fails
+  ([#508](https://github.com/MaciejZiel/pytest-queryguard/issues/508)).
+
 ### Fixed
 
 - A write that does not start with `INSERT`, `UPDATE` or `DELETE` is no longer
@@ -42,6 +50,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is named like a verb (`WITH ..., delete AS (...) SELECT`) by its own verb, and
   a `MERGE` behind a `WITH` as `other`, as a plain `MERGE` is.
 - The `write-loop` rule counts the rows of MySQL's `VALUES ROW(...), ROW(...)`.
+- The fix that a finding suggests fits more loops. The same statement with the same
+  parameters says to run it once, not to use `IN (...)`; a count per day says to
+  count all the ranges in one query; a walk through a tree says that one loader
+  option covers one level; and Django's `aggregate(Sum(...))` per parent suggests
+  `annotate()` with that function.
+- Django's suggested `annotate(n=Count(...))` names a reverse relation as a lookup
+  does (`Count("book")`, not `Count("book_set")`, which Django rejects).
+- `session.refresh(obj, ["tags"])` in a loop, which async code uses to load a
+  relationship, gets the loader option as its fix
+  (`select(Product).options(selectinload(Product.tags))`), not a reload of the
+  instances.
 
 ## [1.5.0] - 2026-12-25
 

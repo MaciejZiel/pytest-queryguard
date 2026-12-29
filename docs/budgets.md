@@ -306,10 +306,33 @@ measured around each cursor call, so slow Python code in the test does not
 count. The failure shows the total and the slowest statements with the line
 that issued them. A `max_queries` failure shows the total database time and
 its three slowest statements too. Like `max_queries`, the budget fails
-whatever `queryguard_mode` is set to. In `record_queries()`, each `Query` has
+whatever `queryguard_mode` is set to; `queryguard_time_budgets` makes it
+[warn](#warn-instead-of-failing). In `record_queries()`, each `Query` has
 a `duration` (seconds), and the log has `db_time` and `slowest(n)`.
 `@pytest.mark.queryguard_max_db_time(0.25)` (since 0.8.0) is the same marker
 under the plugin's own prefix, chosen the same way as `queryguard_max_queries`.
+
+### Warn instead of failing
+
+Query counts are the same on every run; the time depends on the machine. When a
+limit that holds on your laptop fails on a loaded CI runner, let the time only
+warn there and keep `max_queries` as the hard limit (since 1.6.0):
+
+```bash
+pytest -o queryguard_time_budgets=warn
+```
+
+or for every run:
+
+```toml
+[tool.pytest.ini_options]
+queryguard_time_budgets = "warn"  # fail (default), warn or off
+```
+
+It applies to `max_db_time` and `max_statement_time`, as markers and as context
+managers. A test over its limit passes, with a `QueryGuardWarning` that has the
+same text as the failure. `off` does not judge the time at all. In a test that
+fails for another finding or budget, the failure shows the time too.
 
 ## A time budget per statement with `max_statement_time`
 
@@ -346,9 +369,9 @@ has finished by then. Past
 `queryguard_max_events` the slowest time still counts, but the statement may
 not be listed. The marker fails whatever `queryguard_mode` is set to;
 `@pytest.mark.queryguard_max_statement_time(0.5)` is the same marker under the
-plugin's own prefix. Like `max_db_time`, it has no ini option and no
-`QUERYGUARD` setting for the Django test runner, and the in-application mode
-does not apply it.
+plugin's own prefix. Like `max_db_time`, it has no ini option for a default
+limit and no `QUERYGUARD` setting for the Django test runner, and the
+in-application mode does not apply it.
 
 ## pytest-querycount and the `max_queries` marker
 

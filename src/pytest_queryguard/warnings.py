@@ -88,7 +88,8 @@ def warn_at_caller(warning: Warning) -> None:
 
     Frames of asyncio are passed over too: a coroutine run by
     ``asyncio.run()`` or in a task has the event loop as its caller, and the
-    line that ran the loop is the one to show.
+    line that ran the loop is the one to show. So are those of contextlib,
+    which calls the end of our ``with`` blocks.
     """
     # raised as an error (-W error), the failure shows the caller, not this
     __tracebackhide__ = True
@@ -105,7 +106,11 @@ def _internal(module: str) -> bool:
 
 
 def _skipped(module: str) -> bool:
-    return _internal(module) or module == "asyncio" or module.startswith("asyncio.")
+    return (
+        _internal(module)
+        or module in ("asyncio", "contextlib")
+        or module.startswith("asyncio.")
+    )
 
 
 def renamed(new_name: str, new: Any, old_name: str, old: Any) -> Any:
