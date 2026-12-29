@@ -48,7 +48,17 @@ def tables() -> Iterator[dict[str, Any]]:
             class Meta:
                 app_label = "library"
 
-        made = [Topic, Post, Mark]
+        class Card(models.Model):
+            post = models.OneToOneField(
+                Post, models.CASCADE, related_name="card", related_query_name="ticket"
+            )
+            text = models.TextField(default="t")
+            topic = models.ForeignKey(Topic, models.CASCADE, related_name="+")
+
+            class Meta:
+                app_label = "library"
+
+        made = [Topic, Post, Mark, Card]
         with connection.schema_editor() as editor:
             for model in made:
                 editor.create_model(model)
@@ -59,6 +69,7 @@ def tables() -> Iterator[dict[str, Any]]:
                 for _ in range(2):
                     post = Post.objects.create(topic=parent)
                     Mark.objects.create(post=post).topics.add(parent)
+                    Card.objects.create(post=post, topic=parent)
             yield {model.__name__: model for model in made}
         finally:
             with connection.schema_editor() as editor:
@@ -229,3 +240,27 @@ def test_the_suggested_prefetch_of_a_sliced_queryset_runs(
     posts = tables["Post"].objects.order_by("-pk")[:1]
     rows = eval(code, {**tables, "Prefetch": Prefetch, "posts": posts})
     assert {row.pk: row.latest for row in rows} == wanted
+
+
+@pytest.mark.parametrize("start", ["Post", "Mark", "selected"])
+def test_a_reverse_one_to_one_with_another_query_name_runs(
+    tables: dict[str, Any], start: str
+) -> None:
+    # select_related("card") is a FieldError there, prefetch_related("card") is not
+    if start == "Post":
+        rows, read = tables["Post"].objects.all(), lambda post: post.card.text
+    elif start == "Mark":
+        rows = tables["Mark"].objects.select_related("post")
+        read = lambda mark: mark.post.card.text
+    else:
+        rows = tables["Post"].objects.select_related("ticket")
+        read = lambda post: post.card.topic.parent_id
+    with measure() as collector:
+        wanted = [read(row) for row in rows]
+    messages = [make_finding(f).message for f in detections(collector)]
+    assert messages
+    for message in messages:
+        (snippet,) = re.findall(r"\w+\.objects\.\w+_related\(.*\)", message)
+        with measure() as collector:
+            assert [read(row) for row in eval(snippet, tables)] == wanted
+        assert detections(collector) == []

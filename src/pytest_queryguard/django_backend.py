@@ -1012,12 +1012,14 @@ def _related_origins(
         model, branch, caches, path = walk.pop()
         for name, below in branch.items():
             field = model._meta.get_field(name)
+            selectable = True
             if hasattr(field, "get_accessor_name"):  # a reverse relation
+                selectable = _selectable(field)
                 label = f"{model.__name__}.{field.get_accessor_name()}"
             else:
                 label = f"{model.__name__}.{field.name}"
             step_caches = (*caches, field.cache_name)
-            step_path = (*path, (label, True))
+            step_path = (*path, (label, selectable))
             found.append(
                 (
                     step_caches,
@@ -1427,15 +1429,18 @@ def _begin(event: RelationshipLoadEvent) -> None:
     raise strict
 
 
-def _prepare(label: Callable[[], str], instance: Any, scalar: bool) -> _Pending | None:
+def _prepare(
+    label: Callable[[], str], instance: Any, single: Callable[[], bool]
+) -> _Pending | None:
     """The pending load of a relation of ``instance``; None after a plugin error.
 
-    ``label`` and the scope are found inside the ``try``: a plugin error
+    ``label``, ``single`` (is it scalar) and the scope are found inside the ``try``: a plugin error
     there must not reach the attribute access.
     """
     try:
         origin = _origin_of(instance)
         name = label()
+        scalar = single()
         event, path = _relationship_event(
             name, instance, scalar, _scope(instance), origin
         )
@@ -1464,11 +1469,20 @@ def _forward_get_object(original: Callable[[Any, Any], Any]) -> Callable[..., An
             return original(self, instance)
         field = self.field
         pending = _prepare(
-            lambda: f"{field.model.__name__}.{field.name}", instance, True
+            lambda: f"{field.model.__name__}.{field.name}", instance, lambda: True
         )
         return _run_load(pending, lambda: original(self, instance))
 
     return get_object
+
+
+def _selectable(related: Any) -> bool:
+    """Whether select_related() takes the attribute of a reverse one-to-one.
+
+    It wants the ``related_query_name``; where that is another name, the relation
+    counts as not scalar, as a generic foreign key does: the fix is
+    prefetch_related(), which takes the attribute."""
+    return bool(related.get_accessor_name() == related.field.related_query_name())
 
 
 def _reverse_one_get(original: Callable[..., Any]) -> Callable[..., Any]:
@@ -1485,7 +1499,7 @@ def _reverse_one_get(original: Callable[..., Any]) -> Callable[..., Any]:
         pending = _prepare(
             lambda: f"{related.model.__name__}.{related.get_accessor_name()}",
             instance,
-            True,
+            lambda: _selectable(related),
         )
         return _run_load(pending, lambda: original(self, instance, cls))
 
@@ -1516,7 +1530,7 @@ def _generic_get(
         field.get_content_type(id=ct_id, using=db)
         # scalar False: the fix is prefetch_related, not select_related
         pending = _prepare(
-            lambda: f"{field.model.__name__}.{field.name}", instance, False
+            lambda: f"{field.model.__name__}.{field.name}", instance, lambda: False
         )
         return _run_load(pending, lambda: original(self, instance, cls))
 

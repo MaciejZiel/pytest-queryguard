@@ -70,6 +70,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Alembic snippet of the index advisor keeps the quotes of a column with a sort
   order (`sa.text('"createdAt" DESC')`). The migration failed for a name in mixed
   case or a reserved word.
+- Django's reverse one-to-one with a `related_query_name` of its own gets
+  `prefetch_related()` as its fix. The suggested `select_related()` raised a
+  `FieldError`.
 
 ## [1.5.0] - 2026-12-25
 
