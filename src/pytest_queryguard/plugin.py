@@ -33,6 +33,7 @@ from . import (
     fixture_setup,
     hypopg,
     indexes,
+    near,
     queryset_len,
     routes,
     sarif,
@@ -74,6 +75,7 @@ from .detectors import (
     SCOPES,
     Detection,
     RelationshipFinding,
+    RepeatFinding,
     detect,
     relationship_finding,
 )
@@ -87,6 +89,7 @@ from .errors import (
 from .events import CallSite, RelationshipLoadEvent, ScanEvent
 from .fileio import atomic_write_text
 from .findings import (
+    DOCS_URL,
     KIND_CARTESIAN_LOAD,
     KIND_COLUMN_LOAD,
     KIND_MISSING_INDEX,
@@ -174,6 +177,8 @@ _outer_track_calls = pytest.StashKey[bool]()
 _test_code = pytest.StashKey[TestCode]()
 _settings = pytest.StashKey["_Settings"]()
 _report = pytest.StashKey[list[tuple[str, int]]]()
+# only with --queryguard-report
+_near_misses = pytest.StashKey[near.NearMisses]()
 _index_notes = pytest.StashKey["_IndexNotes"]()
 _REPORT_SIZE = 10
 # Statements and relationship loads stored per test; generous, a test that
@@ -1080,6 +1085,34 @@ def _baseline_path(config: pytest.Config) -> Path | None:
     return Path(config.rootpath, raw.strip()) if raw.strip() else None
 
 
+def _baseline_configured(config: pytest.Config, written: Path) -> bool:
+    """Whether a plain ``pytest`` reads ``written``: by the ini option or addopts,
+    not by a ``-o`` of this run."""
+    prefix = "queryguard_baseline="
+    ini = flag = None
+    overrides = config.getoption("override_ini", None) or ()
+    if not any(str(one).startswith(prefix) for one in overrides):
+        try:
+            ini = config.getini("queryguard_baseline")
+        except _INI_ERRORS:
+            ini = None  # not a path: the next run stops at it
+    args = [str(arg) for arg in config.getini("addopts")]
+    for at, arg in enumerate(args):
+        if arg == "--queryguard-baseline":
+            flag = "".join(args[at + 1 : at + 2])
+        elif arg.startswith("--queryguard-baseline="):
+            flag = arg.partition("=")[2]
+        elif arg.removeprefix("--override-ini=").removeprefix("-o").startswith(prefix):
+            ini = arg.partition(prefix)[2]
+    if flag is not None:
+        path = Path(config.invocation_params.dir, flag.strip())
+    elif isinstance(ini, str) and ini.strip():
+        path = Path(config.rootpath, ini.strip())
+    else:
+        return False
+    return path.resolve() == written.resolve()
+
+
 def _budgets_path(config: pytest.Config) -> Path | None:
     path = _output_path(config, "queryguard_budgets", "--queryguard-budgets")
     if path is not None:
@@ -1391,6 +1424,7 @@ def _configure(config: pytest.Config) -> None:
     )
     if config.getoption("queryguard_report"):
         config.stash[_report] = []
+        config.stash[_near_misses] = {}
     if settings.mode != "off":
         install()
         if settings.fixtures != "off":
@@ -1680,6 +1714,10 @@ def _analyse(
             findings = _drop_ignored(
                 item, settings, findings, marker_rules, later=setup is not None
             )
+        if _near_misses in item.config.stash:
+            # only extra lines of the report: an error must not cost the findings
+            with contextlib.suppress(Exception):
+                _note_near_misses(item, collector, settings, marker_rules)
         if settings.test_code == "off":
             findings = _leave_out_test_code(
                 settings, findings, item.nodeid, counted=setup is None
@@ -1706,6 +1744,39 @@ def _analyse(
     except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
         record_error(exc, "N+1 analysis")
         return None, None
+
+
+def _note_near_misses(
+    item: pytest.Item,
+    collector: QueryCollector,
+    settings: _Settings,
+    marker_rules: tuple[IgnoreRule, ...],
+) -> None:
+    """What the small-repeat rule would find with the lowest limit, less what
+    the test's own limits already find, reported or left out."""
+    limit = settings.small_repeat or settings.repeat
+    # with events dropped (max_events) the runs are not all there to count
+    if limit <= near.SMALLEST or collector.truncated:
+        return
+    side = None if settings.test_code == "fail" else False
+    found = {
+        d.sql
+        for d in _detect(collector, settings, None, side)
+        if isinstance(d, RepeatFinding)
+    }
+    short = [
+        d
+        for d in _detect(
+            collector, settings, blocks.Sieve(), side, small_repeat=near.SMALLEST
+        )
+        if isinstance(d, RepeatFinding) and not d.driven and d.sql not in found
+    ]
+    if not short:
+        return
+    findings = make_findings(short, cwd=item.config.rootpath)
+    findings = apply_rules(findings, (*settings.ignore, *marker_rules))[0]
+    findings = baselines.split(findings, settings.baseline or frozenset())[0]
+    near.add_findings(item.config.stash[_near_misses], findings, item.nodeid)
 
 
 def _analyse_fixtures(
@@ -1884,14 +1955,18 @@ def _detect(
     settings: _Settings,
     sieve: blocks.Sieve | None,
     test_code: bool | None,
+    *,
+    small_repeat: int | None = None,
 ) -> list[Detection]:
-    """The count rules' findings: see ``detect`` for ``test_code``."""
+    """The count rules' findings: see ``detect`` for ``test_code``.
+
+    ``small_repeat`` replaces the configured small-repeat threshold."""
     return detect(
         collector,
         relationship_threshold=settings.relationship,
         repeat_threshold=settings.repeat,
         column_load_threshold=settings.column_load,
-        small_repeat_threshold=settings.small_repeat,
+        small_repeat_threshold=small_repeat or settings.small_repeat,
         write_loop_threshold=settings.write_loop,
         scope=settings.repeat_scope,
         sieve=sieve,
@@ -2475,6 +2550,32 @@ def _write_report(
     heaviest = sorted(counts, key=lambda entry: (-entry[1], entry[0]))
     for nodeid, count in heaviest[:_REPORT_SIZE]:
         terminalreporter.write_line(f"{count:>5}  {nodeid}")
+    unseen = sum(count == 0 for _, count in counts)
+    if unseen:
+        tests = "test" if len(counts) == 1 else "tests"
+        terminalreporter.write_line(
+            f"{unseen} of {len(counts)} {tests} ran no statement in the test body "
+            "that the plugin can see"
+        )
+        terminalreporter.write_line(
+            f"a finding you expected is missing? {DOCS_URL}faq.html"
+            "#why-was-nothing-reported-for-my-test"
+        )
+
+    def reported(label: str, file: str, function: str) -> bool:
+        group = settings.groups.get((KIND_REPEAT, label))
+        if group is not None and (file, function or None) in group.sites:
+            return True
+        # a baselined finding, or one that this run writes to the baseline
+        identity = (KIND_REPEAT, label, file, function or None)
+        return baselines.portable(identity) in settings.seen
+
+    for line in near.lines(
+        terminalreporter.config.stash.get(_near_misses, {}),
+        settings.small_repeat or settings.repeat,
+        reported,
+    ):
+        terminalreporter.write_line(line)
 
 
 def _write_index_notes(
@@ -2617,6 +2718,9 @@ def pytest_testnodedown(node: Any, error: object) -> None:
                 if str(nodeid) not in known:
                     known.add(str(nodeid))
                     counts.append((str(nodeid), int(count)))
+            near.merge_wire(
+                node.config.stash[_near_misses], output.get("queryguard_near", [])
+            )
         except Exception as exc:  # noqa: BLE001  # a plugin bug must never break the user suite
             settings.report_incomplete = True
             record_error(exc, "merging the results of a pytest-xdist worker")
@@ -2873,6 +2977,7 @@ def pytest_sessionfinish(
             counts = config.stash.get(_report, None)
             if counts is not None:
                 output["queryguard_report"] = [list(entry) for entry in counts]
+                output["queryguard_near"] = near.to_wire(config.stash[_near_misses])
                 output["queryguard_report_incomplete"] = internal_error() is not None
             if settings.patch_path is not None:
                 output["queryguard_fixes"] = [
@@ -3291,6 +3396,14 @@ def _write_baseline_summary(
         elif settings.baseline_written is not None:
             terminalreporter.write_sep("=", "queryguard: baseline updated")
             terminalreporter.write_line(settings.baseline_written)
+            if settings.baseline_path is not None and not _baseline_configured(
+                terminalreporter.config, settings.baseline_path
+            ):
+                shown = _shown(settings.baseline_path, settings.rootpath)
+                terminalreporter.write_line(
+                    "the next run needs the file too: set queryguard_baseline to "
+                    f"{shown} in the pytest configuration"
+                )
             if settings.baseline_previous_error is not None:
                 terminalreporter.write_line(
                     f"replaced an unusable file ({settings.baseline_previous_error})"

@@ -17,7 +17,8 @@ experimental: its findings follow the
 
 ## Example
 
-A model with a foreign key:
+To run it in an empty directory, make the project as in
+[Django: Getting started](django.md#getting-started). A model with a foreign key:
 
 ```python
 # library/models.py

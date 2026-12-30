@@ -277,6 +277,37 @@ def test_update_writes_the_findings_and_the_run_passes(
     }
 
 
+KEEP_USING = (
+    "the next run needs the file too: set queryguard_baseline to "
+    "qg.json in the pytest configuration"
+)
+
+
+def test_an_update_by_the_flag_says_how_to_keep_using_the_file(
+    project: pytest.Pytester,
+) -> None:
+    project.makepyfile(test_a=ONE_LOOP)
+    flags = ("--queryguard-baseline=qg.json", "--queryguard-update-baseline")
+    result = project.runpytest(*flags)
+    result.stdout.fnmatch_lines(["*1 entry (1 added, 0 removed)", KEEP_USING])
+    # what the line says is what makes the next plain run pass
+    project.runpytest().assert_outcomes(failed=1)
+    project.makeini("[pytest]\nqueryguard_baseline = qg.json\n")
+    project.runpytest().assert_outcomes(passed=1)
+    result = project.runpytest("--queryguard-update-baseline")
+    result.stdout.no_fnmatch_line("*needs the file too*")
+
+
+def test_an_update_by_the_flag_in_addopts_needs_no_such_line(
+    project: pytest.Pytester,
+) -> None:
+    project.makepyfile(test_a=ONE_LOOP)
+    project.makeini("[pytest]\naddopts = --queryguard-baseline=qg.json\n")
+    result = project.runpytest("--queryguard-update-baseline")
+    result.stdout.fnmatch_lines(["*1 entry (1 added, 0 removed)"])
+    result.stdout.no_fnmatch_line("*needs the file too*")
+
+
 def test_a_baselined_finding_does_not_fail(project: pytest.Pytester) -> None:
     project.makepyfile(test_a=ONE_LOOP)
     project.runpytest("--queryguard-baseline=qg.json", "--queryguard-update-baseline")
@@ -849,3 +880,45 @@ def test_prune_keeps_the_file_when_a_test_did_not_pass(
     assert result.ret == pytest.ExitCode.OK
     result.stdout.fnmatch_lines(["*not pruned: 1 test was skipped or marked xfail*"])
     assert (project.path / "qg.json").read_text() == before
+
+
+@pytest.mark.parametrize(
+    ("ini", "options"),
+    [
+        # another file is configured, a one-off -o, and a value of a wrong type
+        ('queryguard_baseline = "old.json"', ["--queryguard-baseline=qg.json"]),
+        ("", ["-o", "queryguard_baseline=qg.json"]),
+        (
+            'addopts = "--queryguard-baseline=old.json"',
+            ["--queryguard-baseline=qg.json"],
+        ),
+        ('queryguard_baseline = ["a"]', ["--queryguard-baseline=qg.json"]),
+    ],
+)
+def test_update_says_when_the_next_run_reads_another_file(
+    project: pytest.Pytester, ini: str, options: list[str]
+) -> None:
+    project.makepyprojecttoml(f"[tool.pytest.ini_options]\n{ini}\n")
+    project.makepyfile(test_a=TWO_LOOPS)
+    result = project.runpytest(*options, "--queryguard-update-baseline")
+    result.stdout.fnmatch_lines(["the next run needs the file too:*qg.json*"])
+    assert "after an error" not in result.stdout.str() + result.stderr.str()
+
+
+@pytest.mark.parametrize(
+    "ini",
+    [
+        'queryguard_baseline = "./qg.json"',
+        'addopts = "--queryguard-baseline qg.json"',
+        'addopts = "-o queryguard_baseline=qg.json"',
+    ],
+)
+def test_update_is_silent_when_the_next_run_reads_the_file(
+    project: pytest.Pytester, ini: str
+) -> None:
+    project.makepyprojecttoml(f"[tool.pytest.ini_options]\n{ini}\n")
+    project.makepyfile(test_a=TWO_LOOPS)
+    result = project.runpytest(
+        "--queryguard-baseline=qg.json", "--queryguard-update-baseline"
+    )
+    result.stdout.no_fnmatch_line("the next run needs the file too*")

@@ -6,6 +6,7 @@ Demonstrates how `pytest-queryguard` detects Django N+1 queries and how
 Run from this directory:
 
 ```bash
+pip install "pytest-queryguard[django]" pytest-django
 pytest -q tests/test_orders.py
 pytest -q tests/test_orders_fixed.py
 ```

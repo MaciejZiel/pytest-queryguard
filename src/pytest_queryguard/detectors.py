@@ -1481,7 +1481,10 @@ def _small_repeat_findings(
                 }
                 if len(sites) != 1 or None in sites:
                     continue
-                runs = {(_WS.sub(" ", s.sql), repr(s.parameters)) for s in stmts}
+                try:
+                    runs = {(_WS.sub(" ", s.sql), repr(s.parameters)) for s in stmts}
+                except Exception:  # noqa: BLE001  # a parameter without a repr: unknown
+                    runs = set()
                 if len(runs) != len(stmts):
                     continue
             if drive and _driven(stmts):

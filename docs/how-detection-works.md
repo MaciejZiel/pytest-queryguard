@@ -74,7 +74,8 @@ One relationship (for example `Order.customer`) is lazy-loaded for at least
 `queryguard_relationship_threshold` (default 2) different parent objects
 that one query line loaded (see "Where the parents were loaded" below).
 The label is the relationship. The hint is `joinedload` for a many-to-one or
-one-to-one relationship and `selectinload` for a collection. The rule counts
+one-to-one relationship and `selectinload` for a collection; [Fix it](when-a-test-fails.md#3-fix-it)
+shows where it goes and its import. The rule counts
 distinct parent objects, not statements, so it is independent of how
 SQLAlchemy batches the loads.
 
@@ -217,7 +218,8 @@ statement whose first column is `COUNT`, `SUM`, `AVG`, `MIN` or `MAX`, also
 inside `COALESCE`, `CAST` or `ROUND`
 (`obj.children.count()` or `session.scalar(select(func.count())...)` per item)
 is computed for every item in one grouped query instead: `GROUP BY` the column
-it filters on, a `column_property`, or Django's `annotate(n=Count(...))`.
+it filters on, a `column_property`, or Django's `annotate(n=Count(...))`
+(`from django.db.models import Count`).
 The same aggregate over the whole table (no `WHERE`, the same parameters each
 time) is run once before the loop.
 A query for the first rows of one key (`WHERE user_id = ? ORDER BY day DESC
@@ -561,7 +563,7 @@ id order:
 
 ```
 ============================ queryguard: test code =============================
-422 N+1 findings in test code left out (299 tests): the statements ran only in test modules, conftest.py, factories, helpers under tests/ and the libraries they called, or once per line in each call that a loop of the test made into the application.
+422 N+1 findings in test code left out (299 tests): the loop is in a test module, conftest.py, a factory or a helper under tests/, not in the application.
 To see them: pytest -o queryguard_test_code=warn, or set queryguard_test_code = warn (or fail) in the pytest configuration.
 Why: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#test-code
   tests/test_accounts.py::test_create_account

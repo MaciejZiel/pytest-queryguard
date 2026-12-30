@@ -24,6 +24,25 @@ It needs Django 5.2, 6.0 or 6.1 and works next to
 import. A project that already runs its tests with pytest-django is checked
 from the next run on.
 
+To try the example below in an empty directory, make a project first:
+
+```bash
+django-admin startproject mysite .
+python manage.py startapp library
+```
+
+add `"library"` to `INSTALLED_APPS` in `mysite/settings.py`, and name the
+settings in `pytest.ini`:
+
+```ini
+[pytest]
+DJANGO_SETTINGS_MODULE = mysite.settings
+```
+
+Then create the three files, and run `python manage.py makemigrations library`
+(without a migration the test stops at `no such table: library_author`) and
+`pytest`.
+
 A model with a foreign key:
 
 ```python

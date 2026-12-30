@@ -118,6 +118,7 @@ $ pytest -q --deselect tests/test_orders.py::test_rename_customers \
 ========================= queryguard: baseline updated =========================
 queryguard-baseline.json: 2 entries (2 added, 0 removed)
 this run did not cover the whole suite: entries of tests that did not run are kept (none here)
+the next run needs the file too: set queryguard_baseline to queryguard-baseline.json in the pytest configuration
 2 passed, 1 deselected in 0.05s
 ```
 

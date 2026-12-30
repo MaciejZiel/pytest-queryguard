@@ -925,3 +925,46 @@ def test_async_code_called_from_a_sync_test(project: pytest.Pytester) -> None:
             "FAILED*test_loop_in_the_application_twice -*",
         ]
     )
+
+
+NEAR = """
+import pytest
+from tests.django_project.library.models import Author
+from tests.django_project.library.seed import seed
+
+import near_views
+
+
+@pytest.fixture
+def seeded(db):
+    seed()
+
+
+def test_three(seeded):
+    ids = list(Author.objects.values_list("pk", flat=True)[:3])
+    assert len(near_views.names(ids)) == 3
+"""
+
+NEAR_VIEWS = """
+from tests.django_project.library.models import Author
+
+
+def names(ids):
+    return [Author.objects.get(pk=i).name for i in ids]
+"""
+
+
+def test_the_report_names_a_loop_below_the_limit(
+    project: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PYTEST_ADDOPTS", INNER_ADDOPTS)
+    monkeypatch.syspath_prepend(project.path)
+    project.makepyfile(test_near=NEAR, near_views=NEAR_VIEWS)
+    result = _run(project, "test_near.py", "--queryguard-report")
+    result.assert_outcomes(passed=1)
+    result.stdout.fnmatch_lines(
+        [
+            "possible loops with too few runs to be reported *",
+            "  3 runs at near_views.py:5 in names, below the limit of 5  *::test_three)",
+        ]
+    )

@@ -26,6 +26,18 @@ The run writes the file and does not fail on findings. Budgets
 fails on this run and is never recorded, so fix the code or raise the budget.
 Run the whole suite to create the file, and again to prune it. Commit the file.
 
+Then turn it on in `pyproject.toml`; without this the next run fails on the same
+findings again:
+
+```toml
+[tool.pytest.ini_options]
+queryguard_baseline = "queryguard-baseline.json"
+```
+
+or `--queryguard-baseline=PATH` on the command line, which wins over the ini
+option. The ini path is relative to pytest's rootdir, the command-line path to
+the directory pytest was started from.
+
 ### Partial runs
 
 An update run is either full or partial, and only a full run removes every
@@ -79,17 +91,6 @@ all. A collection error counts also when the run goes on, with
 `--continue-on-collection-errors` or under pytest-xdist: the tests of the
 module that did not collect never ran, and a rewrite would drop their
 entries. Fix the module, then update.
-
-Then turn it on for everyone, in `pyproject.toml`:
-
-```toml
-[tool.pytest.ini_options]
-queryguard_baseline = "queryguard-baseline.json"
-```
-
-or `--queryguard-baseline=PATH` on the command line, which wins over the ini
-option. The ini path is relative to pytest's rootdir, the command-line path to
-the directory pytest was started from.
 
 ## What an entry is
 

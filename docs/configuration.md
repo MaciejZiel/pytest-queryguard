@@ -111,7 +111,7 @@ Command-line options:
 | Option | Meaning |
 |---|---|
 | `--queryguard-mode=fail\|warn\|off` | Overrides `queryguard_mode` for this run. |
-| `--queryguard-report` | Prints the 10 tests with the most queries at the end of the session (tests with equal counts by node id). |
+| `--queryguard-report` | Prints the 10 tests with the most queries at the end of the session (tests with equal counts by node id), then up to 10 places where one statement ran with different parameters, too few times to be reported: what `queryguard_small_repeat_threshold = 2` would report. |
 | `--queryguard-baseline=PATH` | Baseline file for this run; overrides `queryguard_baseline`. |
 | `--queryguard-sarif=PATH` | Writes the findings of this run to `PATH` as SARIF 2.1.0. |
 | `--queryguard-codequality=PATH` | Since 1.3.0. Writes the findings of this run to `PATH` as a GitLab Code Quality report. See [CI](ci.md#gitlab-code-quality). |
