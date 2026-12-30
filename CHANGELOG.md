@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-30
+
 ### Added
 
 - `queryguard_time_budgets = warn` makes `max_db_time` and `max_statement_time`,
@@ -63,7 +65,8 @@ What is reported:
   like a verb (`WITH ..., delete AS (...) SELECT`) counts by its own verb, and a
   `MERGE` behind a `WITH` as `other`, as a plain `MERGE` does.
 
-The fix that a finding suggests:
+The fix that a finding suggests. Each line names the case and what the report says
+now:
 
 - The same query with the same parameters: run it once and reuse the result. An
   aggregate whose parameters differ (in `JOIN ... ON` or `HAVING`) no longer gets
@@ -71,15 +74,15 @@ The fix that a finding suggests:
 - The first rows of one key per item (`WHERE user_id = ? ORDER BY day DESC LIMIT
   1`): `row_number()`, when the models show that the column is not unique. `WHERE
   user_id IN (...)`, suggested before, fetches every row of every key.
+- The same for a key that no model has, as in raw SQL on an unmapped table: the
+  query with `row_number()` is written in SQL, with the names of the statement. For a `LIMIT`
+  above 1 or with an `OFFSET` the text says which numbers to keep.
 - An aggregate with a default per item (`coalesce(sum(total), 0)`, also in `CAST` or
   `round()`): one grouped query, as for a plain `sum()`. `WHERE user_id IN (...)`,
   suggested before, gives one total for all the items.
 - A column with `onupdate=func.now()` read after each flush: `eager_defaults` is
   named too, with which the `UPDATE` returns it. The report blamed only the query
   or an `expire()`.
-- The same for a key that no model has, as in raw SQL on an unmapped table: the
-  window query is written in SQL, with the names of the statement. For a `LIMIT`
-  above 1 or with an `OFFSET` the text says which numbers to keep.
 - Statements for which the suggested query gave other rows than the loop: `GROUP
   BY` on another column than the key (one `IN (...)` added up all the keys), a sum
   or another aggregate of a range, a count of at most `LIMIT` rows, and
@@ -3996,7 +3999,8 @@ First release.
 - An internal error disables the plugin with a single warning instead of
   failing the test suite.
 
-[Unreleased]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/MaciejZiel/pytest-queryguard/compare/v1.2.1...v1.3.0

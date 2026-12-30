@@ -16,6 +16,7 @@ queryguard: N+1 detected
 
   Order.customer was lazy-loaded 50 times
   first at app/orders.py:10 in list_orders
+    called from tests/test_orders.py:7 in test_list_orders
   parents loaded at app/orders.py:9 in list_orders
   kind: relationship-load  label: Order.customer
   docs: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#relationship-load
@@ -29,7 +30,7 @@ pip install pytest-queryguard
 ```
 
 It is on by default: there is nothing to import or configure. These pages
-describe 1.5.0, see [Getting started](getting-started.md#install). If pytest
+describe 1.6.0, see [Getting started](getting-started.md#install). If pytest
 does not know an option, check the [changelog](../CHANGELOG.md) for the
 release that added it.
 
@@ -53,7 +54,7 @@ release that added it.
 
 What it does not do (ORMs other than SQLAlchemy and [Django](django.md)) and where other tools are ahead:
 [Comparison with other tools](comparison.md) and [Limitations](limitations.md).
-How often it is right, on a corpus of 283 scenarios: [Accuracy](accuracy.md).
+How often it is right, on a corpus of 284 scenarios: [Accuracy](accuracy.md).
 Coming from another tool: [nplusone](migrating-from-nplusone.md),
 [queryspy](migrating-from-queryspy.md), [django-zeal](migrating-from-zeal.md).
 
