@@ -4,7 +4,7 @@ import functools
 import itertools
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, TypeGuard, TypeVar
 
 from .blocks import IgnoreBlock, Sieve, covering
@@ -203,6 +203,9 @@ class RepeatFinding:
     # answers anew: nothing to fetch with IN (...).
     same: bool = False
     constant: bool = False  # the same text and parameters, whatever they call
+    # Where the runs differ (_changing), for the text of the fix alone: never a
+    # value, and no part of what identifies the finding.
+    changing: tuple[str, ...] | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1480,6 +1483,7 @@ def _small_repeat_findings(
                     driven,
                     _shared(s.through for s in best),
                     _shared(s.through_lookup for s in best),
+                    changing=_changing(best),
                 )
             )
     return sorted(found, key=lambda f: -f.count)
@@ -1552,6 +1556,7 @@ def _repeat_findings(
                 _shared(s.through_lookup for s in best),
                 _same_question(best),
                 _constant(best),
+                _changing(best),
             )
         )
     return sorted(found, key=lambda f: -f.count), hidden
@@ -1590,6 +1595,81 @@ def _constant(stmts: Sequence[StatementEvent]) -> bool:
         return all(repr(s.parameters) == parameters for s in stmts)
     except Exception:  # noqa: BLE001  # a parameter without a repr: unknown
         return False
+
+
+# A value in the statement text: a literal, or a parameter as _BIND reads it.
+_SLOT = re.compile(
+    rf"(?P<comment>--|/\*)|`[^`]*`|{_BIND.pattern}|(?P<number>{_NUMBER.pattern})",
+    re.IGNORECASE,
+)
+_WHERE = re.compile(r"\bWHERE\b", re.IGNORECASE)
+# The column of ``column = value``, searched on the text before the value.
+_BEFORE_VALUE = re.compile(rf"""([\w."`]+)\s*=\s*{_CAST_OPEN}-?$""", re.IGNORECASE)
+
+
+def _changing(stmts: Sequence[StatementEvent]) -> tuple[str, ...] | None:
+    """What the values that differ between the runs are compared with: the column
+    of ``column = value``, "" for any other place, "?" ahead of the first WHERE.
+    None when it is not known.
+
+    By place in the text, so a parameter used twice counts twice. Reads every
+    run, so it is asked for a finding only.
+    """
+    sql = stmts[0].sql
+    slots = _slots(sql)
+    if slots is None or _IN_LIST.search(sql):
+        return None
+    changed: set[int] = set()
+    try:
+        first = _values(stmts[0])
+        for stmt in stmts:
+            values = _values(stmt)
+            if values != first:
+                pairs = enumerate(zip(first, values, strict=True))
+                changed.update(i for i, (a, b) in pairs if a != b)
+    except Exception:  # noqa: BLE001  # a value that is missing or has no repr
+        return None
+    where = _WHERE.search(sql)
+    places = []
+    for start in (slots[i][0] for i in sorted(changed)):
+        column = _BEFORE_VALUE.search(sql[max(0, start - 200) : start])
+        if where is not None and start < where.start():
+            places.append("?")
+        else:
+            places.append(column[1] if column else "")
+    return tuple(places)
+
+
+@functools.lru_cache(maxsize=512)
+def _slots(sql: str) -> tuple[tuple[int, object, str], ...] | None:
+    """Where each value stands in the text, with the key of a parameter
+    (``_value``) or the text of a literal; None with a comment, which may hold
+    one."""
+    found: list[tuple[int, object, str]] = []
+    position = 0
+    for m in _SLOT.finditer(sql):
+        if m["comment"]:
+            return None
+        key: object = m["name"] or m["colon"]
+        if m["pos"]:
+            key, position = position, position + 1
+        elif m["num"]:
+            key = int(m["num"]) - 1
+        elif key is None and not (m["number"] or m[0].startswith("'")):
+            continue  # a quoted name
+        found.append((m.start(), key, m[0]))
+    return tuple(found)
+
+
+def _values(stmt: StatementEvent) -> list[str]:
+    """Each value of one run, as its repr or its text."""
+    values = []
+    for _, key, literal in _slots(stmt.sql) or ():
+        value = literal if key is None else _value(stmt.parameters, key)
+        if value is _MISSING:
+            raise LookupError
+        values.append(repr(value))
+    return values
 
 
 def detect(

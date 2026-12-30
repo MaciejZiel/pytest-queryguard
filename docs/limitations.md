@@ -211,10 +211,11 @@
   `do_orm_execute` listener of your own the plugin changes nothing, because
   your listener triggers the same issue without the plugin. Upgrade to
   SQLAlchemy 2.0.50 or later to remove the cause.
-- The fix for a repeated statement names the key column only when the statement
-  has one condition, a column against one parameter. A cast of the column
-  (`WHERE id::text = %s`) and a join condition in `WHERE` (`FROM a, b WHERE a.id =
-  b.a_id AND b.x = %s`) keep the general text.
+- The fix for a repeated statement names the key column only when the value of one
+  `column = value` differs between the runs and nothing else does. A cast of the
+  column (`WHERE id::text = %s`), an `OR` or a function in the `WHERE`, a comment
+  in a statement with more than one condition, and two values that change together
+  keep the general text.
 - A finding names mapped classes without their module. Where the names of two
   classes would mix (a chain through `shop.Order` and `billing.Order`), it names
   only the class of the relationship, or none; `queryguard lint` still writes the

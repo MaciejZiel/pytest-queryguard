@@ -4,9 +4,11 @@ server when one is configured."""
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import os
 import re
+import textwrap
 from collections.abc import Iterator
 from typing import Any
 
@@ -21,7 +23,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, aliased, mapped_column
 from sqlalchemy.pool import StaticPool
 
 from pytest_queryguard import (
@@ -30,7 +32,9 @@ from pytest_queryguard import (
     keys,
     record_queries,
 )
-from pytest_queryguard.detectors import detect
+from pytest_queryguard.collector import QueryCollector
+from pytest_queryguard.detectors import RepeatFinding, detect
+from pytest_queryguard.events import StatementEvent
 from pytest_queryguard.messages import make_finding
 
 # the tests run the N+1s they ask about
@@ -97,13 +101,19 @@ def db(request: pytest.FixtureRequest) -> Iterator[Connection]:
     engine.dispose()
 
 
-def _advice(connection: Connection, sql: str) -> tuple[str, dict[int, list[Any]]]:
-    """The fix for a loop over the keys, and the rows each run gave."""
+def _advice(
+    connection: Connection, sql: str, literal: bool = False
+) -> tuple[str, dict[int, list[Any]]]:
+    """The fix for a loop over the keys, and the rows each run gave. ``literal``:
+    the key is written into the text."""
     found = {}
     with record_queries() as log:
         for key in KEYS:
             values = {"v": key, "w": key + 9} if ":w" in sql else {"v": key}
-            result = connection.execute(text(sql), values)
+            if literal:
+                result = connection.execute(text(sql.replace(":v", str(key))))
+            else:
+                result = connection.execute(text(sql), values)
             found[key] = [tuple(r) for r in result] if result.returns_rows else []
     (finding,) = detect(
         log._collector,
@@ -268,6 +278,7 @@ def _advice_on_sqlite(sql: str) -> tuple[str, dict[int, list[Any]]]:
         ("status, COUNT(*)", "GROUP BY status"),
         ("SUM(score)", "GROUP BY status"),
         ("day, SUM(score)", "GROUP BY day ORDER BY SUM(score) DESC"),
+        ("day, SUM(score)", "GROUP BY day HAVING SUM(score) > 3"),
         ("status, COUNT(*)", "GROUP BY status ORDER BY COUNT(*) DESC, status LIMIT 1"),
     ],
 )
@@ -476,8 +487,24 @@ def test_the_group_of_another_table_is_another_column(db: Connection) -> None:
 def test_no_range_snippet_that_leaves_something_out(
     db: Connection, columns: str
 ) -> None:
-    fix, _ = _ranges(db, f"SELECT {columns} FROM raw_post WHERE day > :v")
+    sql = f"SELECT {columns} FROM raw_post WHERE day >= :v AND day < :w"
+    fix, _ = _ranges(db, sql)
     assert "for condition in ranges" not in fix
+    assert "grouped by the column" not in fix
+    assert "one set of columns for each" in fix
+    # followed on SQL, for columns of one argument
+    inside = re.sub(
+        r"\((DISTINCT )?(\*|score(?: \* 2)?)\)",
+        lambda m: (
+            f"({m[1] or ''}CASE WHEN day >= {{0}} AND day < {{0}} + 9 "
+            f"THEN {'1' if m[2] == '*' else m[2]} END)"
+        ),
+        columns,
+    )
+    single = [db.execute(text(sql), {"v": k, "w": k + 9}).one() for k in KEYS]
+    sets = ", ".join(inside.format(key) for key in KEYS)
+    row = db.execute(text(f"SELECT {sets} FROM raw_post")).one()
+    assert list(row) == [value for one in single for value in one]
 
 
 @pytest.mark.parametrize("known", [True, False])
@@ -622,3 +649,249 @@ def test_the_growth_check_gives_the_same_fix(
         assert_queries_do_not_grow(write, sizes=(1, 3))
     assert expected in str(failure.value)
     assert "add_all" not in str(failure.value)
+
+
+KEEP = "(the key is {}: keep the other conditions of the WHERE)"
+
+
+@pytest.mark.parametrize("literal", [False, True])
+@pytest.mark.parametrize(
+    "where",
+    [
+        "p.author_id = :v AND p.status = 'live'",
+        "p.status = 'live' AND p.day > 3 AND p.author_id = :v",
+        "(p.author_id = :v AND p.score IS NOT NULL AND p.title LIKE 't%')",
+    ],
+)
+@pytest.mark.parametrize("end", ["", "ORDER BY p.day DESC LIMIT 1", "LIMIT 40"])
+def test_the_key_among_several_conditions(
+    db: Connection, where: str, end: str, literal: bool
+) -> None:
+    sql = f"SELECT p.title, p.day FROM raw_post p WHERE {where} {end}".strip()
+    fix, wanted = _advice(db, sql, literal)
+    assert KEEP.format("p.author_id") in fix
+    assert "live" not in fix
+    many = where.replace("= :v", "IN (1,2,3,4,5,6)")
+    if "ORDER" in end:
+        code = _numbered(fix, "p.author_id, p.title, p.day", "raw_post p", "rn <= 1")
+        code = code.replace("p.author_id IN (1, 2, 3, 4, 5, 6)", many)
+        assert code.count("IN (") == 1
+    else:
+        assert "WHERE p.author_id IN (...) with every value" in fix
+        code = f"SELECT p.author_id, p.title, p.day FROM raw_post p WHERE {many}"
+    found = _by_key(db.execute(text(code)))
+    assert {k: sorted(v) for k, v in found.items()} == {
+        k: sorted(v) for k, v in wanted.items()
+    }
+    assert any(wanted.values())
+
+
+@pytest.mark.parametrize("column", ["COUNT(*)", "COALESCE(SUM(score), 0)"])
+def test_the_key_of_an_aggregate_among_several_conditions(
+    db: Connection, column: str
+) -> None:
+    where = "author_id = :v AND status = 'live'"
+    fix, wanted = _advice(db, f"SELECT {column} FROM raw_post WHERE {where}")
+    assert KEEP.format("author_id") in fix
+    rows = db.execute(
+        text(
+            f"SELECT author_id, {column} FROM raw_post WHERE status = 'live' "
+            "GROUP BY author_id"
+        )
+    )
+    found = {key: [(value,)] for key, value in rows}
+    assert {key: found.get(key, [(0,)]) for key in KEYS} == wanted
+
+
+@pytest.mark.parametrize(
+    ("sql", "general"),
+    [
+        # another value differs than that of the only condition
+        ("SELECT p.id FROM p JOIN u ON u.id = {} WHERE p.status = 'live'", True),
+        ("SELECT p.id FROM p JOIN u ON u.id = {} AND u.a = 1 WHERE p.b = 2", True),
+        ("SELECT {} AS n, p.id FROM p WHERE p.author_id = 7", True),
+        ("SELECT s, SUM(x) FROM p JOIN u ON u.id = {} WHERE k = 1 GROUP BY s", True),
+        ("SELECT s, SUM(x) FROM p WHERE k = 1 GROUP BY s HAVING SUM(x) > {}", True),
+        # two differ
+        ("SELECT p.id FROM p WHERE p.a = {} AND p.b = {}", True),
+        ("SELECT p.id FROM p WHERE p.a = {} AND p.b > {}", True),
+        # not a plain list of conditions
+        ("SELECT p.id FROM p WHERE p.a = {} AND p.b = 1 OR p.c = 2", True),
+        ("SELECT p.id FROM p WHERE p.a = {} AND NOT (p.b = 1)", True),
+        ("SELECT p.id FROM p WHERE p.a = {} AND f(p.b) = 1", True),
+        ("SELECT p.id FROM p WHERE p.a = {} AND p.b = 1 AND p.a = 5", True),
+        ("SELECT p.id FROM p WHERE p.a > {} AND p.b = 1", True),
+        ("SELECT t.id FROM (SELECT id FROM p WHERE a = {} AND b = 1) t", True),
+        ("SELECT p.id FROM p WHERE p.a = {} AND p.b = 1", False),
+        ("SELECT p.id FROM p WHERE p.b = 1 AND p.a = {}", False),
+    ],
+)
+@pytest.mark.parametrize("style", ["?", "%s", ":", "%(", "$", "literal"])
+def test_the_key_is_the_column_whose_value_differs(
+    sql: str, general: bool, style: str
+) -> None:
+    count = sql.count("{}")
+    binds = {
+        "?": ["?"] * 2,
+        "%s": ["%s"] * 2,
+        ":": [":a", ":b"],
+        "%(": ["%(a)s", "%(b)s"],
+        "$": ["$1", "$2"],
+    }
+    runs: list[tuple[str, object]] = []
+    for i in range(6100, 6106):
+        if style == "literal":
+            runs.append((sql.format(i, i), ()))
+        elif style in ":%(":
+            runs.append((sql.format(*binds[style]), {"a": i, "b": i}))
+        else:
+            runs.append((sql.format(*binds[style]), (i, i)[:count]))
+    message = _of_runs(runs)
+    assert ("the key is p.a: keep" in message) is not general
+    if general:
+        assert "with every value" not in message
+        assert "to GROUP BY" not in message
+    assert "610" not in message
+
+
+def _of_runs(runs: list[tuple[str, object]]) -> str:
+    collector = QueryCollector()
+    collector.statements.extend(
+        StatementEvent(sql, None, None, parameters=parameters)
+        for sql, parameters in runs
+    )
+    (found,) = detect(collector, relationship_threshold=2, repeat_threshold=5)
+    finding = make_finding(found)
+    assert "changing" not in repr(found)
+    assert "changing" not in repr(finding)
+    return finding.message
+
+
+def test_the_values_of_the_runs() -> None:
+    def key(sql: str, *parameters: object) -> bool:
+        return "the key is a:" in _of_runs([(sql, p) for p in parameters])
+
+    sql = "SELECT id FROM t WHERE a = ? AND b = ?"
+    assert key(sql, *[(i % 2, "x") for i in range(6)])  # a value that comes again
+    assert not key(sql, *[(i, "x") for i in range(5)], (5, "y"))
+    assert not key(sql, *[(i,) for i in range(6)])  # a parameter is missing
+    assert not key(sql, *[None] * 6)  # not kept, as for executemany()
+    named = "SELECT id FROM t WHERE a = :v AND b = :v"
+    assert not key(named, *[{"v": i} for i in range(6)])  # one value, two places
+    assert not key("SELECT id /* ? */ FROM t WHERE a = ? AND b = ?", *[(1, 2)] * 6)
+    assert key("SELECT 'a = ?' FROM t WHERE a=? AND b=?", *[(i, 1) for i in range(6)])
+
+    class Bad:
+        def __repr__(self) -> str:
+            raise ValueError
+
+    assert not key(sql, *[(i, Bad()) for i in range(6)])
+
+
+def test_the_names_in_quotes_among_several_conditions() -> None:
+    for quote in '"`':
+        sql = (
+            "SELECT x FROM t WHERE 't'.'a' = ? AND 't'.'b' = ? ORDER BY 't'.'d' LIMIT ?"
+        )
+        runs = [(sql.replace("'", quote), (i, 1, 1)) for i in range(6)]
+        message = _of_runs(runs)
+        assert f"PARTITION BY {quote}t{quote}.{quote}a{quote}" in message
+        assert KEEP.format("t.a") in message
+
+
+def test_a_locked_or_distinct_row_names_no_key() -> None:
+    for sql in (
+        "SELECT id FROM t WHERE a = ? AND b = ? ORDER BY d LIMIT ? FOR UPDATE",
+        "SELECT DISTINCT d FROM t WHERE a = ? AND b = ? ORDER BY d LIMIT ?",
+    ):
+        message = _of_runs([(sql, (i, 1, 1)) for i in range(6)])
+        assert "the key is" not in message
+        assert "row_number" not in message
+
+
+def test_the_first_rows_of_a_mapped_key_among_several_conditions() -> None:
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add_all(
+            Mapping(code=n, author_id=n % 6 + 1, title=f"{n * 7 % 31:02}")
+            for n in range(1, 40)
+        )
+        session.commit()
+        query = select(Mapping).where(Mapping.code > 9).order_by(Mapping.title.desc())
+        with record_queries() as log:
+            wanted = {
+                key: session.scalars(query.where(Mapping.author_id == key).limit(1))
+                .one()
+                .id
+                for key in KEYS
+            }
+        (finding,) = detect(
+            log._collector, relationship_threshold=2, repeat_threshold=5
+        )
+        fix = make_finding(finding).message
+        assert KEEP.format("raw_mapped.author_id") in fix
+        code = fix[fix.index("n = func.") : fix.index("\n       (")]
+        code = textwrap.dedent(" " * 7 + code)
+        code = code.replace("Model.key", "Model.author_id").replace(
+            "Model.day", "Model.title"
+        )
+        code = code.replace(".in_(keys)", ".in_(keys), Model.code > 9")
+        scope: dict[str, Any] = {
+            "func": func,
+            "select": select,
+            "aliased": aliased,
+            "Model": Mapping,
+            "keys": KEYS,
+            "session": session,
+        }
+        exec(code, scope)  # noqa: S102  # the code under test
+        assert {row.author_id: row.id for row in scope["rows"]} == wanted
+
+
+def test_only_the_text_of_the_fix_depends_on_the_runs() -> None:
+    collector = QueryCollector()
+    sql = "SELECT id FROM t WHERE a = ? AND b = ?"
+    collector.statements.extend(
+        StatementEvent(sql, None, None, parameters=(6100 + i, "secret"))
+        for i in range(6)
+    )
+    (found,) = detect(collector, relationship_threshold=2, repeat_threshold=5)
+    assert isinstance(found, RepeatFinding)
+    assert found.changing == ("a",)
+    unknown = dataclasses.replace(found, changing=None)
+    assert found == unknown
+    known, general = make_finding(found), make_finding(unknown)
+    assert known.message.startswith(general.message)
+    assert dataclasses.replace(known, message="") == dataclasses.replace(
+        general, message=""
+    )
+    assert "secret" not in repr(known) + known.message + repr(found)
+    assert "610" not in repr(known) + known.message + repr(found)
+
+
+@pytest.mark.parametrize("columns", ["SUM(CASE WHEN a = ? THEN x END)", "SUM(x * ?)"])
+def test_a_value_of_the_select_list_is_no_range(columns: str) -> None:
+    sql = f"SELECT {columns} FROM t WHERE day > ?"
+    assert "all the ranges" not in _of_runs([(sql, (i, 1)) for i in range(6)])
+    assert "all the ranges" in _of_runs([(sql, (1, i)) for i in range(6)])
+    # one event, as in the growth check: which value differs is not known
+    collector = QueryCollector()
+    collector.statements.extend(StatementEvent(sql, None, None) for _ in range(6))
+    (found,) = detect(collector, relationship_threshold=2, repeat_threshold=5)
+    assert "all the ranges" not in make_finding(found).message
+
+
+@pytest.mark.parametrize("top", ["TOP 1", "TOP (1)", "TOP ?", "DISTINCT TOP (?)"])
+@pytest.mark.parametrize("where", ["t.a = ?", "t.a = ? AND t.b = ?"])
+def test_the_top_rows_of_a_key_get_no_in_list(top: str, where: str) -> None:
+    sql = f"SELECT {top} t.id FROM t WHERE {where} ORDER BY t.d DESC"
+    first = (1,) * top.count("?")
+    rest = (1,) * (where.count("?") - 1)
+    message = _of_runs([(sql, (*first, i, *rest)) for i in range(6)])
+    assert "t.a" not in message[message.index("fix:") :]
+    # a column with that name is no limit
+    message = _of_runs(
+        [(f"SELECT top FROM t WHERE {where}", (i, *rest)) for i in range(6)]
+    )
+    assert "WHERE t.a IN (...)" in message

@@ -304,6 +304,39 @@ def test_the_first_row_of_each_key_is_numbered() -> None:
     assert len(rows) == len(authors)
 
 
+@pytest.mark.usefixtures("seeded")
+def test_the_key_among_several_filters_is_named() -> None:
+    authors = [author.pk for author in Author.objects.all()]
+    books = Book.objects.filter(pages__gte=0, title__isnull=False)
+    with measure() as collector:
+        wanted = {
+            key: books.filter(author_id=key).order_by("-pk").first() for key in authors
+        }
+    (finding,) = detections(collector)
+    message = make_finding(finding).message
+    assert "the key is library_book.author_id: keep the other conditions" in message
+    code = message[
+        message.index("Model.objects.annotate") : message.index("\n       (")
+    ]
+    code = "".join(line.strip() for line in code.splitlines())
+    code = code.replace('"key"', '"author_id"').replace('"-day"', '"-pk"')
+    code = code.replace("key__in=keys", "author_id__in=keys, pages__gte=0")
+    scope = {"Model": Book, "Window": Window, "RowNumber": RowNumber, "keys": authors}
+    assert {row.author_id: row for row in eval(code, scope)} == wanted
+    with measure() as collector:
+        counts = {key: books.filter(author_id=key).count() for key in authors}
+        for key in authors:
+            list(books.filter(author_id=key))
+    messages = [make_finding(f).message for f in detections(collector)]
+    assert len(messages) == 2
+    for message in messages:
+        assert message.count("the key is") == 1
+        assert "library_book.author_id: keep the other conditions" in message
+    grouped = books.filter(author__in=authors).values("author").annotate(n=Count("pk"))
+    found = {row["author"]: row["n"] for row in grouped}
+    assert {key: found.get(key, 0) for key in authors} == counts
+
+
 def test_the_suggested_prefetch_of_a_sliced_queryset_runs(
     tables: dict[str, Any],
 ) -> None:
