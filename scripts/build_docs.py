@@ -387,6 +387,8 @@ SEARCH_JS = """\
 })();
 """
 
+GOOGLE_OWNER_FILE = "googleda7aee2e26babb91.html"
+
 FAVICON = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
     '<rect width="64" height="64" rx="12" fill="#0b6e4f"/>'
@@ -516,6 +518,10 @@ def build(out: Path, strict: bool) -> int:
     if site.has_image:
         shutil.copyfile(image, out / "social-preview.png")
     (out / "sitemap.xml").write_text(sitemap(site, pages), encoding="utf-8")
+    # Google Search Console checks this file to know who owns the site; without it the account loses access.
+    (out / GOOGLE_OWNER_FILE).write_text(
+        f"google-site-verification: {GOOGLE_OWNER_FILE}", encoding="utf-8"
+    )
     (out / "robots.txt").write_text(
         f"User-agent: *\nAllow: /\n\nSitemap: {site.base_url}sitemap.xml\n",
         encoding="utf-8",

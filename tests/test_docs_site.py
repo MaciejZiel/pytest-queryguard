@@ -40,8 +40,12 @@ def site(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return out
 
 
+# Not a page: one line that proves to Google Search Console who owns the site.
+GOOGLE_OWNER_FILE = "googleda7aee2e26babb91.html"
+
+
 def _pages(site: Path) -> list[Path]:
-    return sorted(site.glob("*.html"))
+    return sorted(p for p in site.glob("*.html") if p.name != GOOGLE_OWNER_FILE)
 
 
 def test_every_page_has_title_description_and_open_graph(site: Path) -> None:
@@ -265,3 +269,9 @@ def test_llms_full_txt_makes_links_absolute_outside_code(tmp_path: Path) -> None
     assert "[ref]: https://x.test/other.html" in full
     assert "handlers[0](other.md)" in full  # code is left alone
     assert "\nSource: https://x.test/other.html\n" in full
+
+
+def test_google_search_console_owner_file_is_published(site: Path) -> None:
+    assert (site / GOOGLE_OWNER_FILE).read_text(encoding="utf-8") == (
+        f"google-site-verification: {GOOGLE_OWNER_FILE}"
+    )
