@@ -297,5 +297,4 @@ Thanks to [@Muguett-DBY](https://github.com/Muguett-DBY) for fixes and tests: [#
 
 ## License
 
-MIT, see the [LICENSE](https://github.com/MaciejZiel/pytest-queryguard/blob/main/LICENSE) file.
-Made by [Maciej Zieliński](https://maciejzielinski.dev).
+MIT, see the [LICENSE](https://github.com/MaciejZiel/pytest-queryguard/blob/main/LICENSE) file. Made by [Maciej Zieliński](https://maciejzielinski.dev).
