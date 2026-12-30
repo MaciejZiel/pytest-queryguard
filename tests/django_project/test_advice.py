@@ -16,7 +16,7 @@ from pytest_queryguard.detectors import RelationshipFinding
 from pytest_queryguard.messages import make_finding
 
 from .helpers import detections, measure
-from .library.models import Author, AuthorProfile, Book, Restaurant
+from .library.models import Author, AuthorProfile, Book, Bookmark, Restaurant
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.allow_nplusone]
 
@@ -375,3 +375,176 @@ def test_a_key_of_expressions_is_unique_only_for_the_column_alone(
             Book.objects.filter(author=value).order_by("title").first()
     (finding,) = detections(collector)
     assert ("RowNumber" in make_finding(finding).message) is rows
+
+
+def _loaders(message: str) -> list[str]:
+    return re.findall(r"\w+\.objects\.(?:select|prefetch)_related\(.*\)", message)
+
+
+def _mark_posts(query: Any) -> None:
+    for topic in query:
+        for mark in topic.mark_set.all():
+            assert mark.post.views == 1
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_a_relation_of_prefetched_rows_is_added_to_the_prefetch(
+    tables: dict[str, Any], wrapped: bool
+) -> None:
+    topics = tables["Topic"].objects
+    lookup = Prefetch("mark_set") if wrapped else "mark_set"
+    with measure() as collector:
+        _mark_posts(topics.prefetch_related(lookup))
+    (finding,) = detections(collector)
+    message = make_finding(finding).message
+    assert _loaders(message) == ['Topic.objects.prefetch_related("mark_set__post")']
+    # FETCH_PEERS of the topics does not reach the rows of a prefetch
+    assert "FETCH_PEERS" not in message
+    with measure() as collector:
+        _mark_posts(eval(_loaders(message)[0], dict(tables)))
+    assert len(collector.statements) == 3
+
+
+def test_a_relation_of_the_rows_of_a_prefetch_queryset_is_added_to_it(
+    tables: dict[str, Any],
+) -> None:
+    # the query of the marks is in the code: name that one
+    marks = tables["Mark"].objects.order_by("pk")
+    with measure() as collector:
+        _mark_posts(
+            tables["Topic"].objects.prefetch_related(
+                Prefetch("mark_set", queryset=marks)
+            ),
+        )
+    (finding,) = detections(collector)
+    message = make_finding(finding).message
+    assert _loaders(message) == ['Mark.objects.select_related("post")']
+
+
+def test_the_rows_of_a_prefetch_to_an_attribute_keep_their_own_query(
+    tables: dict[str, Any],
+) -> None:
+    # "mark_set__post" would load other instances than the ones in topic.marks
+    with measure() as collector:
+        for topic in tables["Topic"].objects.prefetch_related(
+            Prefetch("mark_set", to_attr="marks")
+        ):
+            for mark in topic.marks:
+                assert mark.post.views == 1
+    (finding,) = detections(collector)
+    message = make_finding(finding).message
+    assert _loaders(message) == ['Mark.objects.select_related("post")']
+
+
+def test_a_relation_behind_a_joined_one_of_prefetched_rows(
+    tables: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # the default manager of the prefetched model joins the post itself
+    manager = type(tables["Mark"]._base_manager)
+    plain = manager.get_queryset
+
+    def get_queryset(self: Any) -> Any:
+        found = plain(self)
+        return found.select_related("post") if found.model is tables["Mark"] else found
+
+    monkeypatch.setattr(manager, "get_queryset", get_queryset)
+
+    def walk(topics: Any) -> None:
+        for topic in topics:
+            for mark in topic.mark_set.all():
+                assert mark.post.topic.pk
+
+    with measure() as collector:
+        walk(tables["Topic"].objects.prefetch_related("mark_set"))
+    (finding,) = detections(collector)
+    (snippet,) = _loaders(make_finding(finding).message)
+    assert snippet == 'Topic.objects.prefetch_related("mark_set__post__topic")'
+    with measure() as collector:
+        walk(eval(snippet, dict(tables)))
+    assert not detections(collector)
+
+
+@pytest.mark.parametrize(
+    ("lookup", "read", "fixed"),
+    [
+        # two levels, a many-to-many, a reverse and a forward one-to-one or key
+        ("posts__mark_set", "topics", "posts__mark_set__topics"),
+        ("posts__card", "topic", "posts__card__topic"),
+        ("mark_set__post", "topic", "mark_set__post__topic"),
+    ],
+)
+def test_the_way_through_several_prefetches_is_named(
+    tables: dict[str, Any], lookup: str, read: str, fixed: str
+) -> None:
+    def walk(rows: Any) -> None:
+        for step in lookup.split("__"):
+            rows = [
+                child
+                for row in rows
+                for child in (
+                    getattr(row, step).all()
+                    if hasattr(getattr(row, step), "all")
+                    else [getattr(row, step)]
+                )
+            ]
+        for row in rows:
+            row._state.fields_cache.pop(read, None)
+            related = getattr(row, read)
+            if hasattr(related, "all"):
+                list(related.all())
+
+    with measure() as collector:
+        walk(tables["Topic"].objects.prefetch_related(lookup))
+    found = [f for f in detections(collector) if isinstance(f, RelationshipFinding)]
+    (snippet,) = _loaders(make_finding(found[0]).message)
+    assert snippet == f'Topic.objects.prefetch_related("{fixed}")'
+    list(eval(snippet, dict(tables)))
+
+
+def test_the_queries_of_another_model_during_a_prefetch_keep_their_own(
+    tables: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kept: list[Any] = []
+
+    def from_db(cls: Any, *args: Any, **kwargs: Any) -> Any:
+        if not kept:
+            kept.extend(tables["Post"].objects.all())
+        return super(tables["Mark"], cls).from_db(*args, **kwargs)
+
+    monkeypatch.setattr(tables["Mark"], "from_db", classmethod(from_db), raising=False)
+    with measure() as collector:
+        list(tables["Topic"].objects.prefetch_related("mark_set"))
+        for post in kept:
+            assert post.topic.pk
+    (finding,) = detections(collector)
+    assert _loaders(make_finding(finding).message) == [
+        'Post.objects.select_related("topic")'
+    ]
+
+
+def test_a_generic_foreign_key_may_lead_to_other_models() -> None:
+    author = Author.objects.create(name="a")
+    for title in "xyz":
+        Bookmark.objects.create(target=Book.objects.create(title=title, author=author))
+    with measure() as collector:
+        for bookmark in Bookmark.objects.prefetch_related("target"):
+            assert bookmark.target.author.name == "a"
+    (finding,) = detections(collector)
+    # "target__author" fails when a target has no author
+    assert _loaders(make_finding(finding).message) == [
+        'Book.objects.select_related("author")'
+    ]
+
+
+def test_the_rows_of_a_generic_relation_are_reached_through_it() -> None:
+    author = Author.objects.create(name="a")
+    for title in "xyz":
+        Bookmark.objects.create(target=Book.objects.create(title=title, author=author))
+    with measure() as collector:
+        for book in Book.objects.prefetch_related("bookmarks"):
+            for bookmark in book.bookmarks.all():
+                assert bookmark.content_type.pk
+    (finding,) = detections(collector)
+    (snippet,) = _loaders(make_finding(finding).message)
+    assert snippet == 'Book.objects.prefetch_related("bookmarks__content_type")'
+    assert len(eval(snippet, {"Book": Book})) == 3

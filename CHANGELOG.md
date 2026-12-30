@@ -81,7 +81,7 @@ The fix that a finding suggests:
   through a tree: a note that one loader option covers one level.
 - The key column is named (`here the key is ...`) for Django too, and with
   asyncpg, psycopg and pg8000, for which SQLAlchemy writes a cast after the
-  parameter (`$1::INTEGER`).
+  parameter (`$1::INTEGER`, `$1::NUMERIC(10, 2)`), and in MySQL's quotes.
 - `session.refresh(obj, ["tags"])` in a loop: the loader option for that
   relationship, not a reload of the instances. `session.refresh(obj)`: the model's
   own primary key, not always `id`.
@@ -92,6 +92,9 @@ The fix that a finding suggests:
   and `annotate(n=Count(...))` names a reverse relation as a lookup does
   (`Count("book")`; Django rejects `Count("book_set")`). For the
   nodes of a tree it is no longer followed by the advice to prefetch each level.
+- Django: a relation read on the rows of a `prefetch_related("lines")` is added to
+  that lookup (`Order.objects.prefetch_related("lines__product")`). The report
+  suggested `Line.objects.select_related("product")`, a query the code does not have.
 - Django: a reverse one-to-one with its own `related_query_name` gets
   `prefetch_related()`; `select_related()` raised a `FieldError`.
 - Django: the fix for a deferred field no longer shows code that does not run

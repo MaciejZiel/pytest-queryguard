@@ -133,7 +133,12 @@ def _aggregate(sql: str, wrapped: bool = False) -> str | None:
 
 
 # a parameter, with the cast SQLAlchemy writes for some PostgreSQL drivers
-_BIND = r"(?:\?|%s|%\(\w+\)s|:\w+|\$\d+)(?:::\w+(?: WITH(?:OUT)? TIME ZONE)?)?"
+# ($1::INTEGER, NUMERIC(?, ?), app.mood, TIMESTAMP(?) WITH TIME ZONE), normalized
+_BIND = (
+    r"(?:\?|%s|%\(\w+\)s|:\w+|\$\d+)"
+    r"(?:::(?:\"?\w+\"?\.)?\"?\w+\"?(?: PRECISION| VARYING)?(?: ?\([?, ]+\))?"
+    r"(?: WITH(?:OUT)? TIME ZONE)?(?:\[\])*)?"
+)
 # a statement whose only filter is one column against one parameter, as
 # session.get() or a hand-written lookup in a loop runs: the fix can name it
 _ONE_KEY = re.compile(
@@ -148,7 +153,7 @@ _FIRST_ROWS = re.compile(r"\bORDER BY ([\w.\"]*).*\b(?:LIMIT|FETCH)\b", re.IGNOR
 # parameter and no other condition, so each run counts one range of a column.
 _RANGE_COUNT = re.compile(
     r"SELECT COUNT\(\*\)(?: AS \S+)? FROM (?:(?! WHERE )[^()?%:$])+ WHERE "
-    rf"\(?([\w.\"`]+) >=? {_BIND} AND \1 <=? {_BIND}\)?",
+    rf"\(?([\w.\"]+) >=? {_BIND} AND \1 <=? {_BIND}\)?",
     re.IGNORECASE,
 )
 
@@ -172,6 +177,7 @@ def _repeat_fix(
 ) -> list[str]:
     if same:
         return list(_SAME_FIX)
+    sql = sql.replace("`", '"')  # MySQL's quotes; string literals are "?" by now
     if _IN_LIST in sql:
         return list(_BATCHED_FIX)
     if _aggregate(sql, wrapped=True):
@@ -183,7 +189,6 @@ def _repeat_fix(
         return list(_AGGREGATE_FIX_DJANGO if django else _AGGREGATE_FIX)
     if django and through:
         return _through_fix(through, lookup)
-    sql = sql.replace("`", '"')  # MySQL's quotes
     column = _key_column(sql)
     first = _FIRST_ROWS.search(sql)
     # ordered by the key itself (filter(pk=...).first()): a lookup of one row
@@ -472,7 +477,7 @@ def _django_relationship_fix(finding: RelationshipFinding) -> list[str]:
         "  fix: load it with the parent query, e.g.",
         f'       {root}.objects.{method}("{lookup}")',
     ]
-    if finding.scalar:
+    if method == "select_related":
         lines.append(
             "       or, on Django 6.1+, .fetch_mode(models.FETCH_PEERS) on that query"
         )

@@ -8,18 +8,33 @@ from typing import Any, ClassVar
 
 import pytest
 from sqlalchemy import (
+    BigInteger,
+    Column,
+    DateTime,
+    Float,
     ForeignKey,
     Index,
+    Interval,
+    LargeBinary,
+    MetaData,
+    Numeric,
+    String,
+    Table,
+    Time,
     UniqueConstraint,
+    Uuid,
     and_,
+    bindparam,
     case,
     create_engine,
     desc,
     func,
+    literal_column,
     select,
     text,
     update,
 )
+from sqlalchemy.dialects import registry
 from sqlalchemy.orm import (
     DeclarativeBase,
     Mapped,
@@ -47,6 +62,7 @@ from pytest_queryguard.events import (
     RelationshipLoadEvent,
     StatementEvent,
 )
+from pytest_queryguard.keys import set_by_update
 from pytest_queryguard.messages import make_finding
 
 # the tests run the N+1s they ask about
@@ -825,6 +841,21 @@ def test_a_value_set_in_python_saves_the_reads() -> None:
     assert not [q for q in log.queries if q.sql.startswith("SELECT")]
 
 
+def test_the_column_an_update_sets_is_known_in_the_quotes_of_mysql() -> None:
+    class Local(DeclarativeBase):
+        pass
+
+    class Stamped(Local):
+        __tablename__ = "stamped"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        updated: Mapped[str] = mapped_column(onupdate=func.current_timestamp())
+
+    table = Stamped.__tablename__
+    sql = f"SELECT `{table}`.`updated` \nFROM `{table}` \nWHERE `{table}`.`id` = %s"
+    assert set_by_update(sql) == ["updated"]
+
+
 def test_a_column_read_without_an_update_keeps_the_general_fix() -> None:
     message = _loop_message(_touched(eager=False, update=False))
     assert "do not expire() them" in message
@@ -883,3 +914,104 @@ def test_an_expired_column_keeps_the_general_fix(orders: Session) -> None:
     message = _loop_message(log)
     assert "do not expire() them" in message
     assert "eager_defaults" not in message
+
+
+@pytest.mark.parametrize(
+    "cast",
+    [
+        "NUMERIC(10, 2)",
+        "FLOAT(10)",
+        "VARCHAR(20)",
+        "TIMESTAMP(3) WITH TIME ZONE",
+        "INTERVAL (3)",
+        "INTEGER[]",
+        "app.mood",
+        '"App"."Mood"',
+        "DOUBLE PRECISION",
+    ],
+)
+def test_the_key_is_known_behind_a_cast_with_a_size(cast: str) -> None:
+    sql = f"SELECT x FROM page WHERE page.site = $1::{cast}"
+    params: list[object] = [(i,) for i in range(6)]
+    assert "WHERE page.site IN (...) with every value" in _message(sql, params)
+    message = _message(f"{sql} ORDER BY page.day LIMIT 1", params)
+    assert "row_number()" in message
+    # another condition is still seen behind the cast
+    assert "with every value" not in _message(f"{sql} AND page.id = $2", params)
+
+
+@pytest.mark.parametrize("parameter", ["%s", "?"])
+def test_the_key_is_known_in_the_quotes_of_mysql(parameter: str) -> None:
+    # Django quotes every name, SQLAlchemy the reserved words and mixed case
+    sql = f"SELECT `page`.`id` FROM `page` WHERE `page`.`{{}}` = {parameter}{{}}"
+    params: list[object] = [(i,) for i in range(6)]
+    for orm in ("sqlalchemy", ORM_DJANGO):
+        assert "page.slug" in _message(sql.format("slug", ""), params, orm)
+    tail = " ORDER BY `page`.`day` DESC LIMIT 1"
+    message = _message(sql.format("site", tail), params)
+    assert "row_number()" in message
+    assert "here the key is page.site" in message
+    assert "row_number()" not in _message(sql.format("slug", tail), params)
+    # an order by the key itself is a lookup of one row
+    tail = " ORDER BY `page`.`site` LIMIT 1"
+    assert "row_number()" not in _message(sql.format("site", tail), params)
+
+
+@pytest.mark.parametrize(
+    "driver", ["asyncpg", "psycopg", "pg8000", "psycopg2", "pymysql", "aiomysql"]
+)
+def test_the_key_is_known_for_every_column_type_of_a_driver(driver: str) -> None:
+    dialect = registry.load(
+        f"{'mysql' if 'mysql' in driver else 'postgresql'}.{driver}"
+    )()
+    types = [
+        Numeric(10, 2),
+        Float(10),
+        String(20),
+        DateTime(timezone=True),
+        Time(),
+        Uuid(),
+        BigInteger(),
+        Interval(),
+        LargeBinary(9),
+    ]
+    for kind in types:
+        table = Table("t", MetaData(), Column("Key", kind))
+        query = select(literal_column("1")).select_from(table)
+        sql = str(
+            query.where(table.c.Key == bindparam("Key_1", type_=kind)).compile(
+                dialect=dialect
+            )
+        )
+        message = _message(sql, [{"Key_1": i} for i in range(6)])
+        assert "WHERE t.Key IN (...) with every value" in message, sql
+
+
+def test_a_key_with_a_reserved_name_is_known_on_the_database() -> None:
+    # quoted by every dialect, in its own quotes
+    class Local(DeclarativeBase):
+        pass
+
+    class Rank(Local):
+        __tablename__ = "order"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        group: Mapped[int]
+        code: Mapped[int] = mapped_column("Key", unique=True)
+
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Local.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add_all(Rank(group=i % 6, code=i) for i in range(12))
+        session.commit()
+        with record_queries() as firsts:
+            for key in range(6):
+                query = select(Rank).where(Rank.group == key).order_by(Rank.code.desc())
+                assert session.scalars(query.limit(1)).one().code == key + 6
+        with record_queries() as lookups:
+            for key in range(6):
+                assert session.scalars(select(Rank).where(Rank.code == key)).one()
+    message = _loop_message(firsts)
+    assert "row_number()" in message
+    assert "here the key is order.group" in message
+    assert "WHERE order.Key IN (...) with every value" in _loop_message(lookups)

@@ -1405,6 +1405,9 @@ def _batching(stmts: Sequence[StatementEvent]) -> bool:
             if run is None:
                 return False
             runs.append(run)
+            # two runs that are no chunks of one list settle it for all of them
+            if len(runs) == 2 and not pages and not _partitions(runs):
+                return False
         return (pages and _walks(runs)) or _partitions(runs)
     except Exception:  # noqa: BLE001  # odd parameter values: report as before
         return False
