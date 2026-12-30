@@ -30,7 +30,7 @@ from typing import Any
 
 from .fileio import atomic_write_text
 from .findings import KIND_MISSING_INDEX, KIND_REPEAT, KIND_WRITE_LOOP, Finding
-from .sqltext import MINUS_SIGN, QUOTED
+from .sqltext import MINUS_SIGN, QUOTED, TYPE_NAME
 
 SCHEMA_VERSION = 1
 
@@ -40,32 +40,28 @@ Identity = tuple[str, str, str | None, str | None]
 # A PostgreSQL cast: ::INTEGER, ::DOUBLE PRECISION, ::NUMERIC(10, 2),
 # ::TIMESTAMP WITHOUT TIME ZONE, ::VARCHAR[], ::shop.mood. Numbers are
 # already "?" in a normalized statement.
-_CAST_NAME = r'(?:"(?:[^"]|"")+"|[A-Za-z_]\w*)'
-_ZONE = r"\s+(?:WITH|WITHOUT)\s+TIME\s+ZONE"
 _CAST = (
-    rf"\s*::\s*{_CAST_NAME}(?:\.{_CAST_NAME})*"
+    rf"\s*::\s*{TYPE_NAME}(?:\.{TYPE_NAME})*"
     r"(?:\s+(?:PRECISION|VARYING))?"
     r"(?:\s*\(\s*[\d?]+(?:\s*,\s*[\d?]+)*\s*\))?"
-    rf"(?:{_ZONE})?"
+    r"(?:\s+(?:WITH|WITHOUT)\s+TIME\s+ZONE)?"
     r"(?:\s*\[\s*\d*\s*\])*"
 )
 # What a driver writes for a bound parameter: pyformat, format, named and
 # numeric (qmark, ?, is the form kept), with a PostgreSQL cast right after it.
-_PARAMETER = re.compile(
-    rf"(?:%\(\w+\)s|%s|(?<![:\w]):[A-Za-z_]\w*|\$\d+|\?)(?:{_CAST})?", re.IGNORECASE
-)
+_UNNUMBERED = r"(?:%\(\w+\)s|%s|(?<![:\w]):[A-Za-z_]\w*|\?)"
+_PARAMETER = re.compile(rf"(?:{_UNNUMBERED}|\$\d+)(?:{_CAST})?", re.IGNORECASE)
 # An IN list. A label written by 1.5.0 or older spells out a list of tuples, or
 # one with a negative number, with the spacing of the statement.
-_BOUND = r"(?:-\s*)?(?:%\(\w+\)s|%s|(?<![:\w]):[A-Za-z_]\w*|\?)"
+_BOUND = rf"(?:-\s*)?{_UNNUMBERED}"
 _LISTED = (
     rf"(?:{_BOUND}(?:{_CAST})?"
     rf"|CAST\s*\(\s*{_BOUND}\s+AS\s[^()]*(?:\([^()]*\)[^()]*)?\))"
 )
 _LISTED_ROW = rf"\(\s*{_LISTED}(?:\s*,\s*{_LISTED})*\s*\)"
+_ROWS = rf"{_LISTED_ROW}(?:\s*,\s*{_LISTED_ROW})*\s*"
 _IN_LISTED = re.compile(
-    rf"\bIN\s*(?:{_LISTED_ROW}"
-    rf"|\(\s*(?:VALUES\s*)?{_LISTED_ROW}(?:\s*,\s*{_LISTED_ROW})*\s*\))",
-    re.IGNORECASE,
+    rf"\bIN\s*(?:{_LISTED_ROW}|\(\s*(?:VALUES\s*)?{_ROWS}\))", re.IGNORECASE
 )
 # One that the report cut short, with a "*" at the end to match the rest: whole
 # items, then the start of one more. Nothing after the closing bracket.
@@ -76,9 +72,8 @@ _CUT_ITEM = (
     rf"|CAST\s*(?:\(\s*(?:{_CUT_BOUND}|{_BOUND}\s+A(?:S(?:\s{_CUT_TYPE})?)?)?)?)"
 )
 _CUT_ROW = rf"\(\s*(?:{_LISTED}\s*,\s*)*(?:{_CUT_ITEM}|C|CA|CAS)?"
-_ROWS = rf"{_LISTED_ROW}(?:\s*,\s*{_LISTED_ROW})*\s*,?"
 _IN_CUT = re.compile(
-    rf"\bIN\s*\(\s*(?:(?:VALUES\s*)?(?:(?:{_LISTED_ROW}\s*,\s*)*{_CUT_ROW}|{_ROWS})"
+    rf"\bIN\s*\(\s*(?:(?:VALUES\s*)?(?:(?:{_LISTED_ROW}\s*,\s*)*{_CUT_ROW}|{_ROWS},?)"
     rf"|VALUES|(?:{_LISTED}\s*,\s*)*{_CUT_ITEM}|{_LISTED}(?:\s*,\s*{_LISTED})*\s*,?)"
     r"\s*\*$",
     re.IGNORECASE,

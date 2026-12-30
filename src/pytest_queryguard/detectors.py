@@ -3,9 +3,9 @@ from __future__ import annotations
 import functools
 import itertools
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import Any, TypeGuard, TypeVar
 
 from .blocks import IgnoreBlock, Sieve, covering
 from .collector import QueryCollector, boundary
@@ -29,30 +29,32 @@ from .findings import (
 )
 from .sqltext import (
     MINUS_SIGN,
+    PARAMETER,
+    TYPE_NAME,
     is_schema_change,
     is_transaction_control,
     strip_quoted,
     write_verb,
 )
 
-_STRING = re.compile(r"'(?:[^']|'')*'")
+_QUOTE = r"'(?:[^']|'')*'"
+_STRING = re.compile(_QUOTE)
 _NUMBER = re.compile(
     rf"(?:{MINUS_SIGN})?(?<![\w.])\d+(?:\.\d+)?(?![\w.])", re.IGNORECASE
 )
-_PLACEHOLDER = r"""\?|%s|%\(\w+\)s|:\w+|\$\d+|-?\d+(?:\.\d+)?|'(?:[^']|'')*'"""
+_VALUE = rf"(?:{PARAMETER}|-?\d+(?:\.\d+)?|{_QUOTE})"
 # A type name as drivers render it: INTEGER, DOUBLE PRECISION, VARCHAR(20)[],
 # TIMESTAMP(3) WITH TIME ZONE, public.mood, "Sales"."Mood".
-_NAME = r'(?:"(?:[^"]|"")+"|[A-Za-z_]\w*)'
 _WORD = r"\s+[A-Za-z_]\w*"
 _TYPE = (
-    rf"{_NAME}(?:\s*\.\s*{_NAME})*(?:{_WORD})*"
+    rf"{TYPE_NAME}(?:\s*\.\s*{TYPE_NAME})*(?:{_WORD})*"
     rf"(?:\s*\(\s*\d+(?:\s*,\s*\d+)*\s*\)(?:{_WORD})*)?"
     r"(?:\s*\[\s*\d*\s*\])*"
 )
 # PostgreSQL drivers may cast each bound value: $1::INTEGER or CAST(? AS INTEGER).
 _ITEM = (
-    rf"(?:CAST\s*\(\s*(?:{_PLACEHOLDER})\s+AS\s+{_TYPE}\s*\)"
-    rf"|(?:{_PLACEHOLDER})(?:\s*::\s*{_TYPE})?)"
+    rf"(?:CAST\s*\(\s*{_VALUE}\s+AS\s+{_TYPE}\s*\)"
+    rf"|{_VALUE}(?:\s*::\s*{_TYPE})?)"
 )
 # A row of values, for a list of tuples: (a, b) IN ((?, ?), (?, ?)), which
 # SQLite wants as IN (VALUES (?, ?), (?, ?)).
@@ -69,16 +71,16 @@ _WS = re.compile(r"\s+")
 # MySQL and MariaDB write the offset first, before a comma: LIMIT 20, 10 (and
 # SQLAlchemy renders .offset() so there, also without .limit()).
 # A LIMIT or OFFSET value: a bound parameter of any paramstyle, or a number.
-_PAGE_VALUE = r"(?:\?|%s|%\(\w+\)s|:\w+|\$\d+|\d+)"
+_PAGE_VALUE = rf"(?:{PARAMETER}|\d+)"
 _OFFSET = re.compile(rf"\bOFFSET\b|\bLIMIT\s+{_PAGE_VALUE}\s*,", re.IGNORECASE)
 _LIMIT = re.compile(r"\bLIMIT\b|\bFETCH\s+(?:FIRST|NEXT)\b|\bTOP\b", re.IGNORECASE)
-_RANGE = re.compile(r"[<>]=?\s*(?:\?|%s|%\(\w+\)s|:\w+|\$\d+)")
+_RANGE = re.compile(rf"[<>]=?\s*{PARAMETER}")
 # A bound parameter in the statement text, and what names its value: the
 # position for ? and %s, the name for %(name)s and :name, the number for $1.
 # String literals and quoted names come first so that what is inside them is
 # skipped.
 _BIND = re.compile(
-    r"'(?:[^']|'')*'"
+    rf"{_QUOTE}"
     r'|"(?:[^"]|"")*"'
     r"|(?P<pos>\?|%s)|%\((?P<name>\w+)\)s"
     r"|(?<![:\w]):(?P<colon>[A-Za-z_]\w*)|\$(?P<num>\d+)"
@@ -119,6 +121,7 @@ MIN_CHUNK = 50
 # ordinary test code.
 DEFAULT_COLUMN_LOAD_THRESHOLD = 5
 _T = TypeVar("_T")
+_E = TypeVar("_E", RelationshipLoadEvent, ColumnLoadEvent, StatementEvent)
 
 # How the count rules group what they count: one group per test, or one per
 # Session (or connection checkout). See docs/how-detection-works.md.
@@ -259,20 +262,16 @@ class _Units:
     """How a count rule splits the events of a test before it counts them.
 
     ``scope`` maps an event's scope to its unit (QueryCollector.unit_of, or
-    the scope itself with scope "session"), None to keep the scopes together.
-    ``paths`` splits by call path as well (see ``_split``).
+    the scope itself with scope "session"). ``paths`` splits by call path as
+    well (see ``_split``).
     """
 
-    scope: Callable[[int | None], object] | None
+    scope: Callable[[int | None], object]
     paths: bool
 
 
-def _split(
-    items: Sequence[_T],
-    scope: Callable[[_T], int | None],
-    units: _Units | None,
-) -> list[list[_T]]:
-    """One group with everything, or one group per unit (in order of first use).
+def _split(items: Sequence[_E], units: _Units) -> list[list[_E]]:
+    """One group per unit, in order of first use.
 
     With ``units.paths``, an event whose call path no other event of
     ``items`` has is a unit of its own: code that runs the same statement at
@@ -292,19 +291,15 @@ def _split(
     one load at a line of the application can still be a pass of a loop;
     two calls of the application from separate lines of the test are not.
     """
-    if units is None:
-        return [list(items)]
-    unit = units.scope
     repeated = _repeated_paths(items) if units.paths else None
-    groups: dict[object, list[_T]] = {}
+    groups: dict[object, list[_E]] = {}
     for item in items:
         path = None
         if repeated is not None:
             path = _path_of(item)
             if path in repeated:
                 path = None
-        key = (None if unit is None else unit(scope(item)), path)
-        groups.setdefault(key, []).append(item)
+        groups.setdefault((units.scope(item.scope), path), []).append(item)
     return list(groups.values())
 
 
@@ -373,10 +368,6 @@ def _dispatched(paths: set[Any]) -> set[Any]:
 _MAX_DISPATCH = 256
 
 
-def _same(scope: int | None) -> int | None:
-    return scope
-
-
 def _units(collector: QueryCollector, scoped: bool, paths: bool = True) -> _Units:
     """What a count rule counts together: see _split.
 
@@ -392,7 +383,7 @@ def _units(collector: QueryCollector, scoped: bool, paths: bool = True) -> _Unit
     truncated = collector.truncated
     paths = paths and not truncated
     if scoped:
-        return _Units(_same, paths)
+        return _Units(lambda scope: scope, paths)
     if truncated:
         return _Units(boundary, False)
     return _Units(collector.unit_of if collector.counts_units() else boundary, paths)
@@ -406,8 +397,15 @@ def _side(items: Sequence[_T], test_code: bool | None) -> Sequence[_T]:
     return [item for item in items if getattr(item, "test_code", False) is test_code]
 
 
-def _scope_count(items: Sequence[_T], scope: Callable[[_T], object]) -> int:
-    return len({scope(item) for item in items})
+def _scope_count(items: Sequence[_E], scoped: bool) -> int:
+    """See RelationshipFinding.scopes."""
+    return 1 if scoped else len({item.scope for item in items})
+
+
+def _shared(values: Iterable[_T]) -> _T | None:
+    """The value all of them are, else None."""
+    found = set(values)
+    return found.pop() if len(found) == 1 else None
 
 
 def _driven(items: Sequence[Any], key: Callable[[Any], object] = id) -> bool:
@@ -417,8 +415,8 @@ def _driven(items: Sequence[Any], key: Callable[[Any], object] = id) -> bool:
     application (``StatementEvent.call``: a pass of a loop in the test, a
     fixture or a factory making its objects one by one, a test helper called
     per case), more than one call took part, and no call ran them in a loop
-    of its own: within one call, each line of the application (``_line_of``)
-    ran one of them (distinct by ``key``). The application does a fixed
+    of its own: within one call, each line of the application (the event's
+    ``path``) ran one of them (distinct by ``key``). The application does a fixed
     amount of work per call, once or once on each of a few lines (a release
     that reads the talks of the new schedule and of the previous one), as it
     does in production for each request or job. A call that ran two at one
@@ -434,7 +432,7 @@ def _driven(items: Sequence[Any], key: Callable[[Any], object] = id) -> bool:
             return False
         lines = calls.setdefault(call, {})
         value = key(item)
-        if lines.setdefault(_line_of(item), value) != value:
+        if lines.setdefault(item.path, value) != value:
             return False
     if len(calls) < 2:
         return False
@@ -442,12 +440,6 @@ def _driven(items: Sequence[Any], key: Callable[[Any], object] = id) -> bool:
         if len(lines) > 1 and _dispatched({p for p in lines if p is not None}):
             return False
     return True
-
-
-def _line_of(item: Any) -> object:
-    """Where in one call of the application ``item`` ran (see _driven): its
-    call path (``StatementEvent.path``, ``RelationshipLoadEvent.path``)."""
-    return item.path
 
 
 def _hidden(
@@ -472,6 +464,36 @@ def _hidden(
 def _note_hidden(sieve: Sieve | None, held: list[IgnoreBlock]) -> None:
     if sieve is not None:
         sieve.note(held)
+
+
+def _largest(
+    groups: Iterable[tuple[list[_E], int]],
+    kind: str,
+    label: str,
+    sieve: Sieve | None,
+    drive: bool,
+    key: Callable[[Any], object] = id,
+) -> tuple[list[_E] | None, int, bool, list[IgnoreBlock]]:
+    """The group with the highest count, that count, and whether test code
+    drives it (``_driven`` by ``key``): one that it does not comes first.
+
+    Without the groups inside ignore() blocks. The blocks count as used when
+    that leaves no group (None), and come last.
+    """
+    best: dict[bool, tuple[list[_E], int]] = {}
+    held: list[IgnoreBlock] = []
+    for events, count in groups:
+        driven = drive and _driven(events, key)
+        if driven in best and count <= best[driven][1]:
+            continue
+        if not _hidden(sieve, events, kind, label, held):
+            best[driven] = events, count
+    if not best:
+        _note_hidden(sieve, held)
+        return None, 0, False, held
+    by_test_code = False not in best
+    events, count = best[by_test_code]
+    return events, count, by_test_code, held
 
 
 def _parents(
@@ -588,7 +610,7 @@ def _relationship_findings(
         best_dropped: list[IgnoreBlock] = []
         driven: tuple[list[RelationshipLoadEvent], int, list[IgnoreBlock]] | None = None
         held: list[IgnoreBlock] = []
-        for scope_loads in _split(loads, lambda load: load.scope, units):
+        for scope_loads in _split(loads, units):
             groups = _n_plus_one_groups(scope_loads, threshold)
             if not groups:
                 continue
@@ -605,7 +627,7 @@ def _relationship_findings(
                 continue
             group = _merge(scope_loads, shown)
             parents = len({load.parent_key for load in group})
-            if drive and _driven(group, _parent_key):
+            if drive and _driven(group, lambda load: load.parent_key):
                 if driven is None or parents > driven[1]:
                     driven = (group, parents, dropped)
             elif parents > best_parents:
@@ -644,7 +666,7 @@ def _relationship_findings(
                 len(best),
                 next((load.callsite for load in best if load.callsite), None),
                 sample,
-                scopes=1 if scoped else _scope_count(best, lambda load: load.scope),
+                scopes=_scope_count(best, scoped),
                 scoped=scoped,
                 driven=is_driven,
             )
@@ -665,7 +687,6 @@ def relationship_finding(
     """The finding of ``loads`` of one relationship; strict mode has only the last."""
     last = loads[-1]
     site, others, root, path = _parents(loads)
-    bases = {None if load.parent is None else load.parent.base for load in loads}
     return RelationshipFinding(
         last.relationship,
         count,
@@ -687,12 +708,10 @@ def relationship_finding(
             for load in loads
         ),
         query_name=last.query_name,
-        parent_base=bases.pop() if len(bases) == 1 else None,
+        parent_base=_shared(
+            load.parent.base if load.parent else None for load in loads
+        ),
     )
-
-
-def _parent_key(load: RelationshipLoadEvent) -> object:
-    return load.parent_key
 
 
 def _column_load_findings(
@@ -711,11 +730,11 @@ def _column_load_findings(
             attrs: tuple[str, ...] = ()
         else:
             attrs = load.attributes
-        # subclass columns left out by queries of two base classes need the
-        # option on each query: one finding per queried class
         # whole instances and some columns expired count together; the
         # finding is "expired" only when every load was a whole instance
         cause = CAUSE_EXPIRED if load.cause == CAUSE_UNLOADED else load.cause
+        # subclass columns left out by queries of two base classes need the
+        # option on each query: one finding per queried class
         key = (load.owner, attrs, cause, load.base, load.single_table)
         groups.setdefault(key, []).append(load)
     units = _units(collector, scoped)
@@ -726,29 +745,20 @@ def _column_load_findings(
         ):
             cause = CAUSE_UNLOADED
         label = _column_label(owner, attrs, cause)
-        best: list[ColumnLoadEvent] | None = None
-        best_keys = 0
-        driven: tuple[list[ColumnLoadEvent], int] | None = None
-        held: list[IgnoreBlock] = []
-        for loads in _split(all_loads, lambda load: load.scope, units):
-            keys = len({load.instance_key for load in loads})
-            if keys < threshold:
-                continue
-            if drive and _driven(loads, _instance_key):
-                if (driven is None or keys > driven[1]) and not _hidden(
-                    sieve, loads, KIND_COLUMN_LOAD, label, held
-                ):
-                    driven = (loads, keys)
-            elif keys > best_keys:
-                if _hidden(sieve, loads, KIND_COLUMN_LOAD, label, held):
-                    continue
-                best, best_keys = loads, keys
-        is_driven = best is None and driven is not None
-        if is_driven:
-            assert driven is not None
-            best, best_keys = driven
+        loops = (
+            (loads, keys)
+            for loads in _split(all_loads, units)
+            if (keys := len({load.instance_key for load in loads})) >= threshold
+        )
+        best, instances, driven, _ = _largest(
+            loops,
+            KIND_COLUMN_LOAD,
+            label,
+            sieve,
+            drive,
+            lambda load: load.instance_key,
+        )
         if best is None:
-            _note_hidden(sieve, held)
             continue
         site = next((load.callsite for load in best if load.callsite), None)
         sample = next((load.sql for load in best if load.sql), None)
@@ -758,26 +768,20 @@ def _column_load_findings(
                 attrs,
                 cause,
                 len(best),
-                best_keys,
+                instances,
                 site,
                 sample,
-                1 if scoped else _scope_count(best, lambda load: load.scope),
+                _scope_count(best, scoped),
                 scoped,
                 base,
                 single_table,
                 best[0].orm,
-                is_driven,
-                best[0].relationships
-                if len({load.relationships for load in best}) == 1
-                else (),
+                driven,
+                _shared(load.relationships for load in best) or (),
                 best[0].primary_key,
             )
         )
     return sorted(found, key=lambda f: -f.count)
-
-
-def _instance_key(load: ColumnLoadEvent) -> object:
-    return load.instance_key
 
 
 # A VALUES list, and what is before it: "IN (" for a filter, "(" for a table made
@@ -790,7 +794,7 @@ _PYFORMAT = re.compile(r"%\(\w+\)s")
 _HAS_BIND = re.compile(r"\?|%s|(?<!:):\w+|\$\d+")
 # WHERE id = and a value; a string is a blank there (strip_quoted).
 _ONE_KEY = re.compile(
-    r"\bWHERE\b.*?=(?:\s*(?:\?|%s|:\w+|\$\d+|-?\d)|\s+(?:AND\b|OR\b|RETURNING\b|;|$))",
+    rf"\bWHERE\b.*?=(?:\s*(?:{PARAMETER}|-?\d)|\s+(?:AND\b|OR\b|RETURNING\b|;|$))",
     re.IGNORECASE | re.DOTALL,
 )
 _JOINS = {
@@ -937,34 +941,15 @@ def _write_loop_findings(
     units = _units(collector, scoped)
     found = []
     for (sql, _), all_stmts in groups.items():
-        best: list[StatementEvent] | None = None
-        best_count = 0
-        driven: tuple[list[StatementEvent], int] | None = None
-        held: list[IgnoreBlock] = []
-        for stmts in _split(all_stmts, lambda s: s.scope, units):
-            # All statements of one ORM flush count as one write: the unit of
-            # work sends them one by one on a dialect without insertmanyvalues,
-            # and the code can only call flush() less often, not batch them
-            # further.
-            flushes = {s.flush for s in stmts if s.flush is not None}
-            count = len(flushes) + sum(1 for s in stmts if s.flush is None)
-            if count < threshold or _batching(stmts):
-                continue
-            if drive and _driven(stmts, _write_key):
-                if (driven is None or count > driven[1]) and not _hidden(
-                    sieve, stmts, KIND_WRITE_LOOP, sql, held
-                ):
-                    driven = (stmts, count)
-            elif count > best_count:
-                if _hidden(sieve, stmts, KIND_WRITE_LOOP, sql, held):
-                    continue
-                best, best_count = stmts, count
-        is_driven = best is None and driven is not None
-        if is_driven:
-            assert driven is not None
-            best, best_count = driven
+        loops = (
+            (stmts, writes)
+            for stmts in _split(all_stmts, units)
+            if (writes := _writes(stmts)) >= threshold and not _batching(stmts)
+        )
+        best, count, driven, _ = _largest(
+            loops, KIND_WRITE_LOOP, sql, sieve, drive, _write_key
+        )
         if best is None:
-            _note_hidden(sieve, held)
             continue
         verb = write_verb(best[0].sql)
         assert verb is not None
@@ -972,15 +957,23 @@ def _write_loop_findings(
             WriteLoopFinding(
                 sql,
                 verb,
-                best_count,
+                count,
                 best[0].callsite,
-                1 if scoped else _scope_count(best, lambda s: s.scope),
+                _scope_count(best, scoped),
                 scoped,
                 best[0].orm,
-                is_driven,
+                driven,
             )
         )
     return sorted(found, key=lambda f: -f.count)
+
+
+def _writes(stmts: Sequence[StatementEvent]) -> int:
+    """How many writes ``stmts`` count as: those of one ORM flush are one. The
+    unit of work sends them one by one on a dialect without insertmanyvalues,
+    and the code can only call flush() less often, not batch them further."""
+    flushes = {s.flush for s in stmts if s.flush is not None}
+    return len(flushes) + sum(1 for s in stmts if s.flush is None)
 
 
 def _write_key(stmt: StatementEvent) -> object:
@@ -1283,7 +1276,7 @@ def _walks(runs: Sequence[_Run]) -> bool:
         return False
     if not first.limits and not first.offsets:
         return False  # a range condition without LIMIT is a filter, not a page
-    sizes = [v for v in first.limits if isinstance(v, int) and not isinstance(v, bool)]
+    sizes = [v for v in first.limits if _is_int(v)]
     if any(size <= 1 for size in sizes):
         return False
     page = min(sizes, default=None)
@@ -1321,7 +1314,7 @@ def _walks(runs: Sequence[_Run]) -> bool:
     return length > 1
 
 
-def _is_int(value: object) -> bool:
+def _is_int(value: object) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
@@ -1341,7 +1334,7 @@ def _keyset_moved(before: Sequence[Any], after: Sequence[Any]) -> int | None:
             continue
         if not (_is_int(a) and _is_int(b)):
             return None
-        steps.append(abs(int(b) - int(a)))
+        steps.append(abs(b - a))
     return min(steps, default=None)
 
 
@@ -1465,84 +1458,59 @@ def _small_repeat_findings(
     for key, all_stmts in _repeat_groups(collector, test_code).items():
         if key in skip or _paginates(all_stmts[0].sql):
             continue
-        best: list[StatementEvent] | None = None
-        driven: list[StatementEvent] | None = None
-        held: list[IgnoreBlock] = []
-        for stmts in _split(all_stmts, lambda s: s.scope, units):
-            if not small <= len(stmts) < threshold or _batching(stmts):
-                continue
-            if through:
-                if _through(stmts) is None or not _through_loop(stmts, small):
-                    continue
-            else:
-                sites = {
-                    (s.callsite.filename, s.callsite.lineno) if s.callsite else None
-                    for s in stmts
-                }
-                if len(sites) != 1 or None in sites:
-                    continue
-                try:
-                    runs = {(_WS.sub(" ", s.sql), repr(s.parameters)) for s in stmts}
-                except Exception:  # noqa: BLE001  # a parameter without a repr: unknown
-                    runs = set()
-                if len(runs) != len(stmts):
-                    continue
-            if drive and _driven(stmts):
-                if (driven is None or len(stmts) > len(driven)) and not _hidden(
-                    sieve, stmts, KIND_REPEAT, key, held
-                ):
-                    driven = stmts
-            elif best is None or len(stmts) > len(best):
-                if _hidden(sieve, stmts, KIND_REPEAT, key, held):
-                    continue
-                best = stmts
-        is_driven = best is None and driven is not None
-        if is_driven:
-            best = driven
-        if best is None:
-            _note_hidden(sieve, held)
-        else:
+        loops = (
+            (stmts, len(stmts))
+            for stmts in _split(all_stmts, units)
+            if small <= len(stmts) < threshold
+            and not _batching(stmts)
+            and (_through_loop(stmts, small) if through else _one_line_loop(stmts))
+        )
+        best, count, driven, _ = _largest(loops, KIND_REPEAT, key, sieve, drive)
+        if best is not None:
             found.append(
                 RepeatFinding(
                     key,
-                    len(best),
+                    count,
                     best[0].callsite,
                     True,
-                    1 if scoped else _scope_count(best, lambda s: s.scope),
+                    _scope_count(best, scoped),
                     scoped,
                     best[0].orm,
-                    is_driven,
-                    _through(best),
-                    _through_lookup(best),
+                    driven,
+                    _shared(s.through for s in best),
+                    _shared(s.through_lookup for s in best),
                 )
             )
     return sorted(found, key=lambda f: -f.count)
 
 
-def _through(stmts: Sequence[StatementEvent]) -> str | None:
-    """The relation all of ``stmts`` were built from, or None."""
-    labels = {s.through for s in stmts}
-    return labels.pop() if len(labels) == 1 else None
+def _one_line_loop(stmts: Sequence[StatementEvent]) -> bool:
+    """Whether ``stmts`` ran at one line, each with other parameters or literals."""
+    site = _shared(
+        s.callsite and (s.callsite.filename, s.callsite.lineno) for s in stmts
+    )
+    if site is None:
+        return False
+    try:
+        runs = {(_WS.sub(" ", s.sql), repr(s.parameters)) for s in stmts}
+    except Exception:  # noqa: BLE001  # a parameter without a repr: unknown
+        return False
+    return len(runs) == len(stmts)
 
 
 def _through_loop(stmts: Sequence[StatementEvent], small: int) -> bool:
-    """Whether ``stmts``, built from one relation's related managers, read
+    """Whether ``stmts`` were built from one relation's related managers and read
     ``small`` or more parents of one query line, or, for parents whose query
     is unknown, at one line: a loop over the parents, not a few lookups of
     one parent, nor straight-line code with a parent of its own at each line
     (as ``_n_plus_one_groups`` groups the loads of a relation)."""
+    if _shared(s.through for s in stmts) is None:
+        return False
     groups: dict[object, set[object]] = {}
     for stmt in stmts:
         key = stmt.through_from or ("read", stmt.callsite)
         groups.setdefault(key, set()).add(stmt.through_parent)
     return any(len(parents) >= small for parents in groups.values())
-
-
-def _through_lookup(stmts: Sequence[StatementEvent]) -> tuple[str, str] | None:
-    """The parent query and lookup of the relation all of ``stmts`` were
-    built from, when they agree; else None."""
-    lookups = {s.through_lookup for s in stmts}
-    return lookups.pop() if len(lookups) == 1 else None
 
 
 def _repeat_findings(
@@ -1558,42 +1526,29 @@ def _repeat_findings(
     found: list[RepeatFinding] = []
     hidden: set[str] = set()
     for key, all_stmts in _repeat_groups(collector, test_code).items():
-        best: list[StatementEvent] | None = None
-        driven: list[StatementEvent] | None = None
-        held: list[IgnoreBlock] = []
-        for stmts in _split(all_stmts, lambda s: s.scope, units):
-            if len(stmts) < threshold or _batching(stmts):
-                continue
-            if drive and _driven(stmts):
-                if (driven is None or len(stmts) > len(driven)) and not _hidden(
-                    sieve, stmts, KIND_REPEAT, key, held
-                ):
-                    driven = stmts
-            elif best is None or len(stmts) > len(best):
-                if _hidden(sieve, stmts, KIND_REPEAT, key, held):
-                    continue
-                best = stmts
-        is_driven = best is None and driven is not None
-        if is_driven:
-            best = driven
+        loops = (
+            (stmts, len(stmts))
+            for stmts in _split(all_stmts, units)
+            if len(stmts) >= threshold and not _batching(stmts)
+        )
+        best, count, driven, held = _largest(loops, KIND_REPEAT, key, sieve, drive)
         if best is None:
             if held:
                 hidden.add(key)
-            _note_hidden(sieve, held)
             continue
         site = next((s.callsite for s in best if s.callsite), None)
         found.append(
             RepeatFinding(
                 key,
-                len(best),
+                count,
                 site,
                 False,
-                1 if scoped else _scope_count(best, lambda s: s.scope),
+                _scope_count(best, scoped),
                 scoped,
                 best[0].orm,
-                is_driven,
-                _through(best),
-                _through_lookup(best),
+                driven,
+                _shared(s.through for s in best),
+                _shared(s.through_lookup for s in best),
                 _same_question(best),
                 _constant(best),
             )
