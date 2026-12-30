@@ -498,7 +498,7 @@ def test_the_first_rows_of_each_key_are_numbered_not_fetched_with_in(
         "SELECT id FROM t WHERE t.a = ? ORDER BY t.b",  # all of them
         "SELECT id FROM t WHERE t.a > ? ORDER BY t.b LIMIT ?",  # not of a key
         'SELECT id FROM t WHERE "t"."id" = ? ORDER BY "t"."id" ASC LIMIT ?',  # its row
-        "SELECT id FROM t WHERE t.a = ? AND t.b = ? ORDER BY t.b LIMIT ?",
+        "SELECT id FROM t WHERE t.a = ? OR t.b = ? ORDER BY t.b LIMIT ?",
     ],
 )
 def test_other_lookups_keep_the_general_fix(sql: str) -> None:
@@ -1047,8 +1047,8 @@ def test_the_key_is_known_behind_a_cast_written_by_hand(bind: str) -> None:
     assert "WHERE page.site IN (...) with every value" in _message(sql, params)
     message = _message(f"{sql} ORDER BY page.day LIMIT 1", params)
     assert "row_number()" in message
-    # another condition, or a value made of the parameter, is no key alone
-    for tail in (" AND page.id > 3", " + 1", " || 'x'"):
+    # a value made of the parameter, or one of two conditions, is no key alone
+    for tail in (" OR page.id > 3", " + 1", " || 'x'"):
         assert "with every value" not in _message(sql + tail, params)
 
 
@@ -1094,11 +1094,12 @@ def test_a_column_label_is_no_alias_of_a_table() -> None:
         assert "partition_by=" not in _message(sql, [(i, 1) for i in range(6)])
 
 
-def test_a_comma_join_with_its_condition_in_where_keeps_the_general_fix() -> None:
+def test_a_comma_join_with_its_condition_in_where_is_another_condition() -> None:
     sql = (
         "SELECT p.id FROM other o, page p "
         "WHERE p.site = o.id AND o.id = ? ORDER BY p.day LIMIT ?"
     )
     message = _message(sql, [(i, 1) for i in range(6)])
-    assert "WHERE id IN (...)" in message
-    assert "with every value" not in message
+    assert "PARTITION BY o.id" in message
+    assert "is enough" not in message  # a join: several rows for a unique key
+    assert "(the key is o.id: keep the other conditions of the WHERE)" in message

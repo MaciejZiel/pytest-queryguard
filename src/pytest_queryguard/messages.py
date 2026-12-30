@@ -138,6 +138,12 @@ _RANGE_VALUE_FIX_DJANGO = [
     '       a={0}("value"{1}, filter=Q(...)), b={0}("value"{1}, filter=Q(...))),',
     "       or group by the day when every range is a day",
 ]
+# the same for more than one plain aggregate: coalesce(sum(x), 0), or two of them
+_RANGES_FIX = [
+    "  fix: compute all the ranges in one query, with one set of columns for each",
+    "       range: the columns of this statement, with the range as a condition",
+    "       inside each aggregate instead of in the WHERE",
+]
 _SAME_FIX = [
     "  fix: every run asked for the same rows: run it once, before the loop, and",
     "       reuse the result. If the rows change in between, read all of them",
@@ -196,58 +202,92 @@ _PLAIN_ORDER = re.compile(
 _PLAIN_COLUMNS = re.compile(
     rf"SELECT (?:(?:{_NAME}|(?:\"?\w+\"?\.)?\*)(?:, ?| (?=FROM )))+FROM ", re.IGNORECASE
 )
-_ONE_TABLE = re.compile(rf" FROM {_NAME}(?: (?:AS )?\"?\w+\"?)? $", re.IGNORECASE)
-# SELECT sum(x) FROM ... WHERE a >= ? AND a < ?, or a > ?, and nothing else: no
-# other parameter, column or condition, so each run reads one range of a column.
-_RANGE_AGGREGATE = re.compile(
+_ONE_TABLE = re.compile(rf" FROM {_NAME}(?: (?:AS )?\"?\w+\"?)? WHERE ", re.IGNORECASE)
+# FROM ... WHERE a >= ? AND a < ?, or a > ?, and nothing else: no other parameter
+# or condition, so each run reads one range of a column.
+_RANGE = re.compile(
+    r"SELECT (?:(?! FROM ).)+ FROM (?:(?! WHERE )[^()?%:$])+ WHERE "
+    rf"\(?({_NAME}) (?:>=? {_BIND} AND \1 <=? {_BIND}|(?:[<>]=?|<>|!=) {_BIND})\)?",
+    re.IGNORECASE,
+)
+_ONE_AGGREGATE = re.compile(
     rf"SELECT (?:(?:MIN|MAX|(COUNT|SUM|AVG))\((?(1)(DISTINCT )?){_NAME}\)|COUNT\(\*\))"
-    r"(?: AS \S+)? FROM (?:(?! WHERE )[^()?%:$])+ WHERE "
-    rf"\(?({_NAME}) (?:>=? {_BIND} AND \3 <=? {_BIND}|(?:[<>]=?|<>|!=) {_BIND})\)?",
+    r"(?: AS \S+)? FROM ",
     re.IGNORECASE,
 )
 _COUNT_ROWS = re.compile(r"SELECT COUNT\(\*\)", re.IGNORECASE)
-# not with a HAVING, whose value may be what differs between the runs
 _GROUPED = re.compile(
-    rf"{_KEY}GROUP BY ({_NAME}(?:, ?{_NAME})*)(?=$| ORDER BY | LIMIT )",
+    rf"{_KEY}GROUP BY ({_NAME}(?:, ?{_NAME})*)(?=$|( HAVING )| ORDER BY | LIMIT )",
+    re.IGNORECASE,
+)
+# WHERE a = ? AND b > ? AND c IS NULL, also in the parentheses Django writes
+_CONDITION = (
+    rf"(?:{_NAME}(?: ?(?:=|<>|!=|[<>]=?) ?| (?:NOT )?I?LIKE )(?:{_BIND}|{_NAME})"
+    rf"|{_NAME} IS (?:NOT )?NULL|(?:NOT )?{_NAME})"
+)
+_CONDITIONS = rf"{_CONDITION}(?: AND {_CONDITION})+"
+_ALL_OF = re.compile(
+    rf" WHERE (?:{_CONDITIONS}|\({_CONDITIONS}\))(?=$| (?:ORDER|LIMIT|OFFSET|FETCH|FOR) )",
     re.IGNORECASE,
 )
 
 
-def _one_key(sql: str, pattern: re.Pattern[str] = _ONE_KEY) -> re.Match[str] | None:
-    """``WHERE column = ?`` with the column as group 1, when it is the statement's
-    only filter."""
+def _one_key(
+    sql: str, changing: tuple[str, ...] | None, pattern: re.Pattern[str] = _ONE_KEY
+) -> re.Match[str] | None:
+    """``column = ?`` with the column as group 1: the statement's only filter
+    (``pattern``), or one of several joined by AND. ``changing``
+    (RepeatFinding.changing): only when its value alone differs between the runs;
+    None, when that is not known, is enough for an only filter."""
     match = pattern.search(sql)
-    if match is None or sql.upper().count(" WHERE ") != 1:
+    name = "" if changing is None or len(changing) != 1 else changing[0]
+    name = name.replace("`", '"')
+    if match is None and name and pattern is _ONE_KEY and _ALL_OF.search(sql):
+        key = re.compile(rf"(?<![\w.\"])({re.escape(name)}) ?= ?{_BIND}")
+        found = list(key.finditer(sql))
+        match = found[0] if len(found) == 1 else None
+    if match is None or (changing is not None and match[1] != name):
         return None
-    head = sql[: match.start()]
+    head, *rest = re.split(r" WHERE ", sql, flags=re.IGNORECASE)
     # in a subquery with a LIMIT, or numbered over all the rows: IN (...) would
     # give the LIMIT or the numbers of all the keys together
-    if head.count("(") != head.count(")") or re.search(
-        r"\bOVER\b", head, re.IGNORECASE
+    if (
+        match.end() <= len(head)  # in a JOIN ... ON
+        or len(rest) != 1
+        or head.count("(") != head.count(")")
+        or re.search(r"\bOVER\b", head, re.IGNORECASE)
     ):
         return None
     return match
 
 
-def _group_fix(sql: str, django: bool) -> list[str] | None:
+def _group_fix(
+    sql: str, changing: tuple[str, ...] | None, django: bool
+) -> list[str] | None:
     """The fix for ``WHERE author_id = ? GROUP BY status``: a group of each key."""
-    match = _one_key(sql, _GROUPED)
+    match = _one_key(sql, changing, _GROUPED)
     if match is None or any(
         _same_column(name, match[1]) for name in match[2].split(",")
     ):
+        return None
+    if match[3] and changing is None:  # the value of the HAVING may be what differs
         return None
     fix = _GROUP_FIX_DJANGO if django else _GROUP_FIX
     return [*fix, _GROUP_LIMIT] if _LIMIT.search(sql, match.end()) else fix
 
 
-def _range_fix(sql: str, distinct: bool, django: bool) -> list[str]:
+def _range_fix(sql: str, django: bool) -> list[str]:
+    one = _ONE_AGGREGATE.match(sql)
+    if one is None:
+        return _RANGES_FIX
     if _COUNT_ROWS.match(sql):
         return _RANGE_FIX_DJANGO if django else _RANGE_FIX
     name = _aggregate(sql) or ""
     if django:
-        more = ", distinct=True" if distinct else ""
+        more = ", distinct=True" if one[2] else ""
         return [s.format(name.capitalize(), more) for s in _RANGE_VALUE_FIX_DJANGO]
-    return [s.format(name, ".distinct()" * distinct) for s in _RANGE_VALUE_FIX]
+    more = ".distinct()" if one[2] else ""
+    return [s.format(name, more) for s in _RANGE_VALUE_FIX]
 
 
 def _limited_fix(
@@ -264,7 +304,7 @@ def _limited_fix(
         return None
     repeats = keys.repeats(sql, column, django)
     # a join can give several rows for a unique key
-    alone = _ONE_TABLE.search(sql[: match.start()]) is not None
+    alone = _ONE_TABLE.search(sql) is not None
     if repeats is False and (alone or any_row):
         return None
     if _LOCKED.search(sql, tail) or re.match(r"SELECT DISTINCT\b", sql, re.IGNORECASE):
@@ -325,15 +365,21 @@ def _repeat_fix(
     sql = sql.replace("`", '"')  # MySQL's quotes; string literals are "?" by now
     if _IN_LIST in sql:
         return _BATCHED_FIX
+    changing = source.changing if isinstance(source, RepeatFinding) else None
+    match = _one_key(sql, changing)
+    column = None if match is None else match[1].replace('"', "")
+    keep = []
+    if match and match.re is not _ONE_KEY:
+        keep = [f"       (the key is {column}: keep the other conditions of the WHERE)"]
     if _aggregate(sql, wrapped=True):
         # other parameters (JOIN ... ON, HAVING) make each run another question
         if " WHERE " not in sql.upper() and (constant or not re.search(_BIND, sql)):
             return _AGGREGATE_ONCE_FIX
-        if ranges := _RANGE_AGGREGATE.fullmatch(sql):
-            return _range_fix(sql, ranges[2] is not None, django)
-        if grouped := _group_fix(sql, django):
+        if _RANGE.fullmatch(sql):
+            return _range_fix(sql, django)
+        if grouped := _group_fix(sql, changing, django):
             return grouped
-        fix = _AGGREGATE_FIX_DJANGO if django else _AGGREGATE_FIX
+        fix = [*(_AGGREGATE_FIX_DJANGO if django else _AGGREGATE_FIX), *keep]
         if not django and _aggregate(sql, wrapped=True) == "count":
             fix = [*fix, _COUNT_ZERO]
         if _COUNT_ROWS.match(sql) and re.search(
@@ -343,18 +389,17 @@ def _repeat_fix(
         return fix
     if django and source.through:
         return _through_fix(source.through, source.through_lookup)
-    if grouped := _group_fix(sql, django):
+    if grouped := _group_fix(sql, changing, django):
         return grouped
-    match = _one_key(sql)
-    column = None if match is None else match[1].replace('"', "")
     if match and _LIMIT.search(sql, match.end(1)):
         limited = _limited_fix(sql, written, match, django)
         if limited is not None:
-            return limited
+            general = limited in (_REPEAT_FIX, _REPEAT_FIX_DJANGO)
+            return limited if general else [*limited, *keep]
     if django:
         return [
             *_REPEAT_FIX_DJANGO,
-            *([] if column is None else [f"       here the key is {column}"]),
+            *(keep or ([f"       here the key is {column}"] if column else [])),
         ]
     if column is None:
         return _REPEAT_FIX
@@ -362,6 +407,7 @@ def _repeat_fix(
         *_REPEAT_FIX,
         f"       here: WHERE {column} IN (...) with every value, then match",
         f"       the rows on {column}",
+        *keep,
     ]
 
 

@@ -88,6 +88,10 @@ The fix that a finding suggests:
 - `INSERT ... SELECT` and upserts (`ON CONFLICT`, `ON DUPLICATE KEY`, `INSERT
   IGNORE`, `REPLACE`, `MERGE`) in a loop no longer get `session.add_all(rows)`,
   which is a plain `INSERT`.
+- The key is the column whose value differs between the runs. Among several
+  conditions (`WHERE user_id = ? AND status = ?`) it is named too, with a note to
+  keep the others, and a column whose value stays the same (`JOIN u ON u.id = ?
+  WHERE p.status = 'live'`) no longer is.
 - A count per day or other range: count all the ranges in one query. A walk
   through a tree: a note that one loader option covers one level.
 - The key column is named (`here the key is ...`) for Django too, and with
