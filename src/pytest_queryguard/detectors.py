@@ -1602,13 +1602,15 @@ _SLOT = re.compile(
     rf"(?P<comment>--|/\*)|`[^`]*`|{_BIND.pattern}|(?P<number>{_NUMBER.pattern})",
     re.IGNORECASE,
 )
+_WHERE = re.compile(r"\bWHERE\b", re.IGNORECASE)
 # The column of ``column = value``, searched on the text before the value.
 _BEFORE_VALUE = re.compile(rf"""([\w."`]+)\s*=\s*{_CAST_OPEN}-?$""", re.IGNORECASE)
 
 
 def _changing(stmts: Sequence[StatementEvent]) -> tuple[str, ...] | None:
     """What the values that differ between the runs are compared with: the column
-    of ``column = value``, "" for any other place. None when it is not known.
+    of ``column = value``, "" for any other place, "?" ahead of the first WHERE.
+    None when it is not known.
 
     By place in the text, so a parameter used twice counts twice. Reads every
     run, so it is asked for a finding only.
@@ -1627,8 +1629,15 @@ def _changing(stmts: Sequence[StatementEvent]) -> tuple[str, ...] | None:
                 changed.update(i for i, (a, b) in pairs if a != b)
     except Exception:  # noqa: BLE001  # a value that is missing or has no repr
         return None
-    before = (sql[: slots[i][0]][-200:] for i in sorted(changed))
-    return tuple(m[1] if (m := _BEFORE_VALUE.search(t)) else "" for t in before)
+    where = _WHERE.search(sql)
+    places = []
+    for start in (slots[i][0] for i in sorted(changed)):
+        column = _BEFORE_VALUE.search(sql[max(0, start - 200) : start])
+        if where is not None and start < where.start():
+            places.append("?")
+        else:
+            places.append(column[1] if column else "")
+    return tuple(places)
 
 
 @functools.lru_cache(maxsize=512)

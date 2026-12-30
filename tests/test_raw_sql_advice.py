@@ -868,3 +868,30 @@ def test_only_the_text_of_the_fix_depends_on_the_runs() -> None:
     )
     assert "secret" not in repr(known) + known.message + repr(found)
     assert "610" not in repr(known) + known.message + repr(found)
+
+
+@pytest.mark.parametrize("columns", ["SUM(CASE WHEN a = ? THEN x END)", "SUM(x * ?)"])
+def test_a_value_of_the_select_list_is_no_range(columns: str) -> None:
+    sql = f"SELECT {columns} FROM t WHERE day > ?"
+    assert "all the ranges" not in _of_runs([(sql, (i, 1)) for i in range(6)])
+    assert "all the ranges" in _of_runs([(sql, (1, i)) for i in range(6)])
+    # one event, as in the growth check: which value differs is not known
+    collector = QueryCollector()
+    collector.statements.extend(StatementEvent(sql, None, None) for _ in range(6))
+    (found,) = detect(collector, relationship_threshold=2, repeat_threshold=5)
+    assert "all the ranges" not in make_finding(found).message
+
+
+@pytest.mark.parametrize("top", ["TOP 1", "TOP (1)", "TOP ?", "DISTINCT TOP (?)"])
+@pytest.mark.parametrize("where", ["t.a = ?", "t.a = ? AND t.b = ?"])
+def test_the_top_rows_of_a_key_get_no_in_list(top: str, where: str) -> None:
+    sql = f"SELECT {top} t.id FROM t WHERE {where} ORDER BY t.d DESC"
+    first = (1,) * top.count("?")
+    rest = (1,) * (where.count("?") - 1)
+    message = _of_runs([(sql, (*first, i, *rest)) for i in range(6)])
+    assert "t.a" not in message[message.index("fix:") :]
+    # a column with that name is no limit
+    message = _of_runs(
+        [(f"SELECT top FROM t WHERE {where}", (i, *rest)) for i in range(6)]
+    )
+    assert "WHERE t.a IN (...)" in message

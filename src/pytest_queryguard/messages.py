@@ -189,6 +189,8 @@ _ONE_KEY = re.compile(rf"{_KEY}(?:$|ORDER\s|LIMIT\s|OFFSET\s|FOR\s)", re.IGNOREC
 
 # what follows it; a column can have the name of a keyword (ORDER BY k.offset)
 _LIMIT = re.compile(rf"\b(?:LIMIT {_BIND}|FETCH (?:FIRST|NEXT)\b)", re.IGNORECASE)
+# SQL Server's LIMIT, ahead of the columns
+_TOP = re.compile(rf"SELECT (?:DISTINCT )?TOP ?\(?(?:\d|{_BIND})", re.IGNORECASE)
 _OFFSET = re.compile(rf"\bOFFSET {_BIND}|\bLIMIT {_BIND} ?, ?", re.IGNORECASE)
 _LOCKED = re.compile(r"\bFOR (?:UPDATE|SHARE|NO KEY|KEY)\b", re.IGNORECASE)
 _ORDER = re.compile(
@@ -256,6 +258,7 @@ def _one_key(
         or len(rest) != 1
         or head.count("(") != head.count(")")
         or re.search(r"\bOVER\b", head, re.IGNORECASE)
+        or _TOP.match(head)
     ):
         return None
     return match
@@ -274,6 +277,14 @@ def _group_fix(
         return None
     fix = _GROUP_FIX_DJANGO if django else _GROUP_FIX
     return [*fix, _GROUP_LIMIT] if _LIMIT.search(sql, match.end()) else fix
+
+
+def _differs_in_where(sql: str, changing: tuple[str, ...] | None) -> bool:
+    """Whether the runs differ in the WHERE alone, not in a value of the SELECT
+    list (``sum(x * ?)``)."""
+    if changing is None:
+        return re.search(_BIND, sql.upper().partition(" FROM ")[0]) is None
+    return "?" not in changing
 
 
 def _range_fix(sql: str, django: bool) -> list[str]:
@@ -375,7 +386,7 @@ def _repeat_fix(
         # other parameters (JOIN ... ON, HAVING) make each run another question
         if " WHERE " not in sql.upper() and (constant or not re.search(_BIND, sql)):
             return _AGGREGATE_ONCE_FIX
-        if _RANGE.fullmatch(sql):
+        if _RANGE.fullmatch(sql) and _differs_in_where(sql, changing):
             return _range_fix(sql, django)
         if grouped := _group_fix(sql, changing, django):
             return grouped
