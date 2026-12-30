@@ -187,6 +187,7 @@ queryguard: N+1 detected
        statement filters on: select(Child.parent_id, func.count())
        .group_by(Child.parent_id), or a correlated scalar subquery
        (column_property) loaded with the parent query
+       (an item without rows has no group there: its count is 0)
 =========================== short test summary info ============================
 FAILED tests/test_customers.py::test_customers_has_no_query_per_customer - Fa...
 1 failed, 1 passed in 0.11s

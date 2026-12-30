@@ -236,6 +236,22 @@ def test_a_count_per_range_is_counted_in_one_query() -> None:
 
 
 @pytest.mark.parametrize(
+    ("column", "function"),
+    [
+        ("sum(total)", "func.sum(case((condition, Model.value)))"),
+        ("count(paid_at)", "func.count(case((condition, Model.value)))"),
+        (
+            "count(DISTINCT user_id)",
+            "func.count(case((condition, Model.value)).distinct())",
+        ),
+    ],
+)
+def test_another_aggregate_of_each_range(column: str, function: str) -> None:
+    sql = f"SELECT {column} FROM orders WHERE a >= ? AND a < ?"
+    assert function in _message(sql, [(i, i + 1) for i in range(6)])
+
+
+@pytest.mark.parametrize(
     "sql",
     [
         # with a key it is one number per key, whatever stands beside it
@@ -246,10 +262,6 @@ def test_a_count_per_range_is_counted_in_one_query() -> None:
         "SELECT count(*) FROM orders WHERE state <> ? AND kind <> ?",
         "SELECT count(*) FROM o JOIN u ON u.id = ? WHERE o.a >= ? AND o.a < ?",
         "SELECT count(*) FROM orders WHERE a >= ? AND b < ?",
-        "SELECT sum(total) FROM orders WHERE a >= ? AND a < ?",
-        # these count something else than the rows
-        "SELECT count(DISTINCT user_id) FROM orders WHERE a >= ? AND a < ?",
-        "SELECT count(paid_at) FROM orders WHERE a >= ? AND a < ?",
     ],
 )
 def test_other_aggregates_keep_the_general_advice(sql: str) -> None:
@@ -533,7 +545,7 @@ def test_only_a_key_of_several_rows_has_its_rows_numbered(
     table = column.partition(".")[0]
     sql = f"SELECT x FROM {table} WHERE {column} = ? ORDER BY {table}.number LIMIT ?"
     message = _message(sql, [(i, 1) for i in range(6)])
-    assert ("row_number()" in message) is rows
+    assert ("partition_by=" in message) is rows
     assert (f"WHERE {column} IN (...)" in message) is not rows
 
 
@@ -554,7 +566,7 @@ def test_only_a_key_of_several_rows_has_its_rows_numbered(
 )
 def test_the_table_of_an_alias_is_found(tables: str, column: str, rows: bool) -> None:
     sql = f"SELECT x FROM {tables} WHERE {column} = ? ORDER BY day LIMIT ?"
-    assert ("row_number()" in _message(sql, [(i, 1) for i in range(6)])) is rows
+    assert ("partition_by=" in _message(sql, [(i, 1) for i in range(6)])) is rows
 
 
 @pytest.mark.parametrize(
@@ -1073,13 +1085,13 @@ def test_the_table_of_an_alias_is_found_after_a_comma(
 ) -> None:
     sql = f"SELECT x, day FROM {tables} WHERE {column} = ? ORDER BY day LIMIT ?"
     message = _message(sql, [(i, 1) for i in range(6)])
-    assert ("row_number()" in message) is rows
+    assert ("partition_by=" in message) is rows
 
 
 def test_a_column_label_is_no_alias_of_a_table() -> None:
     for table in ("other p", "(SELECT * FROM other) p"):
         sql = f"SELECT o.day, page p FROM {table} WHERE p.site = ? ORDER BY day LIMIT ?"
-        assert "row_number()" not in _message(sql, [(i, 1) for i in range(6)])
+        assert "partition_by=" not in _message(sql, [(i, 1) for i in range(6)])
 
 
 def test_a_comma_join_with_its_condition_in_where_keeps_the_general_fix() -> None:

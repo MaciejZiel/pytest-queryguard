@@ -19,18 +19,18 @@ _COLUMNS = re.compile(
 )
 
 
-def repeats(sql: str, column: str, django: bool) -> bool:
-    """Whether the filter column of ``sql`` is known not to be unique.
+def repeats(sql: str, column: str, django: bool) -> bool | None:
+    """Whether several rows can have one value of the filter column of ``sql``.
 
     ``column`` as the statement names it, without quotes: ``orders.user_id``, or
-    ``user_id`` when the statement reads one table. False when no model has the
-    column, or it has a key of its own in one of them.
+    ``user_id`` when the statement reads one table. False when the column has a
+    key of its own, None when no model has it or two of them differ.
     """
     table, _, name = column.rpartition(".")
     if not table:
         match = _ONE_TABLE.search(sql)
         if match is None:
-            return False
+            return None
         table = match.group(1)
     elif tables := set(
         # the names before FROM are columns with a label
@@ -41,10 +41,10 @@ def repeats(sql: str, column: str, django: bool) -> bool:
         )
     ):
         if len(tables) > 1:  # a subquery uses the name for another table
-            return False
+            return None
         table = tables.pop()
-    found = list((_django if django else _sqlalchemy)(table, name))
-    return bool(found) and all(found)
+    found = set((_django if django else _sqlalchemy)(table, name))
+    return found.pop() if len(found) == 1 else None
 
 
 def set_by_update(sql: str | None) -> list[str]:

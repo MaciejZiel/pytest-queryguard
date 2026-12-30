@@ -224,7 +224,15 @@ The same aggregate over the whole table (no `WHERE`, the same parameters each
 time) is run once before the loop.
 A query for the first rows of one key (`WHERE user_id = ? ORDER BY day DESC
 LIMIT 1`) is replaced by one that numbers the rows of every key (`row_number()`),
-when the models show that the column is not unique.
+unless the models show that the column is unique. When no model has the column
+(raw SQL on an unmapped table) the fix is written in SQL, with the names of the
+statement; it is right for a unique key too. A `LIMIT` without an `ORDER BY` on
+another column takes any row of the key, so it gets `WHERE user_id IN (...)`
+without the `LIMIT`. With a second condition (`WHERE user_id = ? AND status = ?`)
+the key is not known, and the general text stays.
+A query with `GROUP BY` on another column than the key (`WHERE user_id = ? GROUP BY
+status`) needs the key in the `SELECT` list and the `GROUP BY` too. With a
+`HAVING`, a second condition or `GROUP BY 1` the general text stays.
 
 Schema reflection is not counted either, by this rule or by the small-repeat
 rule: SQLAlchemy's `MetaData.reflect()`, `Inspector.has_table()` and

@@ -236,6 +236,52 @@ def test_the_counts_of_ranges_run(tables: dict[str, Any]) -> None:
     assert eval(snippet, {"Model": model, "Count": Count, "Q": Q}) == {"a": 10, "b": 0}
 
 
+@pytest.mark.parametrize("name", ["Count", "Sum"])
+@pytest.mark.parametrize("distinct", [True, False])
+def test_the_aggregates_of_ranges_run(
+    tables: dict[str, Any], name: str, distinct: bool
+) -> None:
+    model, function = tables["Post"], AGGREGATES[name]
+    with measure() as collector:
+        wanted = [
+            model.objects.filter(pk__gt=i).aggregate(
+                n=function("views", distinct=distinct)
+            )["n"]
+            for i in range(6)
+        ]
+    (finding,) = detections(collector)
+    message = make_finding(finding).message
+    (snippet,) = re.findall(r"Model\.objects\.aggregate\(.*\)\)", message, re.DOTALL)
+    snippet = snippet.replace('"value"', '"views"')
+    for i in range(2):
+        snippet = snippet.replace("Q(...)", f"Q(pk__gt={i})", 1)
+    row = eval(snippet, {"Model": model, **AGGREGATES, "Q": Q})
+    assert [row["a"], row["b"]] == wanted[:2]
+
+
+def test_an_annotated_queryset_of_a_relation_is_prefetched(
+    tables: dict[str, Any],
+) -> None:
+    def counted(marks: Any) -> Any:
+        return marks.annotate(n=Count("post__mark")).order_by("pk")
+
+    topics = tables["Topic"].objects
+    with measure() as collector:
+        wanted = {
+            topic.pk: [(mark.pk, mark.n) for mark in counted(topic.mark_set)]
+            for topic in topics.all()
+        }
+    (finding,) = detections(collector)
+    message = make_finding(finding).message
+    code = message[message.index("Topic.objects.") : message.index(", or query")]
+    code = "".join(line.strip() for line in code.splitlines())
+    code = code.replace("queryset=...", "queryset=marks").replace('"..."', '"counted"')
+    scope = {**tables, "Prefetch": Prefetch, "marks": counted(tables["Mark"].objects)}
+    rows = eval(code, scope)
+    assert {r.pk: [(m.pk, m.n) for m in r.counted] for r in rows} == wanted
+    assert any(wanted.values())
+
+
 @pytest.mark.usefixtures("seeded")
 def test_the_first_row_of_each_key_is_numbered() -> None:
     authors = [author.pk for author in Author.objects.all()]
@@ -333,9 +379,9 @@ def test_bulk_create_is_not_promised_for_multi_table_inheritance() -> None:
 
 
 @pytest.mark.usefixtures("seeded")
-@pytest.mark.parametrize("name", ["pk", "one-to-one", "constraint", "unknown"])
+@pytest.mark.parametrize("name", ["pk", "one-to-one", "constraint"])
 def test_a_lookup_of_one_row_with_an_order_is_no_first_row_of_a_key(
-    tables: dict[str, Any], name: str, monkeypatch: pytest.MonkeyPatch
+    name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Meta.ordering and .filter(pk=pk).first()
     if name == "constraint":
@@ -345,9 +391,8 @@ def test_a_lookup_of_one_row_with_an_order_is_no_first_row_of_a_key(
         "pk": Book.objects.order_by("title"),
         "one-to-one": AuthorProfile.objects.order_by("bio"),
         "constraint": Book.objects.order_by("title"),
-        "unknown": tables["Post"].objects.order_by("views"),  # not in the registry
     }[name]
-    column = {"pk": "pk", "unknown": "topic"}.get(name, "author")
+    column = "pk" if name == "pk" else "author"
     with measure() as collector:
         for value in range(1, 7):
             rows.filter(**{column: value}).first()
@@ -355,6 +400,33 @@ def test_a_lookup_of_one_row_with_an_order_is_no_first_row_of_a_key(
     message = make_finding(finding).message
     assert "RowNumber" not in message
     assert "in_bulk(ids)" in message
+
+
+def test_the_first_row_of_a_key_that_no_model_has_is_numbered_in_sql(
+    tables: dict[str, Any],
+) -> None:
+    posts = tables["Post"].objects  # not in the registry, as a table of raw SQL
+    with measure() as collector:
+        wanted = [
+            posts.filter(topic=topic).order_by("-views", "pk").first()
+            for topic in range(1, 7)
+        ]
+    (finding,) = detections(collector)
+    message = make_finding(finding).message
+    assert "in_bulk" not in message
+    code = " ".join(message[message.index("SELECT * FROM") :].split())
+    code = code[: code.index(" (rn <= 1")]
+    table = connection.ops.quote_name(tables["Post"]._meta.db_table)
+    code = code.replace("SELECT ...,", f"SELECT {table}.*,")
+    code = code.replace("FROM ...", f"FROM {table}")
+    code = code.replace("IN (...)", "IN (1, 2, 3, 4, 5, 6)")
+    with connection.cursor() as cursor:
+        cursor.execute(code)
+        assert cursor.description is not None
+        place = [column[0] for column in cursor.description].index("id")
+        found = {row[place] for row in cursor.fetchall()}
+    assert found == {post.pk for post in wanted if post is not None}
+    assert found
 
 
 @pytest.mark.usefixtures("seeded")
