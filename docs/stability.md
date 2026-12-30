@@ -147,7 +147,7 @@ follows them too:
   `--no-queryguard-show-patch`); of the two, the last one on the command line
   wins. Flags without an ini option (`--queryguard-report`,
   `--queryguard-json`, `--queryguard-sarif`, `--queryguard-codequality`,
-  `--queryguard-write-patch`, the
+  `--queryguard-prune-baseline`, the
   two `--queryguard-update-*` flags) are about one run, not about the project.
 - Options with a fixed set of values ignore case and surrounding spaces.
   How strongly a check reports is always spelled `off`, `warn` or `fail`
@@ -455,7 +455,7 @@ command-line flags are marked `EXPERIMENTAL` in `pytest --help`.
 - The Django test runner for `manage.py test` (since 1.1.0),
   `pytest_queryguard.django`: `QueryGuardRunner`, `QueryGuardTestCase`, the
   `QUERYGUARD` setting and its keys, `--queryguard-mode`,
-  `--queryguard-update-baseline` and `--queryguard-json` (since 1.3.0), the
+  `--queryguard-update-baseline`, `--queryguard-prune-baseline` and `--queryguard-json` (since 1.3.0), the
   test ids of its JSON report (pytest's node ids, or unittest's dotted id
   when the test has no file below the current directory), and the failures
   and warnings it reports. It is used only when you set it as `TEST_RUNNER`

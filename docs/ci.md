@@ -33,7 +33,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -e ".[test]"        # your project and its test dependencies
-      - uses: MaciejZiel/pytest-queryguard-action@v1.5.0   # a release tag, or a commit SHA
+      - uses: MaciejZiel/pytest-queryguard-action@v1.6.0   # a release tag, or a commit SHA
         with:
           pytest-args: tests/   # no -x: see below
           # baseline: queryguard-baseline.json   # add once the file exists, see below
@@ -133,12 +133,12 @@ latest finished run of the same workflow on the base branch (a push or
 scheduled run, never a pull-request run: a fork's pull request from its own
 `main` would otherwise count as the base), compares the
 two, and writes the result to the job summary and to one pull-request
-comment:
+comment (table rules left out here):
 
 ```
 ### pytest-queryguard: queries compared with the base branch
 
-412 tests compared: 3120 -> 3187 statements (+67). 2 run more, 1 fewer; 1 new finding, 0 fixed.
+412 tests compared: 3120 -> 3187 statements (+67). **2** run more, 1 fewer; **1** new finding, 0 fixed.
 
 #### New findings
 | Kind | Label | Where | Times | Tests |

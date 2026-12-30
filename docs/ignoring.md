@@ -188,6 +188,7 @@ The report then starts with:
 ```
   Order.customer was lazy-loaded 5 times
   first at app/export.py:10 in export_orders
+    called from tests/test_export.py:5 in test_export_orders
 ```
 
 What follows from that, checked by `tests/test_ignore.py`:

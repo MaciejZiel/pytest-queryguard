@@ -47,11 +47,14 @@ Two limits of "does not disturb":
 
 ## What is reported
 
+The column here has no `ForeignKey`: with one, InnoDB creates the index itself.
+
 ```
 queryguard: missing index
 
   orders is read in full: full table scan (type ALL) with filter orders.customer_id = ?
   first at app/orders.py:11 in orders_of
+    called from tests/test_orders.py:5 in test_orders_of
   kind: missing-index  label: orders
   docs: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#missing-index
   sql: SELECT orders.id, orders.customer_id FROM orders WHERE orders.customer_id = ?

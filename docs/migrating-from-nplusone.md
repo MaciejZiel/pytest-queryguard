@@ -94,7 +94,7 @@ mapping](#concept-mapping) below explains the differences.
 | `signals.ignore(signals.lazy_load)` block | `with pytest_queryguard.ignore("relationship-load"):` ([the `ignore()` block](ignoring.md#the-ignore-block)), a marker, `@pytest.mark.queryguard_ignore("Order.customer")` (or its alias `allow_nplusone`), or an ini pattern |
 | Whitelist patterns with `fnmatch` | The same: `fnmatch` patterns in markers and `queryguard_ignore` |
 | A profiler around one block | `record_queries()` and `log.assert_no_nplusone()` |
-| Flask, Django, WSGI middleware | Flask and any WSGI or ASGI app: the [in-application mode](in-app.md) (`QueryGuardWSGI`, `QueryGuardASGI`). Django: as a test-suite check only ([Django](django.md)); no in-application mode |
+| Flask, Django, WSGI middleware | Flask and any WSGI or ASGI app: the [in-application mode](in-app.md) (`QueryGuardWSGI`, `QueryGuardASGI`). Django: checked in tests ([Django](django.md)), and in the running app with `QueryGuardMiddleware`, experimental ([in-application mode](in-app.md#django)) |
 
 ## Before and after
 
@@ -169,9 +169,9 @@ def customer_names(session: Session) -> list[str]:
 queryguard: N+1 detected
 
   Order.customer was lazy-loaded 3 times
-  first at orders.py:8 in customer_names
-    called from test_orders.py:5 in test_customer_names
-  parents loaded at orders.py:8 in customer_names
+  first at orders.py:9 in customer_names
+    called from test_orders.py:6 in test_customer_names
+  parents loaded at orders.py:9 in customer_names
   kind: relationship-load  label: Order.customer
   docs: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#relationship-load
   sql: SELECT customer.id, customer.name FROM customer WHERE customer.id = ?
@@ -224,7 +224,7 @@ with warnings:
 ```console
 $ pytest --queryguard-mode=warn
 test_orders.py::test_customer_names
-  .../test_orders.py:4: QueryGuardWarning: queryguard: N+1 detected
+  .../test_orders.py:5: QueryGuardWarning: queryguard: N+1 detected
   ...
 1 passed, 1 warning in 0.08s
 ```

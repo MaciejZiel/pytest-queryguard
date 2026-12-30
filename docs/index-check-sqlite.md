@@ -3,7 +3,7 @@
 The index check (`--queryguard-index-check` or `queryguard_index_check = true`)
 works on SQLite as well as on PostgreSQL 16 and newer. One switch covers both;
 the dialect of the connection decides how a statement is checked. The
-PostgreSQL check is described in `docs/design-0.2.md` and `docs/design-0.3.md`.
+PostgreSQL check has [its own page](index-check.md).
 
 ## What it does
 
@@ -32,6 +32,7 @@ queryguard: missing index
 
   orders is read in full: SCAN with filter orders.customer_id = ?
   first at app/orders.py:11 in orders_of
+    called from tests/test_orders.py:5 in test_orders_of
   kind: missing-index  label: orders
   docs: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#missing-index
   sql: SELECT orders.id, orders.customer_id FROM orders WHERE orders.customer_id = ?

@@ -1,17 +1,16 @@
 # Limitations
 
-
 - SQLAlchemy and the Django ORM ([Django](django.md)). The
   plugin listens to SQLAlchemy's events and Django's execute wrapper, so a
   statement that goes through neither is not counted, not budgeted and not
   checked for indexes, and nothing says so. That covers a raw `sqlite3`,
   `psycopg` or `asyncpg` connection used directly, and Peewee,
   Tortoise ORM and any other ORM. SQLModel and Flask-SQLAlchemy build on
-  SQLAlchemy sessions, so their statements should be seen (not tested here). If your suite passes but you expect findings, run
+  SQLAlchemy sessions, so their statements are seen. If your suite passes but you expect findings, run
   with `--queryguard-report`: a test that shows 0 statements was not seen.
-- The repeat rules count per test by default, so a test that makes several
-  independent requests in a loop, or through a server thread, can report a
-  repeat that is no loop. A `Session` begun from lines of its own (a store
+- The repeat rules count per test by default, so a test that calls the
+  application through a server thread can report a repeat that is no loop.
+  Each request of a test client is counted on its own. A `Session` begun from lines of its own (a store
   method that opens a `Session` per call, called on separate lines) is
   counted on its own; `Session`s begun from the same lines add up. Calls on
   separate lines are told apart by their call path, also in one shared
@@ -166,7 +165,7 @@
   `nextval()` call, an advisory lock or a write through `dblink` or
   `COPY ... TO PROGRAM`. A test that sees a sequence advance by more than it
   expects can look for such a function.
-- The index check looks only at `SELECT` and `WITH` statements and judges
+- The PostgreSQL index check looks only at `SELECT` and `WITH` statements and judges
   plans, not data: it says that no index can serve a filter, not that an
   existing index is a good one. A missing index that only a join would use
   (a join without a `WHERE` on that table) is not reported, because the
@@ -218,7 +217,7 @@
   keep the general text.
 - A finding names mapped classes without their module. Where the names of two
   classes would mix (a chain through `shop.Order` and `billing.Order`), it names
-  only the class of the relationship, or none; `queryguard lint` still writes the
+  only the class of the relationship, or none; `python -m pytest_queryguard.lint` still writes the
   chain.
 - Relationship and column loads are counted per `SELECT` sent to the
   database. A load that a `do_orm_execute` listener answers without one

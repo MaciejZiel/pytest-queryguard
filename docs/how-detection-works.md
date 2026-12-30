@@ -715,7 +715,9 @@ query each and no repeated rows:
 ```
   Customer.notes and Customer.orders were joined into one query side by side, once
   first at app/customers.py:12 in list_customers
+    called from tests/test_customers.py:5 in test_list_customers
   kind: cartesian-load  label: Customer.notes + Customer.orders
+  docs: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#cartesian-load
   each row repeats per pair of their items: the rows grow as their product
   fix: load all but one of them with selectinload, e.g.
        select(Customer).options(joinedload(Customer.notes), selectinload(Customer.orders))

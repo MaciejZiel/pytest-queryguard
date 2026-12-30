@@ -62,11 +62,11 @@ projects (only Litestar, pytest-asyncio and SQLModel may be missing).
 2. After it is merged, run the gate on `main` and wait for it to be green.
 3. Tag that commit `vX.Y.Z` and push the tag; `release.yml` checks that a
    gate run on `main` at that commit succeeded, then builds and publishes.
+   Without one its `gate` job fails and nothing is published; run the gate
+   on that commit, then re-run the release workflow.
    After a final release, once PyPI has it, publish `server.json` to the MCP
    Registry with `mcp-publisher login github` and `mcp-publisher publish`
    (the maintainer's GitHub login owns the `io.github.MaciejZiel` names).
-   Without one its `gate` job fails and nothing is published; run the gate
-   on that commit, then re-run the release workflow.
 4. Once the package is on PyPI, update
    [`MaciejZiel/pytest-queryguard-action`](https://github.com/MaciejZiel/pytest-queryguard-action)
    (until `release.yml` does it, see the

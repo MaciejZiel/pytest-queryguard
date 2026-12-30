@@ -1,7 +1,7 @@
 # Accuracy on a corpus of realistic code
 
 How often does pytest-queryguard report code that is fine, and how often does it
-miss code that is not? This page measures that on a corpus of 283 small
+miss code that is not? This page measures that on a corpus of 284 small
 scenarios, publishes the numbers, and lists every disagreement. The scenarios
 were written by the author of the plugin, so read the numbers as a regression
 baseline and a list of known limits, not as a benchmark of how the plugin does on
@@ -11,7 +11,7 @@ your code.
 
 - The corpus is in `tests/corpus/scenarios`: one module per scenario, 137 marked
   **BUG** (an N+1, a row-by-row write, a cartesian load, an eager load or columns
-  loaded for nothing: what a reviewer would ask to fix) and 146 marked **CLEAN**
+  loaded for nothing: what a reviewer would ask to fix) and 147 marked **CLEAN**
   (code that is fine, including the fixes: `selectinload`, `joinedload`,
   `contains_eager`, `load_only`, bulk statements, pagination, caches). The
   docstring of each module says which, and why. The verdict is mine, from reading
@@ -97,71 +97,30 @@ your code.
   `git apply` and runs the scenarios again (see
   [The patch of `--queryguard-write-patch`](#the-patch-of-queryguard-write-patch)).
 
-Measured on 2026-11-07 on Linux 7.0.0 (x86_64, 13th Gen Intel Core i5-13500H, 16
-threads), Python 3.13.18, SQLAlchemy 2.1.1, pytest 9.1.1, Flask-SQLAlchemy 3.1.1,
-FastAPI 0.141.1, pytest-queryguard 0.8.0 at `main` e527a3a plus the changes of
-its pull request (the scenarios and the two fixes below), with
-`uv run python scripts/accuracy_report.py`. The default tables, the opt-in
-tables and the release thresholds were measured again on the same day after
-the review of every disagreement (see
-[Every disagreement reviewed](#every-disagreement-reviewed-2026-11-07)), on the
-same machine and packages with Python 3.14.4; the two runs differ only in the
-scenarios that review changed.
-SQLModel was not installed (it needs SQLAlchemy below 2.1 and is only installed
-in the SQLAlchemy 2.0 CI job), so 272 of the 274 scenarios ran: 133 BUG and 139
-CLEAN. The six scenarios of test code and calls on separate lines were added
-on 2026-11-07 and every table of the default and opt-in configurations was
-measured again then, with the plugin at `main` 7c7f2a8 plus the changes of
-its pull request (Python 3.13.18, the same packages): 278 of 280 scenarios
-ran, 135 BUG and 143 CLEAN. All numbers on this page are for those and SQLite (the same on
-[MySQL and MariaDB](#on-mysql-and-mariadb)), except the PostgreSQL run, which is the earlier 141-scenario measurement and says so,
-and the comparison with other tools, which ran the same 278 scenarios in
-GitHub Actions on 2026-11-10.
-
-Three scenarios of loops of the test were added on 2026-11-15, after these
-measurements: `clean_142_requests_in_a_test_loop` (a loop of the test
-that calls a handler once per pass; the test code's repetition, see
-[Loops of the test](how-detection-works.md#loops-of-the-test)),
-`clean_143_service_called_per_case_in_a_test_loop` (an arrange step that
-calls a service with a limit check per row, as in a Django project's
-suite, where five tests needed a marker for it) and
-`bug_137_application_loop_in_each_pass_of_a_test_loop` (a handler that
-reads a relationship per row in each pass). In every configuration
-`bug_137` is a `relationship-load` TP and `clean_142` is clean, except in
-strict mode, which reports `clean_142` as it reports `clean_140`;
-`clean_143` is clean in every configuration. With them
-the `relationship-load` rows below are 53 TP (strict: 53 TP, 2 FP); the
-other rows do not change.
-
-`clean_144_two_reads_per_call_in_a_test_loop` was added on 2026-12-06,
-from pretalx's suite: a loop of the test calls a function that reads the
-orders of two customers, and looks each up, on lines of their own (a release
-that reads the talks of the new schedule and of the previous one). Before
-the rule for calls that run a statement on a few lines it was a
-`relationship-load` and `repeated-statement` false positive in every
-configuration but `queryguard_scope = session`; now it is clean in every
-configuration except strict mode, which reports it as it reports
-`clean_142`. The strict `relationship-load` row is then 53 TP, 3 FP; no
-other row and no other scenario changes, and the Django corpus does not
-change.
+The results below were measured on 2026-12-30 with 1.6.0, on Linux (x86_64), Python
+3.15.2, SQLAlchemy 2.1.1, pytest 9.1.1, Flask-SQLAlchemy 3.1.1 and FastAPI
+0.141.1, with SQLite, by `uv run python scripts/accuracy_report.py`. SQLModel
+was not installed (it needs SQLAlchemy below 2.1 and is only installed in the
+SQLAlchemy 2.0 CI job), so 282 of the 284 scenarios ran: 136 BUG and 146
+CLEAN. The before-and-after tables, the runs on other databases and the
+comparison with other tools are older; each says when it ran and on how many
+scenarios.
 
 ## Results, default configuration
 
-117 of the 121 BUG scenarios that the default rules can report are flagged
+118 of the 122 BUG scenarios that the default rules can report are flagged
 (the other 14 BUG scenarios are write loops, unused eager loads and unused
-columns, which are opt-in), and 2 of the 157 scenarios without an expected
+columns, which are opt-in), and 2 of the 160 scenarios without an expected
 default kind are flagged.
 
 | kind | TP | FP | FN | precision | recall |
 |---|---|---|---|---|---|
-| relationship-load | 52 | 0 | 0 | 100% | 100% |
+| relationship-load | 53 | 0 | 0 | 100% | 100% |
 | repeated-statement | 47 | 1 | 3 | 98% | 94% |
 | column-load | 12 | 0 | 1 | 100% | 92% |
 | cartesian-load | 7 | 1 | 0 | 88% | 100% |
 
-The small counts (52, 50, 13, 7) mean that one scenario moves a percentage by
-several points. The relationship-load row is 51 scenarios, not a claim about
-every ORM pattern.
+The counts are small, so one scenario moves a percentage by several points.
 
 ### The static-check scenarios (2026-11-07)
 
@@ -172,10 +131,8 @@ service, FastAPI and Pydantic lists, a template-like loop, a statement built
 over several lines, an `aliased()` entity, an early `return`, an `if`
 guard), `bug_125` to `bug_132` and `clean_131` to `clean_136`. All are
 relationship-load BUG or CLEAN, and all agreed with their verdict in every
-configuration, so they add 8 relationship-load true positives (51 instead of
-43) and true negatives only; 6 of the 8 get a patch from
-`--queryguard-write-patch` (26 of 51 in all). The other tables on this page
-were not run again; only the relationship-load counts were updated.
+configuration, so they add 8 relationship-load true positives and true
+negatives only.
 
 ### Sessions begun on separate lines, before and after
 
@@ -433,7 +390,7 @@ reported by the small-repeat rule either.
 | unused-eager-load = fail | unused-eager-load | 5 | 1 | 0 | 83% | 100% |
 | unused-columns = fail | unused-columns | 8 | 0 | 1 | 100% | 89% |
 | repeat scope `session` | repeated-statement | 41 | 1 | 9 | 98% | 82% |
-| strict = true | relationship-load | 52 | 1 | 0 | 98% | 100% |
+| strict = true | relationship-load | 53 | 3 | 0 | 95% | 100% |
 | strict = true | repeated-statement | 46 | 1 | 4 | 98% | 92% |
 | all five rules | repeated-statement | 50 | 2 | 0 | 96% | 100% |
 | all five rules | column-load | 13 | 2 | 0 | 87% | 100% |
@@ -441,18 +398,20 @@ reported by the small-repeat rule either.
 | all five rules | unused-eager-load | 5 | 1 | 0 | 83% | 100% |
 | all five rules | unused-columns | 8 | 0 | 1 | 100% | 89% |
 
-`relationship-load` stays at 52 TP, 0 FP, 0 FN in every configuration but
-strict mode, which reports `clean_140_requests_at_separate_lines` (see
-[above](#test-code-and-calls-on-separate-lines-before-and-after)), and
-`cartesian-load` at 7 TP, 1 FP, 0 FN in every configuration. The unused-eager-load row is
+`relationship-load` stays at 53 TP, 0 FP, 0 FN in every configuration but
+strict mode, which reports `clean_140`, `clean_142` and `clean_144`: it raises
+at a lazy load, before the later loads show that a loop or lines of the test
+call the application again (see
+[Test code and calls on separate lines](#test-code-and-calls-on-separate-lines-before-and-after)).
+`cartesian-load` stays at 7 TP, 1 FP, 0 FN in every configuration. The unused-eager-load row is
 five BUG scenarios (a joined many-to-one of which only the foreign key is
 read, the unread second link of a `selectinload` chain, a repository method
 reused by a page that needs less, an async handler) against CLEAN scenarios
 where the eager load is read by some rows only, by Pydantic, by an
 `association_proxy`, or by a delete cascade. Its one false positive is
 `clean_124_collection_checked_through_inspect` (a read through `inspect()`,
-see below). With all rules on, 134 of 135 BUG scenarios are flagged, and 9 of
-143 CLEAN scenarios are.
+see below). With all rules on, 135 of 136 BUG scenarios are flagged, and 9 of
+146 CLEAN scenarios are.
 
 **Effect of `queryguard_scope = session`** (added after the first run of this
 corpus): the scenarios that run each lookup in its own `Session`
@@ -463,8 +422,9 @@ corpus): the scenarios that run each lookup in its own `Session`
 what the option is for; they are reported by default, and the six false
 negatives are the price. Calls on separate lines, each with a `Session` of its
 own, need no option (`clean_133_service_calls_at_separate_lines`, `clean_137`): see
-[Sessions begun on separate lines](#sessions-begun-on-separate-lines-before-and-after). In both scopes the only CLEAN scenario the default
-rules report is the polling loop, which repeats one statement inside one `Session`.
+[Sessions begun on separate lines](#sessions-begun-on-separate-lines-before-and-after). In both scopes the default rules
+report the same two CLEAN scenarios: the polling loop, which repeats one
+statement inside one `Session`, and the small cartesian product of `clean_82`.
 
 ## Every disagreement
 
@@ -474,6 +434,7 @@ rules report is the polling loop, which repeats one statement inside one `Sessio
 | `bug_44_expired_after_commit_three` | BUG: 3 objects reload after a commit | not reported | The column-load threshold is 5. Threshold 2 reports it. |
 | `bug_46_fstring_sql_literals` | BUG: a comprehension of 4 lookups with literals, and a fifth on a line of its own | not reported since the rule for calls on separate lines | A run whose call path no other run has is no pass of a loop, so the loop has 4 runs, below the repeat threshold of 5. The small-repeat rule reports it. |
 | `clean_138`, `clean_139`, `clean_140`, `clean_141` | CLEAN: a factory's lookup per object, a test helper's lazy loop, requests on separate lines through one `Session`, one count per line | `relationship-load` and `repeated-statement` before the rules for test code and calls on separate lines, nothing after; `clean_140` still `relationship-load` in strict mode | See [Test code and calls on separate lines](#test-code-and-calls-on-separate-lines-before-and-after). |
+| `clean_142_requests_in_a_test_loop`, `clean_144_two_reads_per_call_in_a_test_loop` | CLEAN: a loop of the test that calls the application once per pass | `relationship-load` in strict mode only | See [Loops of the test](how-detection-works.md#loops-of-the-test). Strict mode decides at the lazy load, before the later ones show the loop of the test. |
 | `bug_50_cascade_delete_loop` | BUG: delete cascade loads per parent | `relationship-load` and also `repeated-statement` (before the fix) | Bug [#59](https://github.com/MaciejZiel/pytest-queryguard/issues/59), fixed: an autoflush before the lazy load took over its relationship attribution. After the fix the repeated-statement false positive of this scenario is gone, and the repeated-statement rows on this page were re-measured. |
 | `clean_12_offset_pagination`, `clean_13_keyset_pagination`, `clean_15_chunked_in_six_chunks` | CLEAN: pages and chunks | `repeated-statement` before 2026-10-13, nothing after | Fixed by the rule for pagination and chunks ([#60](https://github.com/MaciejZiel/pytest-queryguard/issues/60)). `clean_14_chunked_in_three_chunks` was reported by the small-repeat rule before it. |
 | `clean_16_polling_loop` | CLEAN: polling a status on purpose | `repeated-statement` | Every run has the same parameters, like the loop-invariant query of `bug_55_loop_invariant_query`, which is a bug. The statements cannot tell them apart. Use the `queryguard_ignore` marker. |
@@ -498,86 +459,10 @@ are only write loops, unused eager loads or unused columns, are the "FN" column 
 the default tables or are outside their scope; they are listed here rather than
 hidden.
 
-Not shown because they agreed with the verdict: lazy-load loops through views,
-serializers, Pydantic, FastAPI (sync and async), Flask-SQLAlchemy, SQLModel,
-`__str__`, properties, hybrids, many-to-many, nested relationships, trees, Jinja
-templates, `with_parent`, joined-table inheritance, deferred columns, expired
-columns, `session.refresh`, Core and `text()` and driver SQL loops, `merge` loops,
-dynamic relationships, threads and a session per item, GraphQL-style resolvers, a
-DataLoader awaited key by key, `asyncio.gather` and Celery-style fan-out, caching
-repositories that miss, `with_for_update` per row, `yield_per` with a query per row,
-`LIMIT 1 OFFSET n` walks, a first page per customer, `IN` lists of one id or built
-per item (also ten ids per customer), a keyset-shaped query per row on an integer
-and on a string column, a paginated lookup per order, a moving window with
-`LIMIT 3 OFFSET i`, a loop-invariant query and per-row upserts (with the write-loop rule on);
-and, as CLEAN, all the eager loading fixes, loader options on the mapping,
-`raiseload`, identity-map hits, new objects, backref assignment, executemany,
-multi-row `VALUES`, `add_all`, streaming, savepoints, recursive CTEs, bulk updates,
-a batching DataLoader, `selectinload` two levels deep over 1500 parents, `yield_per`
-with `selectinload`, ORM bulk `UPDATE` and `INSERT` with a list of rows, a multi-row
-upsert, one `FOR UPDATE` for a batch, a nested transaction around a batch, a
-prefetching repository, `asyncio.gather` over different statements, and pagination
-and chunked loads: offset and keyset pages (also newest first, and the same walk
-twice), `IN` chunks of ids and of string keys, a DataLoader with a maximum batch
-size, and Celery-style tasks per chunk.
-
-Of the scenarios added on 2026-11-07, all but `clean_124` agree with the
-verdict in every configuration (`clean_123` since its fix). As BUG: lazy loads
-under single- and concrete-table inheritance, through an `association_proxy`,
-a `viewonly` relationship with a custom `primaryjoin`, a "generic foreign
-key", a self-referential many-to-many, a composite foreign key,
-`lazy="immediate"`, `MappedAsDataclass` and imperative mappings, an async
-`awaitable_attrs` many-to-one, a loop over a `limit(10)` query, an eager load
-dropped by `populate_existing` or made in another Session; column loads of a
-`deferred_group`, of a column `load_only` left out, of subclass columns (a
-polymorphic collection, single-table inheritance), of a `refresh(obj,
-["orders"])` per customer and of a `commit()` per row (with its `UPDATE`s
-under the write-loop rule); repeated statements of a `WriteOnlyMapped`
-select per author, `session.get` with a composite key, a `populate_existing`
-select per row, an `exists()` check per imported row, `IN` lists of one to
-four ids, a batch loader called with one id, an "attach related" helper and
-one lookup reached through two helpers in turn. As CLEAN:
-`selectin_polymorphic`, `polymorphic_load="selectin"`, single-table
-`with_polymorphic`, `undefer_group`, `query_expression` with
-`with_expression`, appending to `WriteOnlyMapped` collections, a `viewonly`
-and a self-referential many-to-many relationship loaded with `selectinload`,
-`session.get` with a composite key answered by the identity map,
-`lazy="subquery"` and `lazy="noload"` mappings, one `populate_existing` query
-after a bulk `UPDATE`, `merge(load=False)`, `bulk_save_objects`, two foreign
-keys and two `selectinload` chains to one table, a five-check sign-up
-validator, tags assigned through a two-way many-to-many, eager loads of empty
-collections, `contains_eager` over an outer join that keeps empty
-collections, an eager chain read only by a proxy and a property, a second
-query answered by the identity map, a custom `__eq__` over a joined
-relationship, pickled eager results and six dashboard queries that differ
-only in a select-list subquery.
-
-Of the scenarios added on 2026-11-06, these agreed with the verdict in every
-configuration: two and three collections joined side by side (a detail page,
-an admin CSV export, the legacy `session.query()` API, an async endpoint),
-two joined collections inside the query of a `selectinload`, a many-to-one on
-the way to one of them; as CLEAN, a joined collection with a joined
-many-to-one, a `joinedload` chain, `joinedload` with `selectinload`,
-`contains_eager` over a filtering join, two `selectinload` chains in a
-FastAPI endpoint, one joined collection on a paginated query and a
-collection of each subclass under `with_polymorphic`; the unused-eager-load
-scenarios above; unused columns in a sitemap, a three-field Pydantic summary,
-an async background job and a paginated API, and, as CLEAN, `load_only`, a
-`to_dict` of every column, a select of three columns, an edit form that
-reads seven of twelve, and `deferred` columns with a `column_property`; in
-strict mode, a view whose `except Exception` swallows the strict error (the
-report at the end still fails the test); `ignore()` around a loop, as a
-decorator and around `asyncio.gather` (CLEAN), and one that a later access
-outside it escapes (reported in full); an N+1 in a fixture only (CLEAN) and
-a loop in the test over parents a fixture loaded (reported); an association
-object walked lazily, a marshmallow-style nested schema, a paginated API
-reading each author, a self-referential comment thread, a polymorphic list
-reading a subclass's collection and a deferred `column_property` read per row.
-
 ## The patch of `--queryguard-write-patch`
 
 `tests/corpus/test_fix_patches.py` copies the corpus into the rootdir of a
-pytest session, runs the 52 BUG scenarios with a relationship-load with
+pytest session, runs the 53 BUG scenarios with a relationship-load with
 `--queryguard-write-patch`, applies the patch with `git apply --check` and
 `git apply`, and runs them again, with `queryguard_test_code = fail`: the
 copy is below a `tests/` folder of the rootdir, where the plugin would take
@@ -585,8 +470,8 @@ the scenarios for test code. A scenario module with `PATCH = True`
 expects a patch; every other one expects none, so a patch that appears or
 disappears fails the test.
 
-Measured on 2026-11-07: **27 of the 52 get a patch; every patch applies, and
-in all 27 the relationship-load is gone after it, with no new finding** (a
+Measured on 2026-12-30: **28 of the 53 get a patch; every patch applies, and
+in all 28 the relationship-load is gone after it, with no new finding** (a
 `joinedload` next to another joined collection would be a cartesian-load).
 The other finding of `bug_88_strict_lazy_then_lookup_loop`, a
 repeated-statement, stays, as it should. The 25 without a patch, each a case
@@ -594,7 +479,7 @@ where the patch cannot be certain of the change:
 
 | why no patch | scenarios |
 |---|---|
-| the query runs inside a comprehension or generator expression | 14 (`bug_03`, `bug_13`, `bug_16`, `bug_19`, `bug_41`, `bug_43`, `bug_92`, `bug_100`, `bug_104`, `bug_105`, `bug_112`, `bug_113`, `bug_122`, `bug_123`) |
+| the query runs inside a comprehension or generator expression | 15 (`bug_03`, `bug_13`, `bug_16`, `bug_19`, `bug_41`, `bug_43`, `bug_92`, `bug_97`, `bug_100`, `bug_104`, `bug_105`, `bug_112`, `bug_113`, `bug_122`, `bug_123`) |
 | a recursive walk of a self-referential relationship: the deeper parents were loaded by the relationship itself, so no one query started them | 2 (`bug_37`, `bug_95`) |
 | the objects were first loaded by another query that already eager-loads the relationship, and `populate_existing` or a second Session undid it | 2 (`bug_116`, `bug_117`) |
 | Flask-SQLAlchemy's `db.select(Author)` | 1 (`bug_07`) |
@@ -605,25 +490,6 @@ where the patch cannot be certain of the change:
 
 The `fix:` line of the report still shows the option for each of them.
 
-**Fixed with the 2026-11-07 measurement:** 10 scenarios that got no patch now
-get one. A class named through its module (`select(shop.Customer)`, 14
-scenarios before) is patched as `selectinload(shop.Customer.orders)`; a
-statement built on an earlier line (`stmt = select(...)`, then
-`session.scalars(stmt)`, 3 scenarios before) is patched where it is built
-when the function assigns it once and reads it only there; and
-`session.execute(select(...)).scalars()` no longer counts the `.scalars()`
-of the result as a second query. The remaining scenarios of those two rows
-moved to the rows above: their query runs in a comprehension, or walks a
-tree.
-
-**Fixed with the 2026-11-06 measurement:** when one query got two findings, a
-relationship and a chain through it (`Playlist.entries` and
-`PlaylistEntry.track` in `bug_91_association_object_loop`), the combined patch
-added both options as two `.options()` calls,
-`.options(selectinload(Playlist.entries)).options(selectinload(Playlist.entries).joinedload(PlaylistEntry.track))`.
-That ran and fixed the N+1, but the first call repeats the start of the
-second. The patch now keeps only the chain.
-
 ## Release thresholds
 
 A release does not go out when the corpus gets worse. The release gate
@@ -632,29 +498,17 @@ the corpus with the default configuration and fails when the precision or the
 recall of a finding kind is below the minimum recorded in
 `scripts/accuracy_thresholds.json`, when fewer than 250 scenarios ran, or when a
 disagreement with a verdict is not documented in the scenario. The minimums are
-the values measured on 2026-11-07 (SQLAlchemy 2.1.1, pytest 9.1.1, SQLModel not
-installed, 252 of the 254 scenarios), rounded down to a multiple of 10%. Measured
-again with the later scenarios of 2026-11-07 (278 of 280), every value is at
-or above its minimum:
+the values measured on 2026-11-07, rounded down to a multiple of 10%. In the
+measurement of 2026-12-30 every value is at or above its minimum:
 
 | kind | minimum precision | minimum recall | measured |
 |---|---|---|---|
-| `relationship-load` | 100% | 100% | 52 TP, 0 FP, 0 FN (100% and 100%) |
+| `relationship-load` | 100% | 100% | 53 TP, 0 FP, 0 FN (100% and 100%) |
 | `repeated-statement` | 90% | 90% | 47 TP, 1 FP, 3 FN (98% and 94%) |
 | `column-load` | 100% | 90% | 12 TP, 0 FP, 1 FN (100% and 92%) |
 | `cartesian-load` | 80% | 100% | 7 TP, 1 FP, 0 FN (88% and 100%) |
 
-The repeated-statement minimum precision went from 80% to 90% with the rule for
-pagination and chunks, in the same change. The relationship-load minimum
-precision went from 100% to 90% on 2026-11-06, when
-`clean_93_two_single_object_lookups` was added (a CLEAN scenario the rule then
-reported), and back to 100% with #307, which fixed it. `cartesian-load` got
-its minimums on 2026-11-06, the first time it was measured; its minimum
-recall went from 80% to 100% on 2026-11-07, when the rule learned the loader
-strategies of the mapping. The
-`column-load` minimum recall went from 80% to 90%, and the minimum number
-of scenarios from 195 to 250, with the scenarios of 2026-11-07. The minimums
-are a floor against regressions, not a goal. Raise one in the same pull request
+The minimums are a floor against regressions, not a goal. Raise one in the same pull request
 that improves the corpus result; lower one only with a reason in that pull
 request, because every lowered minimum is a release that detects less.
 
@@ -662,7 +516,7 @@ request, because every lowered minimum is a release that detects less.
 
 Measured on 2026-11-10 by the [head-to-head workflow](https://github.com/MaciejZiel/pytest-queryguard/actions/runs/42846041338)
 (`.github/workflows/head-to-head.yml`, `scripts/head_to_head/`) in GitHub
-Actions: the same 278 scenarios, one job per tool, each tool pinned and set
+Actions: 278 scenarios, one job per tool, each tool pinned and set
 up the way its own documentation says to fail a test on an N+1, with its
 defaults otherwise. Python 3.13.18, SQLAlchemy 2.1.1, pytest 9.1.1;
 pytest-queryguard 1.0.0rc1, run from its tag. The method, the settings
@@ -1048,8 +902,7 @@ See also [Limitations](limitations.md).
 
 - Deliberate polling is reported by the default repeat rule, and so are the
   pagination and chunk shapes the rule for them does not read (composite keyset
-  conditions, string or date keyset bounds, MySQL's `LIMIT offset, count`,
-  `IN` lists shorter than 50 values, the same keys loaded twice).
+  conditions, string or date keyset bounds, `IN` lists shorter than 50 values, the same keys loaded twice).
 - The rule for pagination and chunks reads parameters only, so a loop that
   looks exactly like paging or chunks is not reported: 50 or more keys per item,
   the same number for every item, or an integer keyset bound per row whose rows
@@ -1081,9 +934,9 @@ See also [Limitations](limitations.md).
   reported.
 - `--queryguard-write-patch` writes a patch only for a `select(Class)` (or
   `select(module.Class)`) written on the line that ran it, or assigned once to
-  the variable that line runs, and not inside a comprehension: 27 of the 52
+  the variable that line runs, and not inside a comprehension: 28 of the 53
   relationship-load BUG scenarios.
-- The corpus is small and written by one person; precision and recall from 280
+- The corpus is small and written by one person; precision and recall from 284
   scenarios have wide error bars. It ran on SQLite, and its first 141 scenarios
   on PostgreSQL 17 (pg8000 and asyncpg); all of them on MySQL 8.4 and
   MariaDB 11.8 (PyMySQL and aiomysql). Other PostgreSQL versions and other

@@ -48,6 +48,7 @@ tests/test_orders.py::test_list_orders
   
     Order.customer was lazy-loaded 50 times
     first at app/orders.py:10 in list_orders
+      called from tests/test_orders.py:7 in test_list_orders
     parents loaded at app/orders.py:9 in list_orders
     kind: relationship-load  label: Order.customer
     docs: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#relationship-load
@@ -60,11 +61,12 @@ tests/test_orders.py::test_fetch_customers
   
     the same statement ran 50 times
     first at app/customers.py:9 in fetch_customers
+      called from tests/test_orders.py:11 in test_fetch_customers
     kind: repeated-statement  label: SELECT customer.id, customer.name FROM customer WHERE customer.id = ?
     docs: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#repeated-statement
     fix: fetch all rows in one query (WHERE id IN (...)) instead of in a loop
-           here: WHERE customer.id IN (...) with every value, then match
-           the rows on customer.id
+         here: WHERE customer.id IN (...) with every value, then match
+         the rows on customer.id
 
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
 2 passed, 1 deselected, 2 warnings in 0.05s
@@ -77,8 +79,8 @@ the baseline.
 A middle step is to fail only on the kinds that are rarely wrong, and let the
 rest warn until they are baselined. `relationship-load` and `column-load`
 name one attribute that was loaded object by object. `repeated-statement`
-compares statements without their bind values, so an integration test that
-sends several requests, each doing the same lookups once, can trip it with
+compares statements without their bind values, so a test that calls a service
+several times, each call doing the same lookup once, can trip it with
 code that is fine (see
 [the FAQ](faq.md#my-integration-test-makes-several-requests-and-fails-with-repeated-statement)
 and `queryguard_scope`).
@@ -117,7 +119,7 @@ $ pytest -q --deselect tests/test_orders.py::test_rename_customers \
 ..                                                                       [100%]
 ========================= queryguard: baseline updated =========================
 queryguard-baseline.json: 2 entries (2 added, 0 removed)
-this run did not cover the whole suite: entries of tests that did not run are kept (none here)
+this run did not cover the whole suite, but no entry belonged to a test that did not run
 the next run needs the file too: set queryguard_baseline to queryguard-baseline.json in the pytest configuration
 2 passed, 1 deselected in 0.05s
 ```
@@ -202,6 +204,7 @@ queryguard: N+1 detected
 
   the same statement ran 10 times
   first at app/reports.py:11 in customer_ids_by_name
+    called from tests/test_new.py:6 in test_customer_ids_by_name
   kind: repeated-statement  label: SELECT customer.id FROM customer WHERE customer.name = ?
   docs: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#repeated-statement
   fix: fetch all rows in one query (WHERE id IN (...)) instead of in a loop
@@ -215,20 +218,21 @@ FAILED tests/test_new.py::test_customer_ids_by_name - Failed: queryguard: N+1...
 As the old code gets fixed, entries stop matching. A run that matches none
 of them lists the stale ones, so the file can shrink. Here, after copying the
 fixed code from the example in the repository (`app/orders_fixed.py` over
-`app/orders.py`, `app/customers_fixed.py` over `app/customers.py`):
+`app/orders.py`, `app/customers_fixed.py` over `app/customers.py`) and fixing
+`app/reports.py` in the same way:
 
 ```console
-$ pytest -q tests/test_orders.py
+$ pytest -q
 ```
 
 ```
-...                                                                      [100%]
+....                                                                     [100%]
 ====================== queryguard: stale baseline entries ======================
 2 baseline entries in queryguard-baseline.json matched no finding in this run:
   relationship-load Order.customer (app/orders.py, list_orders)
-  repeated-statement SELECT customer.id, customer.name FROM customer WHERE customer.id = ? (app/customers.py, fetch_customers)
+  repeated-statement SELECT ... FROM customer WHERE customer.id = ? (app/customers.py, fetch_customers)
 They are fixed, or this run did not cover them. After a full run, prune them with --queryguard-update-baseline.
-3 passed in 0.04s
+4 passed in 0.04s
 ```
 
 After a full run, `--queryguard-update-baseline` prunes them. Review the diff of
