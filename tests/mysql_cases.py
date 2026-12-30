@@ -6,6 +6,8 @@ fixtures under tests/fixtures/plans/; the live tests run the same schema.
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 # Order matters: the DDL comes first, then the rows, then ANALYZE TABLE.
 DDL = [
     """CREATE TABLE customers (
@@ -239,3 +241,179 @@ CASES: dict[str, tuple[str, tuple[object, ...]]] = {
         ("ref-7",),
     ),
 }
+
+
+# ---------------------------------------------------- can the server use the index?
+
+# Columns an index cannot take as they are, names that need quotes, and columns the
+# server converts before it compares them.
+ADVICE_DDL = [
+    """CREATE TABLE advice (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        a INT, b INT, `system` INT, `groups` INT, `Order Id` INT,
+        phone VARCHAR(20), name VARCHAR(50),
+        latin VARCHAR(20) CHARACTER SET latin1,
+        long1 VARCHAR(500), long2 VARCHAR(500), longer VARCHAR(1000),
+        body TEXT, doc JSON, bin BLOB, uid BINARY(16), day DATE, amount DECIMAL(10, 2)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+    """CREATE TABLE `usage` (
+        id INT AUTO_INCREMENT PRIMARY KEY, num INT, code VARCHAR(20),
+        kind ENUM('1', '2', '3')
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+]
+# what information_schema.columns says about them: type, bytes, character set
+ADVICE_TYPES: dict[str, dict[str, tuple[str, int, str | None]]] = {
+    "advice": {
+        **dict.fromkeys(
+            ("id", "a", "b", "system", "groups", "order id"), ("int", 0, None)
+        ),
+        "phone": ("varchar", 80, "utf8mb4"),
+        "name": ("varchar", 200, "utf8mb4"),
+        "latin": ("varchar", 20, "latin1"),
+        "long1": ("varchar", 2000, "utf8mb4"),
+        "long2": ("varchar", 2000, "utf8mb4"),
+        "longer": ("varchar", 4000, "utf8mb4"),
+        "body": ("text", 65535, "utf8mb4"),
+        "doc": ("json", 0, None),
+        "bin": ("blob", 65535, None),
+        "uid": ("binary", 16, None),
+        "day": ("date", 0, None),
+        "amount": ("decimal", 0, None),
+    },
+    "usage": {
+        "id": ("int", 0, None),
+        "num": ("int", 0, None),
+        "code": ("varchar", 80, "utf8mb4"),
+        "kind": ("enum", 4, "utf8mb4"),
+    },
+}
+
+
+def fill_advice(cursor: object) -> None:
+    execute = cursor.execute  # type: ignore[attr-defined]
+    for statement in ADVICE_DDL:
+        execute(statement)
+    cursor.executemany(  # type: ignore[attr-defined]
+        "INSERT INTO advice (a, b, `system`, `groups`, `Order Id`, phone, name, latin,"
+        " long1, long2, longer, body, doc, bin, uid, day, amount) VALUES "
+        "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        [
+            (
+                *(n, n % 500, n, n, n, str(n), f"n{n}", str(n), f"l{n}", f"m{n}"),
+                *(f"r{n}", f"b{n}", str(n), str(n), n.to_bytes(16, "big")),
+                *(f"20{n % 90 + 10}-{n % 12 + 1:02d}-{n % 28 + 1:02d}", n),
+            )
+            for n in range(2000)
+        ],
+    )
+    cursor.executemany(  # type: ignore[attr-defined]
+        "INSERT INTO `usage` (num, code, kind) VALUES (%s, %s, %s)",
+        [(n, str(n), str(n % 3 + 1)) for n in range(500)],
+    )
+    for table in ("advice", "`usage`"):
+        execute(f"ANALYZE TABLE {table}")
+        cursor.fetchall()  # type: ignore[attr-defined]
+
+
+CONVERTED = "its own type and character set"
+_JOIN = "SELECT x.name FROM `usage` u JOIN advice x ON {} WHERE u.id = %s"
+# name -> (condition or statement, parameters, the table and columns of CREATE INDEX;
+# None: the general text; CONVERTED: the text about the types)
+ADVICE: dict[str, tuple[str, tuple[object, ...], str | None]] = {
+    # it runs as written
+    "reserved": ("`system` = %s", (7,), "advice (`system`)"),
+    "reserved_2": ("`groups` = %s", (7,), "advice (`groups`)"),
+    "a_space": ("`Order Id` = %s", (7,), "advice (`Order Id`)"),
+    "table": ("SELECT id FROM `usage` WHERE num = %s", (7,), "`usage` (num)"),
+    "text": ("body = %s", ("b7",), None),
+    "json": ("doc = %s", ("7",), None),
+    "blob": ("bin = %s", (b"7",), None),
+    "too_long": ("longer = %s", ("r7",), None),
+    "text_and_int": ("body = %s AND a = %s", ("b7", 7), "advice (a)"),
+    "too_long_together": (
+        "long1 = %s AND long2 = %s",
+        ("l7", "m7"),
+        "advice (long1)",
+    ),
+    "text_range": ("body > %s AND a > %s", ("b7", 1990), "advice (a)"),
+    # and the plan uses it: every row must pass the comparison
+    "not": ("NOT (a = %s)", (7,), None),
+    "not_true": ("(a = %s) IS NOT TRUE", (7,), None),
+    "not_and": ("NOT (a = %s) AND b = %s", (3, 7), "advice (b)"),
+    "equals_false": ("(a = %s) = 0", (7,), None),
+    "is_true": ("a IS TRUE", (), None),
+    "is_null": ("a IS NULL", (), "advice (a)"),
+    "xor": ("a = %s XOR b = %s", (7, 7), None),
+    "or_like": ("a = %s OR name LIKE %s", (7, "%x"), None),
+    "or_sign": ("a = %s || name LIKE %s", (7, "%x"), None),
+    "and_sign": ("a = %s && b = %s", (7, 7), "advice (a, b)"),
+    "or_value": ("a = %s OR %s", (7, 1), None),
+    "or_same": ("a = %s OR (a = %s)", (7, 8), "advice (a)"),
+    "or_null": ("a IS NULL OR a > %s", (1990,), "advice (a)"),
+    "or_function": ("a = %s OR ABS(a) = %s", (7, 8), None),
+    "or_function_key": ("a = %s OR ABS(id) = %s", (7, 8), None),
+    "or_converted": ("phone = %s OR phone = %s", ("7", 8), CONVERTED),
+    "case": (
+        "b = %s AND name = CASE WHEN a > 3 AND a < 9 THEN 'n7' ELSE 'n8' END",
+        (7,),
+        "advice (b)",
+    ),
+    # an index for each side
+    "or_indexed": ("a = %s OR id = %s", (7, 8), "advice (a)"),
+    "or_indexed_and": ("b = %s AND (a = %s OR id = %s)", (7, 7, 8), "advice (b, a)"),
+    "or_indexed_like": ("a = %s OR id = %s OR name LIKE %s", (7, 8, "%x"), None),
+    "or_other": ("a = %s OR b = %s", (7, 8), None),
+    "or_each": ("(a = %s AND b = 1) OR a = %s", (7, 8), "advice (a)"),
+    "or_inside": (
+        "b = %s AND (name LIKE %s OR phone LIKE %s)",
+        (7, "%x", "%y"),
+        "advice (b)",
+    ),
+    "or_inside_2": ("b = %s AND (a = %s OR day = %s)", (7, 7, None), "advice (b)"),
+    "between": ("a BETWEEN %s AND %s AND b = %s", (7, 9, 8), "advice (b, a)"),
+    "for_update": ("(a = %s) FOR UPDATE", (7,), "advice (a)"),
+    # the server converts the value, not the column
+    "text_number": ("phone = %s", (7,), CONVERTED),
+    "text_number_in": ("phone IN (%s, %s)", (7, 8), CONVERTED),
+    "text_decimal": ("phone = %s", (Decimal(7),), CONVERTED),
+    "text_literal": ("phone = 7", (), CONVERTED),
+    "text_number_and": ("phone = %s AND b = %s", (7, 7), "advice (b)"),
+    "text_function": ("phone IN (%s, LEFT('8x', 1))", ("7",), "advice (phone)"),
+    "bytes_literal": ("uid = 0x" + "0" * 31 + "7", (), "advice (uid)"),
+    "text_text": ("phone = %s", ("7",), "advice (phone)"),
+    "number_text": ("a = %s", ("7",), "advice (a)"),
+    "bytes": ("uid = %s", ((7).to_bytes(16, "big"),), "advice (uid)"),
+    "decimal": ("amount = %s", (7,), "advice (amount)"),
+    "date_text": ("day = %s", ("2024-01-01",), "advice (day)"),
+    "join_text_number": (_JOIN.format("x.phone = u.num"), (7,), CONVERTED),
+    "join_charset": (_JOIN.format("x.latin = u.code"), (7,), CONVERTED),
+    "join_number_text": (_JOIN.format("x.a = u.code"), (7,), "advice (a)"),
+    "join_text_text": (_JOIN.format("x.phone = u.code"), (7,), "advice (phone)"),
+    "join_enum": (_JOIN.format("x.phone = u.kind"), (7,), "advice (phone)"),
+    "comma_join": (
+        "SELECT x.name FROM `usage` u, advice x WHERE x.phone = u.code AND u.id = %s",
+        (7,),
+        "advice (phone)",
+    ),
+    # a hint keeps the server from every index it does not name
+    "force": (
+        "SELECT name FROM advice FORCE INDEX (PRIMARY) WHERE a = %s",
+        (7,),
+        None,
+    ),
+    "force_other": (
+        _JOIN.format("x.a = u.num").replace("` u", "` u FORCE INDEX (PRIMARY)"),
+        (7,),
+        "advice (a)",
+    ),
+    "ignore": (
+        "SELECT name FROM advice IGNORE INDEX (PRIMARY) WHERE a = %s",
+        (7,),
+        "advice (a)",
+    ),
+}
+
+
+def advice_sql(name: str) -> str:
+    sql = ADVICE[name][0]
+    return sql if sql.startswith("SELECT") else f"SELECT * FROM advice WHERE {sql}"

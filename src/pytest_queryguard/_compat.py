@@ -266,6 +266,13 @@ def plain_attribute(name: str, attribute: str) -> bool:
     )
 
 
+def related_class(owner: type, attribute: str) -> type | None:
+    """The class a relationship of a mapped class leads to."""
+    mapper = getattr(owner, "__mapper__", None)
+    prop = None if mapper is None else mapper.relationships.get(attribute)
+    return None if prop is None else prop.mapper.class_
+
+
 def raw_relationship(name: str, attribute: str) -> bool:
     """Whether raw SQL is part of the relationship's join or of the columns
     either of its classes selects (``column_property(text(...))``)."""

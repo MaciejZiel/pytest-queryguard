@@ -71,8 +71,8 @@ when the columns are certain, together with the Alembic `op.create_index`
 call (the index advisor's output; `queryguard_index_advisor = false` keeps only
 the `CREATE INDEX`, which SQLite needs a name for, unlike PostgreSQL). Otherwise
 the text is "add an index that matches this condition" (with "an expression
-index may be needed" for a function of the column). That happens for `OR` over several unindexed columns, for
-compound selects that read one table twice, and when the plan gives no
+index may be needed" for a function of the column). That happens for a comparison
+on one side of an `OR` or inside `NOT`, for `IS TRUE`, for compound selects that read one table twice, and when the plan gives no
 readable column.
 
 ## What is left alone (false-positive traps)

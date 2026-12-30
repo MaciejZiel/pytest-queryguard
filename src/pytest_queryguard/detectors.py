@@ -778,7 +778,8 @@ def _column_load_findings(
                 best[0].orm,
                 driven,
                 _shared(load.relationships for load in best) or (),
-                best[0].primary_key,
+                # classes of one name may have other keys
+                _shared(load.primary_key for load in best),
             )
         )
     return sorted(found, key=lambda f: -f.count)

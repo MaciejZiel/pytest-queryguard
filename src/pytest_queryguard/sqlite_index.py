@@ -13,7 +13,7 @@ changes neither data nor the transaction state of the connection.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, NamedTuple
 
@@ -353,6 +353,7 @@ class Atom:
     other: tuple[str | None, str] | None  # the other side, when it is a column
     text: str
     select: int = 0  # the SELECT the comparison belongs to
+    span: tuple[int, int] = (0, 0)  # its tokens: start inclusive, end exclusive
 
 
 @dataclass(slots=True)
@@ -539,9 +540,116 @@ def _make_atoms(
                 if other.kind in ("ref", "func")
                 else None,
                 sql[tokens[start].start : end],
+                span=(start, right.end),
             )
         )
     return made
+
+
+_CLAUSE_ENDS = frozenset(
+    ["WHERE", "ON", "SELECT", "FROM", "GROUP", "ORDER", "LIMIT", "HAVING", "SET"]
+    + ["JOIN", "INNER", "CROSS", "NATURAL", "UNION", "INTERSECT", "EXCEPT"]
+    + ["WINDOW", "RETURNING", "VALUES", "USING", "FOR"]
+)
+
+
+def _required(
+    tokens: Sequence[Token], atoms: Sequence[Atom], leading: Collection[str]
+) -> list[Atom]:
+    """The comparisons that every row the statement wants must pass.
+
+    An index serves only these: not one side of an OR (unless every other side
+    has the column too, or one that leads an index: a lookup for each side),
+    nor what stands inside NOT, XOR, CASE or another expression. Leave out of
+    ``atoms`` what no index serves: a side of an OR with only that is open.
+    """
+    starts: dict[int, list[Atom]] = {}
+    for atom in atoms:
+        starts.setdefault(atom.span[0], []).append(atom)
+    found: list[Atom] = []
+    for i, token in enumerate(tokens):
+        if token.upper in ("WHERE", "ON"):
+            end = i + 1
+            while end < len(tokens) and not _ends_clause(tokens, end):
+                end = _next(tokens, end)
+            found += _conjuncts(tokens, i + 1, end, starts, leading)
+    return found
+
+
+def _ends_clause(tokens: Sequence[Token], i: int) -> bool:
+    token = tokens[i]
+    if i and _punct(tokens[i - 1], "."):
+        return False  # a column
+    if token.upper == "LOCK":  # LOCK IN SHARE MODE; a column of SQLite
+        return [t.upper for t in tokens[i + 1 : i + 3]] == ["IN", "SHARE"]
+    if token.upper in ("LEFT", "RIGHT"):  # the join, not the function
+        return not (i + 1 < len(tokens) and _punct(tokens[i + 1], "("))
+    return token.upper in _CLAUSE_ENDS or (
+        token.kind == "punct" and token.text in (")", ";")
+    )
+
+
+def _next(tokens: Sequence[Token], i: int) -> int:
+    """The token after this one, or after the group or the CASE it opens."""
+    if _punct(tokens[i], "("):
+        return _skip_group(tokens, i)
+    if tokens[i].upper == "CASE":
+        i += 1
+        while i < len(tokens) and tokens[i].upper != "END":
+            i = _next(tokens, i)
+    return i + 1
+
+
+def _conjuncts(
+    tokens: Sequence[Token],
+    lo: int,
+    hi: int,
+    starts: Mapping[int, list[Atom]],
+    leading: Collection[str],
+) -> list[Atom]:
+    """``_required`` for the condition in ``tokens[lo:hi]``."""
+    while lo < hi and _next(tokens, lo) == hi and _punct(tokens[lo], "("):
+        lo, hi = lo + 1, hi - 1
+    if lo >= hi:
+        return []
+    ors, ands = [lo - 1], [lo - 1]
+    between = False
+    i = lo
+    while i < hi:
+        word = tokens[i].upper
+        if word == "XOR":
+            return []
+        if word == "OR":
+            ors.append(i)
+        elif word == "BETWEEN":
+            between = True
+        elif word == "AND":
+            if not between:
+                ands.append(i)
+            between = False
+        i = _next(tokens, i)
+    if len(ors) > 1:
+        sides = [
+            _conjuncts(tokens, start + 1, end, starts, leading)
+            for start, end in zip(ors, [*ors[1:], hi], strict=True)
+        ]
+        names = [{a.column.lower() for a in side} for side in sides]
+        open_sides = [side for side in names if side.isdisjoint(leading)]
+        shared = set.intersection(*(open_sides or names))
+        return [a for side in sides for a in side if a.column.lower() in shared]
+    if len(ands) > 1:
+        return [
+            atom
+            for start, end in zip(ands, [*ands[1:], hi], strict=True)
+            for atom in _conjuncts(tokens, start + 1, end, starts, leading)
+        ]
+    if any(token.upper == "CASE" for token in tokens[lo:hi]):
+        return []  # it may read other columns of the row
+    if tokens[hi - 1].upper in ("TRUE", "FALSE") and any(
+        token.upper == "IS" for token in tokens[lo:hi]
+    ):
+        return []  # x IS TRUE is computed for every row
+    return starts.get(lo, [])
 
 
 # ---------------------------------------------------------------- the plan
@@ -761,7 +869,7 @@ def analyse(
         key: {c.lower(): c for c in schema.columns(t)} for key, t in tables.items()
     }
 
-    atoms, has_or = _atoms(sql, tokens, scope.select_ids)
+    atoms, _ = _atoms(sql, tokens, scope.select_ids)
     by_key: dict[str, list[Atom]] = {key: [] for key in tables}
     for atom in atoms:
         owner = _resolve(atom.qualifier, atom.column, tables, columns)
@@ -800,7 +908,7 @@ def analyse(
         outermost = len(group) > 1 and access.id == min(group)
         issue = _issue(
             access, kind or "", table, by_key.get(key, []), columns[key],
-            schema.leading(table), outermost, has_or, len(same) > 1, alembic,
+            schema.leading(table), outermost, len(same) > 1, alembic, tokens,
         )  # fmt: skip
         if issue is not None:
             seen.add(table)
@@ -829,9 +937,9 @@ def _issue(
     declared: Mapping[str, str],
     leading: frozenset[str],
     outermost: bool,
-    has_or: bool,
     repeated: bool,
     alembic: bool,
+    tokens: Sequence[Token],
 ) -> ScanIssue | None:
     if kind == "automatic":
         cols = _automatic_columns(access)
@@ -863,11 +971,11 @@ def _issue(
     condition = " AND ".join(_distinct(a.text for a in chosen))
     index_columns: list[str] | None = None
     if plain and not repeated:
-        eq = _distinct(a.column for a in plain if a.op == "eq")
-        rng = [a.column for a in plain if a.op == "range"]
-        names = _distinct([*eq, *rng[:1]])
-        if not has_or or len(names) == 1:
-            index_columns = names
+        usable = [a for a in own if not a.expression]
+        served = [a for a in _required(tokens, usable, leading) if a in plain]
+        eq = _distinct(a.column for a in served if a.op == "eq")
+        rng = [a.column for a in served if a.op == "range"]
+        index_columns = _distinct([*eq, *rng[:1]])
     shown = (
         [declared.get(c.lower(), c) for c in index_columns] if index_columns else None
     )

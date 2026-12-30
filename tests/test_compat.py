@@ -517,3 +517,11 @@ def test_the_plain_attributes_of_a_mapped_class() -> None:
     assert not plain_attribute("Shelf", "metadata")
     assert not plain_attribute("Shelf", "missing")
     assert not raw_relationship("Shelf", "books")
+
+
+def test_the_class_a_relationship_leads_to() -> None:
+    from pytest_queryguard._compat import related_class
+
+    assert related_class(Shelf, "books") is Book
+    assert related_class(Shelf, "name") is None
+    assert related_class(object, "books") is None

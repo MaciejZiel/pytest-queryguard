@@ -134,11 +134,13 @@ def _aggregate(sql: str, wrapped: bool = False) -> str | None:
 
 
 # a parameter, with the cast SQLAlchemy writes for some PostgreSQL drivers
-# ($1::INTEGER, NUMERIC(?, ?), app.mood, TIMESTAMP(?) WITH TIME ZONE), normalized
+# ($1::INTEGER, NUMERIC(?, ?), app.mood, TIMESTAMP(?) WITH TIME ZONE), normalized,
+# or in a CAST written by hand
 _BIND = (
-    PARAMETER
-    + r"(?:::(?:\"?\w+\"?\.)?\"?\w+\"?(?: PRECISION| VARYING)?(?: ?\([?, ]+\))?"
+    rf"(?:{PARAMETER}"
+    r"(?:::(?:\"?\w+\"?\.)?\"?\w+\"?(?: PRECISION| VARYING)?(?: ?\([?, ]+\))?"
     r"(?: WITH(?:OUT)? TIME ZONE)?(?:\[\])*)?"
+    rf"|CAST\s*\(\s*{PARAMETER} AS [^()]+(?:\([?, ]+\)[^()]*)?\))"
 )
 # a statement whose only filter is one column against one parameter, as
 # session.get() or a hand-written lookup in a loop runs: the fix can name it
@@ -636,7 +638,12 @@ def _column_block(
             f"  {owner} loaded its subclass columns on its own {count} "
             f"(a query of the base class {base} leaves them out)"
         )
-        if finding.single_table:
+        if base == owner:  # class Person(accounts.Person): which is which?
+            fix = [
+                "  fix: load the subclass columns with the query, with",
+                "       selectin_polymorphic() or with_polymorphic()",
+            ]
+        elif finding.single_table:
             # the columns are in the base's table: select them with it
             fix = [
                 "  fix: select the subclass columns with the query, e.g.",
@@ -692,7 +699,7 @@ def _column_block(
                 "       the UPDATE. Let the UPDATE return it, with",
                 (
                     '       __mapper_args__ = {"eager_defaults": True} on '
-                    f"{keys.base_class(owner)}, or on"
+                    f"{keys.base_class(owner) or 'its base class'}, or on"
                 ),
                 "       MySQL and MariaDB set the value in Python (onupdate=a function)",
             ]
@@ -1214,6 +1221,8 @@ def _scan_block(scan: ScanEvent, stack: Stack, cwd: Path | None) -> list[str]:
     where = f"with {issue.kind}"
     if issue.advice is not None:
         fix = _advice_lines(issue.advice)
+    elif issue.instead is not None:
+        fix = [f"  fix: {issue.instead}"]
     elif issue.column is None:
         text = "add an index that matches this condition"
         if issue.expression:

@@ -9,8 +9,9 @@ import re
 from collections.abc import Iterator, Sequence
 from typing import Any
 
-# the table of FROM app.orders AS orders_1 (AS is left out on Oracle)
-_ALIASED = r'\b(?:FROM|JOIN) (?:"?\w+"?\.)?"?(\w+)"? (?:AS )?"?{}"?(?!\w)'
+# the table of FROM app.orders AS orders_1 (AS is left out on Oracle), also after
+# a comma: FROM users u, orders o
+_ALIASED = r'(?:\b(?:FROM|JOIN) |, ?)(?:"?\w+"?\.)?"?(\w+)"? (?:AS )?"?{}"?(?!\w)'
 _ONE_TABLE = re.compile(r'\bFROM "?(\w+)"?(?: AS \w+)? WHERE\b', re.IGNORECASE)
 
 _COLUMNS = re.compile(
@@ -31,8 +32,17 @@ def repeats(sql: str, column: str, django: bool) -> bool:
         if match is None:
             return False
         table = match.group(1)
-    elif match := re.search(_ALIASED.format(re.escape(table)), sql, re.IGNORECASE):
-        table = match.group(1)
+    elif tables := set(
+        # the names before FROM are columns with a label
+        re.findall(
+            _ALIASED.format(re.escape(table)),
+            sql[sql.upper().find("FROM ") :],
+            re.IGNORECASE,
+        )
+    ):
+        if len(tables) > 1:  # a subquery uses the name for another table
+            return False
+        table = tables.pop()
     found = list((_django if django else _sqlalchemy)(table, name))
     return bool(found) and all(found)
 
@@ -55,13 +65,13 @@ def set_by_update(sql: str | None) -> list[str]:
     return names
 
 
-def base_class(name: str) -> str:
+def base_class(name: str) -> str | None:
     """The class at the top of the mapped hierarchy of ``name``: SQLAlchemy reads
-    ``eager_defaults`` only there."""
+    ``eager_defaults`` only there. None when classes of that name have others."""
     from ._compat import mapped
 
     bases = {mapper.base_mapper.class_.__name__ for mapper in mapped(name)}
-    return bases.pop() if len(bases) == 1 else name
+    return next(iter(bases), name) if len(bases) < 2 else None
 
 
 def _by_database(column: Any) -> bool:
