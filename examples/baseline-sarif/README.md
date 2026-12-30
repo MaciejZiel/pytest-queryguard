@@ -32,6 +32,7 @@ queryguard: N+1 detected
 
   Book.author was lazy-loaded 7 times
   first at app/books.py:27 in titles_of
+    called from tests/test_new.py:6 in test_titles_of
   parents loaded at app/books.py:26 in titles_of
   kind: relationship-load  label: Book.author
   docs: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#relationship-load
@@ -39,7 +40,7 @@ queryguard: N+1 detected
   fix: load it with the parent query, e.g.
        select(Book).options(joinedload(Book.author))
 ========================== queryguard: SARIF written ===========================
-queryguard.sarif: 1 results
+queryguard.sarif: 1 result
 1 failed, 2 passed
 ```
 

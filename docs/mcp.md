@@ -46,12 +46,12 @@ Cursor, in `.cursor/mcp.json` of the project:
 
 ```json
 {
-"mcpServers": {
+  "mcpServers": {
     "queryguard": {
       "command": "python",
       "args": ["-m", "pytest_queryguard.mcp"]
     }
-}
+  }
 }
 ```
 

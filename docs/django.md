@@ -444,6 +444,10 @@ queryguard: queryset loaded only to count it (experimental)
   docs: https://maciejziel.github.io/pytest-queryguard/django.html#queryset-len-experimental
   statement: SELECT "library_book"."id", "library_book"."title", "library_book"."author_id" FROM "library_book" WHERE "library_book"."author_id" = %s
   fix: qs.exists(), which runs a SELECT with LIMIT 1 and loads no rows
+  (experimental: if the rows are read later, or by code the plugin
+  cannot see, leave it out with @pytest.mark.queryguard_ignore(
+      "bool(Book)", kind="queryset-len")
+  or the queryguard_ignore pattern queryset-len bool(Book))
 ```
 
 The label is the call and the model: `len(Book)` or `bool(Book)`. One
@@ -479,8 +483,7 @@ a false one. Not reported:
 What it cannot see: rows read by code that bypasses the queryset's methods
 (`qs._result_cache`), or read only after the test. A function whose
 queryset lives on an attribute (`if self.books:`) and is read by another
-method that the test never calls is reported. Only the pytest plugin runs it,
-not [`manage.py test`](#without-pytest-managepy-test).
+method that the test never calls is reported.
 
 ## Collecting queries without failing the test
 

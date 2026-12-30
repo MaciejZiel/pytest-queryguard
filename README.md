@@ -83,9 +83,8 @@ shapes this plugin was taught to leave alone, so read the table with that bias. 
 pytest-queryguard fails tests with no marker, option or fixture; it reports loops of Core `select()` and
 `text()` statements as well as lazy loads; and it rarely flags fixed code. The [accuracy
 page](https://maciejziel.github.io/pytest-queryguard/accuracy.html#results-default-configuration) has the
-corpus measured again with the current code and its defaults: 117 of the 121 scenarios with a problem the
-default rules can report are flagged, and 2 of the 157 without one. Where the others are ahead (Django
-support, runs of 2 to 4 identical statements by default, exact SQL snapshots) is on the [same
+corpus measured again with the current code: 118 of the 122 scenarios with a problem the default rules can
+report are flagged, and 2 of the 160 without one. Where the others are ahead is on the [comparison
 page](https://maciejziel.github.io/pytest-queryguard/comparison.html#where-the-others-are-ahead).
 
 ## Quick start
@@ -172,6 +171,7 @@ queryguard: missing index
 
   orders is read in full: Seq Scan with filter (orders.customer_id = $1)
   first at app/orders.py:11 in orders_of
+    called from tests/test_orders.py:5 in test_orders_of
   kind: missing-index  label: orders
   docs: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#missing-index
   sql: SELECT orders.id, orders.customer_id FROM orders WHERE orders.customer_id = %s::INTEGER

@@ -22,8 +22,9 @@ documentation site: the README is its documentation.
 
 ## Before you move
 
-zeal is not only a test tool. Its README sets it up in four places, and
-pytest-queryguard covers one of them:
+zeal is not only a test tool. Its README sets it up in four places.
+pytest-queryguard covers the first fully, and the others with its
+[in-application mode](in-app.md), which is experimental for Django:
 
 | Where zeal runs | pytest-queryguard |
 |---|---|
@@ -32,9 +33,9 @@ pytest-queryguard covers one of them:
 | Celery workers (`setup()` and `teardown()` on `task_prerun` and `task_postrun`) | Yes, experimental: `pytest_queryguard.app.django.watch()` once, then `track()` as a decorator or from the same signals ([Outside HTTP](in-app.md#celery)). Not tested with Celery here. In tests, a task run eagerly in the test's own thread is measured as part of the test |
 | Any code, with `setup()`, `teardown()` or `zeal_context()` | Outside tests: `with track("name"):` around the code, after `watch()`, reports the block as one unit |
 
-If you rely on zeal in the development server or in workers, keep it for
-that: pytest-queryguard does not replace it there. You can still drop zeal
-from the test run (see [step 5](#step-by-step)).
+If you rely on zeal raising an error in the development server or in workers,
+keep it there: the in-application mode only logs. You can still drop zeal from
+the test run (see [step 5](#step-by-step)).
 
 ## The main differences in behaviour
 
@@ -313,8 +314,8 @@ def use_zeal():
 Both tests fail, at the second load:
 
 ```text
-E   zeal.errors.NPlusOneError: N+1 detected on library.Book.author at .../library/catalog.py:5 in book_lines
-E   zeal.errors.NPlusOneError: N+1 detected on library.Book.get() at .../library/catalog.py:9 in titles
+E   zeal.errors.NPlusOneError: N+1 detected on library.Book.author at .../library/catalog.py:6 in book_lines
+E   zeal.errors.NPlusOneError: N+1 detected on library.Book.get() at .../library/catalog.py:10 in titles
 FAILED tests/test_books.py::test_book_lines - zeal.errors.NPlusOneError: N+1 ...
 FAILED tests/test_books.py::test_titles - zeal.errors.NPlusOneError: N+1 dete...
 2 failed
@@ -355,9 +356,9 @@ The same tests fail with the plugin's reports:
 queryguard: N+1 detected
 
   Book.author was lazy-loaded 5 times
-  first at library/catalog.py:5 in book_lines
-    called from tests/test_books.py:15 in test_book_lines
-  parents loaded at library/catalog.py:5 in book_lines
+  first at library/catalog.py:6 in book_lines
+    called from tests/test_books.py:16 in test_book_lines
+  parents loaded at library/catalog.py:6 in book_lines
   kind: relationship-load  label: Book.author
   docs: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#relationship-load
   sql: SELECT "library_author"."id", "library_author"."name" FROM "library_author" WHERE "library_author"."id" = %s LIMIT 21
@@ -370,12 +371,13 @@ queryguard: N+1 detected
 queryguard: N+1 detected
 
   the same statement ran 5 times
-  first at library/catalog.py:9 in titles
-    called from tests/test_books.py:20 in test_titles
+  first at library/catalog.py:10 in titles
+    called from tests/test_books.py:21 in test_titles
   kind: repeated-statement  label: SELECT "library_book"."id", "library_book"."title", "library_book"."author_id" FROM "library_book" WHERE "library_book"."id" = %s LIMIT ?
   docs: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#repeated-statement
   fix: fetch all rows in one query instead of in a loop, e.g.
        Model.objects.in_bulk(ids) or Model.objects.filter(pk__in=ids)
+       here the key is library_book.id
 ```
 
 `Book.objects.select_related("author")` and `Book.objects.in_bulk(ids)` fix
@@ -416,7 +418,7 @@ Both tests then pass.
 
    Both tools then warn on the same run. For the example above, zeal issued a
    `UserWarning` per load past its threshold (`N+1 detected on
-   library.Book.author at .../library/catalog.py:5 in book_lines`, four
+   library.Book.author at .../library/catalog.py:6 in book_lines`, four
    times) and pytest-queryguard one `QueryGuardWarning` per finding:
    `2 passed, 10 warnings`. The two tools did not interfere in this run, with
    zeal's fixture or with its middleware and a test-client request. Compare
@@ -478,8 +480,9 @@ describes N+1 detection only):
 
 What zeal has that pytest-queryguard does not:
 
-- it runs outside tests: in the running app with its middleware, in Celery
-  workers, anywhere with `setup()` or `zeal_context()`;
+- it raises outside tests too, in the running app, in Celery workers and
+  anywhere with `setup()` or `zeal_context()`, where the experimental
+  [in-application mode](in-app.md) here only logs;
 - a Django signal per N+1, for receivers of your own;
 - a check of `ZEAL_ALLOWLIST` names against the installed models;
 - the unused-ignore check fails at the block, in any run, where the plugin

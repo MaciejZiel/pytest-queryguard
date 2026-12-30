@@ -26,6 +26,7 @@ queryguard: unused columns detected (experimental)
 
   Account: 12 columns loaded, 9 never read
   first at app/accounts.py:41 in list_names
+    called from tests/test_accounts.py:5 in test_list_names
   kind: unused-columns  label: Account
   docs: https://maciejziel.github.io/pytest-queryguard/unused-columns.html
   never read: email, phone, street, city, country, notes, bio, avatar, settings

@@ -353,11 +353,10 @@ not installed), rounded down to two decimals:
 
 | rule | minimum precision | minimum recall | measured |
 |---|---|---|---|
-| `relationship-load` | 100% | 69% | 36 TP, 0 FP, 16 FN (100% and 69.2%) |
+| `relationship-load` | 100% | 69% | 37 TP, 0 FP, 16 FN (100% and 69.8%) |
 
-The one positive added since the table above,
-`bug_135_app_loop_called_from_a_test_helper`, is found, and none of the
-negatives added with it is reported.
+The two positives added since the table above, `bug_135` and `bug_137`, are
+found, and none of the negatives added since is reported.
 
 ## Ignoring a finding
 

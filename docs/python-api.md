@@ -24,7 +24,7 @@ def test_fetch_customers(session):
     log.assert_no_nplusone(repeat_threshold=2)
 ```
 
-The two tests import from different modules of
+The two tests, in `tests/test_queries.py`, import from different modules of
 [the first test](getting-started.md#a-first-test) project: `list_orders` from
 `app/orders_fixed.py`, which loads the customers with the orders, and
 `fetch_customers` from `app/customers.py`, the version with the loop, which is
@@ -116,10 +116,12 @@ E   pytest_queryguard.NPlusOneDetected: queryguard: N+1 detected
 E   
 E     the same statement ran 3 times
 E     first at app/customers.py:9 in fetch_customers
+E       called from tests/test_queries.py:17 in test_fetch_customers
 E     kind: repeated-statement  label: SELECT customer.id, customer.name FROM customer WHERE customer.id = ?
+E     docs: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#repeated-statement
 E     fix: fetch all rows in one query (WHERE id IN (...)) instead of in a loop
-E            here: WHERE customer.id IN (...) with every value, then match
-E            the rows on customer.id
+E          here: WHERE customer.id IN (...) with every value, then match
+E          the rows on customer.id
 =========================== short test summary info ============================
 FAILED tests/test_queries.py::test_fetch_customers - pytest_queryguard.NPlusO...
 ========================= 1 failed, 1 passed in 0.05s ==========================

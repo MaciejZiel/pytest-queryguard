@@ -32,6 +32,7 @@ queryguard: N+1 detected
 
   Order.customer was lazy-loaded 5 times
   first at app/main.py:49 in list_async_orders
+    called from tests/test_orders.py:16 in test_orders_with_async_client
   parents loaded at app/main.py:48 in list_async_orders
   kind: relationship-load  label: Order.customer
   docs: https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#relationship-load

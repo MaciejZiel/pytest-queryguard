@@ -20,8 +20,7 @@ output was produced by running the code on it, and says with which versions.
 | [Adopting on a legacy codebase](recipes-legacy.md) | Warn mode, a baseline, then fail |
 | [CI](recipes-ci.md) | GitHub Actions, GitLab CI, and pre-commit for the static check |
 
-The versions used for the output on these pages: Python 3.12, pytest 9.1.1,
-SQLAlchemy 2.1.4, pytest-queryguard 0.4.0. Messages from older SQLAlchemy
-releases differ in small ways, for example column aliases in the SQL.
+A page names the versions it ran with where they matter. With SQLAlchemy 2.0
+the SQL in a message has column aliases (`customer.id AS customer_id`).
 Before Python 3.12 a list comprehension is a frame of its own, so a finding
 raised inside one says `in <listcomp>` instead of the name of the function.

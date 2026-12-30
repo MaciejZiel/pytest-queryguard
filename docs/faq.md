@@ -52,14 +52,14 @@ loaded for several parents, or the same `SELECT` run five times or more. It
 does not measure production latency. The patterns that are reported although
 the code is fine, all listed on the [Limitations](limitations.md) page, are:
 
-- pagination or a batched `IN (...)` load that runs five or more pages or
-  chunks;
-- a test that makes several independent requests, each repeating the same
-  lookup (use `queryguard_scope = session`, see below);
-- two parent objects that each load a relationship once (the default
-  threshold of 2, see the next question);
-- `IN (...)` queries with lists of different lengths: every length is one
-  statement shape, so five such queries in one test are reported.
+- polling: the same query with the same parameters, on purpose;
+- five or more pages or chunks whose parameters do not show that they are
+  pages or chunks (string or date bounds, `IN` lists shorter than 50 values);
+- a function called several times in one test, each call repeating the same
+  lookup in a `Session` of its own (use `queryguard_scope = session`, see
+  below);
+- a relationship read for only two parents (the default threshold of 2, see
+  the previous question).
 
 What it misses: statements outside SQLAlchemy, statements in fixtures, and a
 self-referential walk up a parent chain. The [accuracy page](accuracy.md)
@@ -88,9 +88,8 @@ as stale ignores, so they do not outlive the code.
 ## My integration test makes several requests and fails with repeated-statement
 
 Each request of a test client (Starlette, FastAPI, Litestar, Flask, Django,
-django-ninja) is counted on its own, so a test that sends five requests is no
-loop. Up to
-1.2.0rc2 only the requests of Django's test client always were.
+django-ninja) is counted on its own since 1.2.0, so a test that sends five
+requests is no loop.
 
 For other units of work the repeat rules count everything one test runs. A
 test that calls a service five times, or sends requests to an application of
@@ -225,8 +224,10 @@ the fixture, with the usual message:
 
 ```text
 E       pytest_queryguard.NPlusOneDetected: queryguard: N+1 detected
+E
 E         Order.customer was lazy-loaded 3 times
-E         first at test_recipe.py:40 in build_report_data
+E         first at app/reports.py:20 in build_report_data
+E           called from tests/test_reports.py:10 in report_data
 ```
 
 Two things to keep in mind:
@@ -244,52 +245,25 @@ Thanks to @Muguett-DBY for
 ## Does it slow my tests down?
 
 It adds work per statement: a stack walk for the call site and a timer around
-the cursor call. `scripts/bench_overhead.py` measures it, and CI compares it
-with a stored baseline.
+the cursor call. On the author's laptop, against an in-memory SQLite database,
+a micro-benchmark gives about 16 us for a Core statement and 34 to 36 us for an
+ORM one. Such a statement costs almost nothing itself, so the share is large
+there (about 40 %); a statement that goes to a real database takes far longer.
 
-Measured with `scripts/bench_overhead.py` on an Intel Core i5-13500H, Python
-3.13, SQLAlchemy 2.1.1, median of 15 runs of 5000 statements pinned to one core,
-each configuration in a fresh process, against an **in-memory SQLite** database:
-
-| Per statement | Measurement off | On | Added |
-|---|---|---|---|
-| Core `select` by key | 41 us | 50 us | +9 us (+22 %) |
-| ORM `select` by primary key | 76 us | 107 us | +31 us (+40 %) |
-
-This table is from an earlier round of measurements. Since 0.10.0 the stack
-walk goes up to the test function, to tell a loop from calls on separate
-lines and test code from the application; measured on the same laptop, the
-added cost is then about 16 us per Core statement and 34 to 36 us per ORM
-statement (see [The call path](performance.md#the-call-path-0100)).
-
-Two rounds differ by a few points, so read these as "about a fifth to two
-fifths" and not as exact figures. The percentages are large because an
-in-memory SQLite statement is almost free: the added cost is a fixed 9 to 31
-microseconds, and a statement that goes to a real database takes far longer, so
-the share is much smaller there. These are micro-benchmarks. On a generated
-suite of 300 tests against a file-based SQLite database and against PostgreSQL
-the difference between running with and without the plugin was smaller than the
-run-to-run noise while each test waited for the disk; when they did not (about
-5 ms of CPU a test), the plugin added 13 to 20 % to the run. See
-[Performance](performance.md#a-realistic-case-a-suite-of-300-tests) for the
-method and numbers.
+On a generated suite of 300 tests (about 5 ms of CPU a test) the plugin added
+13 to 20 % to the run; when the tests waited for the disk, the difference was
+smaller than the noise between runs. The method and all numbers are in
+[Performance](performance.md).
 
 The options that are off by default cost nothing until you turn them on:
 
-- The missing-index check (PostgreSQL) adds a few database round trips per
-  distinct statement per test, about 1 ms per statement in the benchmark in
-  [Missing-index check](index-check.md). On SQLite it adds, over the "on" column
-  above, +13.5 us for a repeated statement shape, +31.5 us for a repeated ORM
-  statement and +34.5 us for a new shape that must be explained
-  (`scripts/bench_overhead.py --index-check`).
-- Eager-load tracking (`queryguard_unused_eager_load`) wraps attribute reads:
-  171 ns per attribute read with the option off, 207 ns with it on but idle
-  (outside a test body), 306 ns while a test body is tracked
-  (`scripts/bench_eager_overhead.py`).
-- Unused-column tracking (`queryguard_unused_columns`) wraps the same reads
-  and listens to each loaded row: about 170 ns per attribute read and 1.3 us
-  per loaded row while a test body is tracked
-  (`scripts/bench_columns_overhead.py`, see [Unused columns](unused-columns.md)).
+- the missing-index check adds about 1 ms per distinct statement per test on
+  PostgreSQL ([Missing-index check](index-check.md)) and 17 to 38 us per
+  statement on SQLite ([cost on SQLite](index-check-sqlite.md#cost));
+- [unused eager loads](unused-eager-load.md) and
+  [unused columns](unused-columns.md) wrap attribute reads: 135 to 170 ns per
+  read more while a test body runs, and for unused columns 1.3 us per
+  loaded row too.
 
 The numbers depend on your machine and database.
 
