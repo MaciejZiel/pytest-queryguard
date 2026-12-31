@@ -7,17 +7,37 @@
 
 ![A test with an N+1 query fails under pytest-queryguard with the line to fix; after the fix it passes](https://raw.githubusercontent.com/MaciejZiel/pytest-queryguard/main/docs/assets/demo.gif)
 
-A pytest plugin that fails a test when the SQLAlchemy 2 or Django ORM code it runs sends one query per row (an
-N+1 query: a lazy load in a loop), and enforces query-count budgets (an `assertNumQueries` for SQLAlchemy).
-Sync, async and FastAPI code; nothing to import or configure. A test database holds a few rows, so such code
-passes its tests and sends hundreds of queries in production. This test passes without the plugin:
+A pytest plugin that fails a test when your SQLAlchemy 2 or Django ORM code sends one query per row (an N+1
+query), and shows the line to fix. It also enforces query budgets, like `assertNumQueries` for SQLAlchemy.
+Sync, async and FastAPI code; nothing to import or configure.
+
+```bash
+pip install pytest-queryguard
+pytest
+```
+
+A test database holds a few rows, so code like this passes its tests and sends hundreds of queries in production:
+
+```python
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.models import Order
+
+
+def list_orders(session: Session) -> list[dict[str, object]]:
+    rows = []
+    for order in session.scalars(select(Order)).all():
+        rows.append({"id": order.id, "customer": order.customer.name})
+    return rows
+```
 
 ```python
 def test_list_orders(session):
     assert len(list_orders(session)) == 50
 ```
 
-With the plugin installed it fails, and points to the line to fix:
+With the plugin installed the test fails and says why:
 
 ```
 queryguard: N+1 detected
@@ -33,9 +53,44 @@ queryguard: N+1 detected
        select(Order).options(joinedload(Order.customer))
 ```
 
-**Real-world finds:** run on other projects' test suites, it found N+1 queries that merged upstream fixes removed: 451 queries down to 26 in Django Debug Toolbar, 367 to 25 in pretix, 246 to 12 in Galaxy, 161 to 11 in ArchiveBox. 13 of 35 such pull requests are merged so far ([full list](https://maciejziel.github.io/pytest-queryguard/real-world-finds.html) with links and status).
+With `joinedload(Order.customer)` in the query it passes.
 
-Python 3.10+, pytest 8+, SQLAlchemy 2.0.13+; tested on SQLite, PostgreSQL 14 to 18, MySQL 8.4 and MariaDB 11.8. Django ORM support (no longer experimental since 1.1.0): [Django](https://maciejziel.github.io/pytest-queryguard/django.html). Django projects that run `manage.py test` instead of pytest can use its test runner (experimental): [Without pytest](https://maciejziel.github.io/pytest-queryguard/django.html#without-pytest-managepy-test). [Coding agents](https://maciejziel.github.io/pytest-queryguard/agents.html): a skill, an MCP server, [llms.txt](https://maciejziel.github.io/pytest-queryguard/llms.txt) and a Claude Code plugin, `claude plugin install pytest-queryguard --marketplace MaciejZiel/pytest-queryguard`.
+## Quick start
+
+**SQLAlchemy:** the two commands above are the whole setup. Async code on SQLAlchemy 2.1 and newer also needs `sqlalchemy[asyncio]`.
+
+**Django:** use it with [pytest-django](https://pytest-django.readthedocs.io/). There is no app or middleware to add:
+
+```bash
+pip install "pytest-queryguard[django]" pytest-django
+pytest
+```
+
+The report then suggests `select_related("customer")` or `prefetch_related(...)`. More on the [Django](https://maciejziel.github.io/pytest-queryguard/django.html) page, also for projects that [run `manage.py test`](https://maciejziel.github.io/pytest-queryguard/django.html#without-pytest-managepy-test) (experimental).
+
+**A project with many tests already:** look first, without failing anything:
+
+```bash
+pytest --queryguard-mode=warn
+```
+
+Then record today's findings in a [baseline](https://maciejziel.github.io/pytest-queryguard/baseline.html), so only new ones fail.
+
+**To see it fail on ready code,** run the example. Three tests fail, and the same tests against the fixed code pass:
+
+```bash
+git clone --depth 1 https://github.com/MaciejZiel/pytest-queryguard
+cd pytest-queryguard/examples/sync-n-plus-one
+python -m venv .venv && . .venv/bin/activate
+pip install pytest-queryguard
+pytest tests/test_orders.py
+pytest tests/test_orders_fixed.py
+```
+
+**Nothing reported?** Give the test at least five rows, and keep the loop in application code: a loop in the test itself is only counted at the end of the run. The [FAQ](https://maciejziel.github.io/pytest-queryguard/faq.html#why-was-nothing-reported-for-my-test) lists the other reasons, and [Getting started](https://maciejziel.github.io/pytest-queryguard/getting-started.html) covers async code and FastAPI.
+
+Python 3.10+, pytest 8+, SQLAlchemy 2.0.13+ or Django 5.2+; tested on SQLite, PostgreSQL 14 to 18, MySQL 8.4 and MariaDB 11.8.
+[Coding agents](https://maciejziel.github.io/pytest-queryguard/agents.html) get a skill, an MCP server, [llms.txt](https://maciejziel.github.io/pytest-queryguard/llms.txt) and a Claude Code plugin: `claude plugin install pytest-queryguard --marketplace MaciejZiel/pytest-queryguard`.
 
 ## What it catches
 
@@ -59,6 +114,39 @@ of the run instead of failing the test (see
 [Test code](https://maciejziel.github.io/pytest-queryguard/how-detection-works.html#test-code)).
 [How detection works](https://maciejziel.github.io/pytest-queryguard/how-detection-works.html)
 explains each rule and its threshold.
+
+## Adopting it on an existing project
+
+- Record today's findings once, and only new ones fail:
+  `pytest --queryguard-baseline=queryguard-baseline.json --queryguard-update-baseline`,
+  then set `queryguard_baseline` as below. See [Baseline](https://maciejziel.github.io/pytest-queryguard/baseline.html).
+- `pytest --queryguard-sarif=queryguard.sarif` writes the findings as SARIF
+  for GitHub code scanning, and the [GitHub Action](https://github.com/MaciejZiel/pytest-queryguard-action)
+  runs pytest and uploads it. See [CI and GitHub Action](https://maciejziel.github.io/pytest-queryguard/ci.html).
+- Leave out single findings with `@pytest.mark.queryguard_ignore("Order.customer")`
+  or the `queryguard_ignore` option; make kinds warn with `queryguard_fail_on`
+  or `queryguard_mode = warn`. See [Ignoring findings](https://maciejziel.github.io/pytest-queryguard/ignoring.html).
+- `record_queries()` reads a block's statements; `assert_queries_do_not_grow()`
+  fails when the count grows with the rows. See [Reading the queries](https://maciejziel.github.io/pytest-queryguard/python-api.html).
+- The same rules run per request in a FastAPI, Starlette or Flask app during
+  development: [in-application mode](https://maciejziel.github.io/pytest-queryguard/in-app.html).
+
+```toml
+[tool.pytest.ini_options]
+queryguard_mode = "warn"                  # fail (default), warn or off
+queryguard_repeat_threshold = 10
+# the file must exist: create it first with --queryguard-update-baseline
+queryguard_baseline = "queryguard-baseline.json"
+queryguard_index_check = true
+queryguard_index_ignore_tables = ["countries", "lookup_*"]
+```
+
+Every option, flag and marker is in the
+[configuration reference](https://maciejziel.github.io/pytest-queryguard/configuration.html).
+
+## Real-world finds
+
+Run on other projects' test suites, it found N+1 queries that merged upstream fixes removed: 451 queries down to 26 in Django Debug Toolbar, 367 to 25 in pretix, 246 to 12 in Galaxy, 161 to 11 in ArchiveBox. 16 of 37 such pull requests are merged so far ([full list](https://maciejziel.github.io/pytest-queryguard/real-world-finds.html) with links and status).
 
 ## How it compares
 
@@ -87,75 +175,15 @@ corpus measured again with the current code: 118 of the 122 scenarios with a pro
 report are flagged, and 2 of the 160 without one. Where the others are ahead is on the [comparison
 page](https://maciejziel.github.io/pytest-queryguard/comparison.html#where-the-others-are-ahead).
 
-## Quick start
+## Coming from another tool?
 
-In a project that has pytest tests for its SQLAlchemy code:
-
-```bash
-pip install pytest-queryguard
-pytest
-```
-
-There is nothing else to set up. To see a failure first, run the example
-project, which has an N+1, a `session.get()` loop and a budget:
-
-```bash
-git clone --depth 1 https://github.com/MaciejZiel/pytest-queryguard
-cd pytest-queryguard/examples/sync-n-plus-one
-python -m venv .venv && . .venv/bin/activate
-pip install pytest-queryguard
-pytest tests/test_orders.py
-```
-
-Three tests fail; `tests/test_orders_fixed.py` has the same tests against the
-fixed code and passes. The code behind the failure above is `app/orders.py`:
-
-```python
-from sqlalchemy import select
-from sqlalchemy.orm import Session
-
-from app.models import Order
-
-
-def list_orders(session: Session) -> list[dict[str, object]]:
-    rows = []
-    for order in session.scalars(select(Order)).all():
-        rows.append({"id": order.id, "customer": order.customer.name})
-    return rows
-```
-
-With `joinedload(Order.customer)` in the query the same test passes. When you
-try it on code of your own, put the loop in a module of the application, not in
-the test function: a loop in test code is only counted at the end of the run.
-Give the test five rows, since a repeated `SELECT` (`session.get()` in a loop) is
-reported from 5 runs, a lazy load from 2. [No finding?](https://maciejziel.github.io/pytest-queryguard/faq.html#why-was-nothing-reported-for-my-test).
-For async code on SQLAlchemy 2.1 and newer, also install `sqlalchemy[asyncio]`.
-[Getting started](https://maciejziel.github.io/pytest-queryguard/getting-started.html)
-walks through the example, async code and FastAPI.
-
-## Coming from nplusone?
-
-nplusone has had no release since 1.0.0 (2018-05-21). It patches
-`Query.__iter__`, so on SQLAlchemy 2.0 it misses the parents loaded by a
-`select()`-style query (`session.scalars(select(Order))`), and on SQLAlchemy
-2.1 `import nplusone.ext.sqlalchemy` fails. The
-[migration guide](https://maciejziel.github.io/pytest-queryguard/migrating-from-nplusone.html)
-has a find-and-replace table (`NPLUSONE_WHITELIST` becomes `queryguard_ignore`,
-`NPLUSONE_RAISE = False` becomes `queryguard_mode = "warn"`).
-
-## Coming from queryspy?
-
-queryspy fails a test only with `--queryspy-strict` or `queryspy_fail_on`;
-pytest-queryguard fails by default, so start with `queryguard_mode = "warn"`.
-Repeats and column reloads need 5 runs here, not 2. The
-[migration guide](https://maciejziel.github.io/pytest-queryguard/migrating-from-queryspy.html)
-maps every marker and helper (`@pytest.mark.queryspy(max_queries=3)` is
-`@pytest.mark.max_queries(3)`).
-
-## Coming from django-zeal?
-
-The [migration guide](https://maciejziel.github.io/pytest-queryguard/migrating-from-zeal.html)
-maps every zeal setting and runs both tools side by side before zeal is removed.
+- **nplusone** has had no release since 1.0.0 (2018-05-21). On SQLAlchemy 2.0 it misses the parents loaded by a
+  `select()`-style query, and on 2.1 `import nplusone.ext.sqlalchemy` fails. The [migration guide](https://maciejziel.github.io/pytest-queryguard/migrating-from-nplusone.html)
+  has a find-and-replace table for its settings.
+- **queryspy** fails a test only with `--queryspy-strict` or `queryspy_fail_on`; pytest-queryguard fails by default, so
+  start with `queryguard_mode = "warn"`. The [migration guide](https://maciejziel.github.io/pytest-queryguard/migrating-from-queryspy.html) maps every marker and helper.
+- **django-zeal**: the [migration guide](https://maciejziel.github.io/pytest-queryguard/migrating-from-zeal.html) maps every setting and runs both tools side by
+  side before zeal is removed.
 
 ## Missing indexes
 
@@ -187,35 +215,6 @@ The check is off by default. See [PostgreSQL](https://maciejziel.github.io/pytes
 [MySQL and MariaDB](https://maciejziel.github.io/pytest-queryguard/index-check-mysql.html)
 and the [index advisor](https://maciejziel.github.io/pytest-queryguard/index-advisor.html),
 which can verify a suggested index with hypopg.
-
-## Adopting it on an existing project
-
-- Record today's findings once, and only new ones fail:
-  `pytest --queryguard-baseline=queryguard-baseline.json --queryguard-update-baseline`,
-  then set `queryguard_baseline` as below. See [Baseline](https://maciejziel.github.io/pytest-queryguard/baseline.html).
-- `pytest --queryguard-sarif=queryguard.sarif` writes the findings as SARIF
-  for GitHub code scanning, and the [GitHub Action](https://github.com/MaciejZiel/pytest-queryguard-action)
-  runs pytest and uploads it. See [CI and GitHub Action](https://maciejziel.github.io/pytest-queryguard/ci.html).
-- Leave out single findings with `@pytest.mark.queryguard_ignore("Order.customer")`
-  or the `queryguard_ignore` option; make kinds warn with `queryguard_fail_on`
-  or `queryguard_mode = warn`. See [Ignoring findings](https://maciejziel.github.io/pytest-queryguard/ignoring.html).
-- `record_queries()` reads a block's statements; `assert_queries_do_not_grow()`
-  fails when the count grows with the rows. See [Reading the queries](https://maciejziel.github.io/pytest-queryguard/python-api.html).
-- The same rules run per request in a FastAPI, Starlette or Flask app during
-  development: [in-application mode](https://maciejziel.github.io/pytest-queryguard/in-app.html).
-
-```toml
-[tool.pytest.ini_options]
-queryguard_mode = "warn"                  # fail (default), warn or off
-queryguard_repeat_threshold = 10
-# the file must exist: create it first with --queryguard-update-baseline
-queryguard_baseline = "queryguard-baseline.json"
-queryguard_index_check = true
-queryguard_index_ignore_tables = ["countries", "lookup_*"]
-```
-
-Every option, flag and marker is in the
-[configuration reference](https://maciejziel.github.io/pytest-queryguard/configuration.html).
 
 ## Overhead
 
