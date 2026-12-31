@@ -62,7 +62,7 @@ Coming from another tool: [nplusone](migrating-from-nplusone.md),
 
 Run on other projects' test suites, it found N+1 queries that merged upstream
 fixes removed: 451 queries down to 26 in Django Debug Toolbar, 367 to 25 in
-pretix, 246 to 12 in Galaxy, 161 to 11 in ArchiveBox. 13 of 35 such pull
+pretix, 246 to 12 in Galaxy, 161 to 11 in ArchiveBox. 16 of 37 such pull
 requests are merged so far. The [full list](real-world-finds.md) has before
 and after counts, links and the status of each pull request.
 

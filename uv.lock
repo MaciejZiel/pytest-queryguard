@@ -15,6 +15,7 @@ exclude-newer = "2026-09-27T00:00:00Z"
 certifi = "2026-10-19T00:00:00Z"
 django = "2026-12-03T00:00:00Z"
 djangorestframework = "2026-10-07T00:00:00Z"
+pytest-queryguard = "2100-01-01T00:00:00Z"
 sqlparse = "2026-11-02T00:00:00Z"
 werkzeug = "2026-09-28T00:00:00Z"
 
